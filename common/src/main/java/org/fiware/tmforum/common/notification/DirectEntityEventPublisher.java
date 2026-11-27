@@ -2,10 +2,10 @@ package org.fiware.tmforum.common.notification;
 
 import io.micronaut.context.annotation.Requires;
 import jakarta.inject.Singleton;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.common.CommonConstants;
 import org.fiware.tmforum.storage.EntityRepository;
+import org.fiware.tmforum.storage.StorageAdapter;
 import reactor.core.publisher.Mono;
 
 import java.net.URI;
@@ -13,16 +13,21 @@ import java.util.Optional;
 
 /**
  * Broker path: writes, then fires the event without waiting for it. DeleteEvents are not fired here, the broker's
- * NGSI-LD subscriptions deliver them through {@link NgsiLdEventHandler}.
+ * NGSI-LD subscriptions deliver them through {@link NgsiLdEventHandler}. Reads through the storage adapter, not a
+ * decorator: they are infrastructure reads, and the controller has already done the gated read.
  */
 @Slf4j
 @Singleton
-@RequiredArgsConstructor
 @Requires(notEnv = CommonConstants.POSTGRESQL_ENVIRONMENT)
 public class DirectEntityEventPublisher implements EntityEventPublisher {
 
 	private final EntityRepository repository;
 	private final TMForumEventHandler eventHandler;
+
+	public DirectEntityEventPublisher(@StorageAdapter EntityRepository repository, TMForumEventHandler eventHandler) {
+		this.repository = repository;
+		this.eventHandler = eventHandler;
+	}
 
 	@Override
 	public <T> Mono<Void> createWithEvent(T entity) {
