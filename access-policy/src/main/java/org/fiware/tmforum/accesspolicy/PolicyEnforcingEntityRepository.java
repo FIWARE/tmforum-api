@@ -44,6 +44,11 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		this.properties = properties;
 	}
 
+	/** The undecorated adapter, exposed so the wiring can be asserted on a running context. */
+	public EntityRepository getDelegate() {
+		return delegate;
+	}
+
 	@Override
 	public <T> Mono<T> get(URI id, Class<T> entityClass) {
 		// read on the calling thread: the request context is not propagated into the delegate's pipeline
