@@ -34,6 +34,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -201,6 +202,20 @@ class PolicyEnforcingEntityRepositoryTest {
 		expect(getAsConsumer(), present);
 
 		verifyNoInteractions(decisionCache);
+	}
+
+	@ParameterizedTest(name = "fail-open {0}")
+	@ValueSource(booleans = {true, false})
+	void unreadableBesideReadablePolicyIsNeverSkipped(boolean failOpen) {
+		properties.setFailOpen(failOpen);
+		when(policyCarriers.resolve(ENTITY, PolicyScope.CATALOG))
+				.thenReturn(new ResolvedPolicies(Map.of(FIRST_UID, FIRST_POLICY), List.of(UNREADABLE)));
+		decides(FIRST_UID, true);
+
+		expect(getAsConsumer(), failOpen);
+
+		// a closed unreadable policy short-circuits before the PDP is asked
+		verify(decisionCache, times(failOpen ? 1 : 0)).decide(any(), any(), any(), any(), any(), any());
 	}
 
 	static Stream<Arguments> subjects() {
