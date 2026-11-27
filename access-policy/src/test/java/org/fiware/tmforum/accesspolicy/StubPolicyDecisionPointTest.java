@@ -146,6 +146,19 @@ class StubPolicyDecisionPointTest {
 	}
 
 	@Test
+	void countsRequestsPerPolicyAndIdentity() throws Exception {
+		post(request(POLICY_UID, IDENTITY));
+		post(request(POLICY_UID, IDENTITY));
+		post(request(POLICY_UID, OTHER_IDENTITY));
+		post(request(POLICY_UID, null));
+
+		assertEquals(2, stub.requestCount(POLICY_UID, IDENTITY));
+		assertEquals(1, stub.requestCount(POLICY_UID, OTHER_IDENTITY));
+		assertEquals(1, stub.requestCount(POLICY_UID, null));
+		assertEquals(0, stub.requestCount(OTHER_POLICY_UID, IDENTITY));
+	}
+
+	@Test
 	void resetDropsRulesAndRequests() throws Exception {
 		stub.permit(POLICY_UID, IDENTITY).defaultAnswer(true);
 		post(request(POLICY_UID, IDENTITY));
