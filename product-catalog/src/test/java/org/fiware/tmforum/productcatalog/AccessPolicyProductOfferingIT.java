@@ -78,6 +78,8 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 	private static final String TOKEN_A = AccessPolicyTestSupport.token(IDENTITY_A);
 	private static final String TOKEN_B = AccessPolicyTestSupport.token(IDENTITY_B);
 	private static final String STUB_DENY_REASON = "stub: denied by the IT";
+	/** Part of the body {@code TmForumExceptionHandler} answers for every NOT_FOUND. */
+	private static final String NOT_FOUND_MESSAGE = "The requested object could not be found";
 
 	private static final String OFFERING_NAME = "AP-08 offering";
 	private static final String PATCHED_NAME = "patched by a denied subject";
@@ -182,8 +184,9 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 		HttpResponse<String> denied = get(id, Caller.B);
 		assertEquals(HttpStatus.NOT_FOUND, denied.getStatus(), "B must be denied.");
 
-		// through the API, so the entities cache is invalidated and the next read is a genuine miss
-		assertTrue(delete(id, Caller.B).getStatus().getCode() < HttpStatus.MULTIPLE_CHOICES.getCode(),
+		// through the API, so the entities cache is invalidated and the next read is a genuine miss; as A, so the
+		// deletion does not lean on the D6 gap that AP-23 closes
+		assertTrue(delete(id, Caller.A).getStatus().getCode() < HttpStatus.MULTIPLE_CHOICES.getCode(),
 				"The offering must be deleted.");
 		assertEquals(HttpStatus.NOT_FOUND, get(id, Caller.A).getStatus(), "The offering must be gone.");
 		HttpResponse<String> missing = get(id, Caller.B);
@@ -191,8 +194,10 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 		assertEquals(missing.getStatus(), denied.getStatus(), "A denial must answer the status of a miss.");
 		assertEquals(headersWithoutDate(missing), headersWithoutDate(denied),
 				"A denial must answer the headers of a miss.");
-		assertEquals(missing.getBody(String.class), denied.getBody(String.class),
-				"A denial must answer the body of a miss.");
+		String deniedBody = denied.getBody(String.class).orElse("");
+		assertTrue(deniedBody.contains(NOT_FOUND_MESSAGE),
+				"The denial must carry the standard not-found body, or the comparison proves nothing: " + deniedBody);
+		assertEquals(missing.getBody(String.class).orElse(""), deniedBody, "A denial must answer the body of a miss.");
 	}
 
 	@Test
