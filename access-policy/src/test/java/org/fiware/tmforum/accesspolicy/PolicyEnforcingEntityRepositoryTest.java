@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import io.micronaut.http.HttpMethod;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.context.ServerRequestContext;
 import io.micronaut.json.JsonMapper;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Mono;
@@ -405,6 +407,23 @@ class PolicyEnforcingEntityRepositoryTest {
 		assertObserved(logged, !permitted && mode == Mode.OBSERVE, CONSUMER.identity());
 		logged.forEach(event -> assertTrue(event.getFormattedMessage().contains(source.name()),
 				event.getFormattedMessage()));
+	}
+
+	@ParameterizedTest
+	@EnumSource(value = HttpMethod.class, names = {"GET", "PATCH", "DELETE"})
+	void observedDenialNamesTheRequestMethod(HttpMethod method) {
+		properties.setMode(Mode.OBSERVE);
+		carries(FIRST_UID, FIRST_POLICY);
+		decides(FIRST_UID, false);
+		HttpRequest<Object> request = HttpRequest.create(method, PATH)
+				.setAttribute(SubjectResolutionFilter.SUBJECT_ATTR, CONSUMER);
+
+		List<ILoggingEvent> logged = infoLogged(() -> expect(ServerRequestContext.with(request,
+				(Supplier<Mono<Offering>>) () -> repository.get(ID, Offering.class)), true));
+
+		assertObserved(logged, true, CONSUMER.identity());
+		String message = logged.getFirst().getFormattedMessage();
+		assertTrue(message.contains("request " + method.name()), message);
 	}
 
 	/** A broken renderer setup: no view, a throwing view, or a throwing mapper. */

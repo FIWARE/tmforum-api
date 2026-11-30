@@ -22,8 +22,8 @@ import java.util.function.Function;
 /**
  * Has the PDP decide every {@code get} of a governed entity in a request, at scope {@code catalog}; a denial is an empty
  * {@code Mono}, so the controller answers the same {@code 404} as for a genuine miss, and {@code mode: observe} logs it
- * instead. A read outside a request (migration, notifications, outbox) passes through unfiltered, and so do lists and
- * writes until AP-12 and AP-23.
+ * instead. A read outside a request (migration, notifications, outbox) passes through unfiltered, and so do lists
+ * until AP-12. Writes pass through too: the controller gates them with this read before writing (AP-23).
  */
 @Slf4j
 @Singleton
@@ -36,8 +36,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private static final char ID_SEPARATOR = ':';
 	private static final String ANONYMOUS_IDENTITY = "anonymous";
 	// never claims, token or entity body: they may hold PII and credentials
-	static final String OBSERVED_DENIAL = "Observe mode admits a read enforce would drop: resource {} {}, subject {}, "
-			+ "source {}, policy {}, reason {}";
+	static final String OBSERVED_DENIAL = "Observe mode admits a read enforce would drop: request {}, resource {} {}, "
+			+ "subject {}, source {}, policy {}, reason {}";
 
 	private final EntityRepository delegate;
 	private final PolicyCarriers policyCarriers;
@@ -69,14 +69,16 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		// a request the filter did not run for is anonymous, never unchecked
 		Subject subject = SubjectResolutionFilter.subjectOf(request.get()).orElse(Subject.ANONYMOUS);
 		String type = resourceType(id, entityClass);
+		// a DELETE or PATCH reads first, so the method tells a would-be-blocked write from a GET
+		String method = request.get().getMethodName();
 		// the one outcome per entity: AP-18 audits it here
 		return delegate.get(id, entityClass)
-				.filterWhen(entity -> decide(entity, type, id, subject).map(decision -> admits(decision, type, id,
-						subject)));
+				.filterWhen(entity -> decide(entity, type, id, subject).map(decision -> admits(decision, method, type,
+						id, subject)));
 	}
 
 	/** Enforces the outcome, or in {@code observe} admits it whatever it is and logs a would-be drop. */
-	private boolean admits(AccessDecision decision, String type, URI id, Subject subject) {
+	private boolean admits(AccessDecision decision, String method, String type, URI id, Subject subject) {
 		if (decision.permitted()) {
 			return true;
 		}
@@ -84,7 +86,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		if (properties.getMode() != Mode.OBSERVE) {
 			return false;
 		}
-		log.info(OBSERVED_DENIAL, type, id, subject.isAnonymous() ? ANONYMOUS_IDENTITY : subject.identity(),
+		log.info(OBSERVED_DENIAL, method, type, id, subject.isAnonymous() ? ANONYMOUS_IDENTITY : subject.identity(),
 				decision.source(), decision.policyUid(), decision.reason());
 		return true;
 	}

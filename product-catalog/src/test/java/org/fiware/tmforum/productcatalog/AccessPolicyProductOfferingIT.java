@@ -224,14 +224,14 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 				"The added policy must deny A from now on.");
 	}
 
-	/** Known gap D6: AP-23 must flip this to a denial, the entity surviving. */
+	/** A subject that cannot read an entity cannot delete it (AP-23). */
 	@Test
-	public void deleteOfDeniedEntityIsNotYetBlocked_AP23() throws Exception {
+	public void deleteOfDeniedEntityIsBlocked() throws Exception {
 		String id = createOffering();
 
-		assertEquals(HttpStatus.NO_CONTENT, delete(id, Caller.B).getStatus(),
-				"The delete is not gated before AP-23.");
-		assertEquals(HttpStatus.NOT_FOUND, get(id, Caller.A).getStatus(), "The offering must be gone.");
+		assertEquals(HttpStatus.NOT_FOUND, delete(id, Caller.B).getStatus(),
+				"A denied subject must not find the offering to delete.");
+		assertEquals(HttpStatus.OK, get(id, Caller.A).getStatus(), "The denied DELETE must not remove the offering.");
 	}
 
 	@Test
