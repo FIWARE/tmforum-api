@@ -1,9 +1,14 @@
 package org.fiware.tmforum.accesspolicy;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.context.ServerRequestContext;
 import io.micronaut.json.JsonMapper;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
 import org.fiware.tmforum.storage.EntityRepository;
 import org.fiware.tmforum.storage.query.EntityQuery;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,6 +19,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Mono;
+import org.slf4j.LoggerFactory;
 import reactor.test.StepVerifier;
 
 import java.io.IOException;
@@ -29,8 +35,10 @@ import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -42,8 +50,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * Tests the read gate of {@link PolicyEnforcingEntityRepository}: when it checks, how it combines decisions, and
- * that everything but {@code get} passes through.
+ * Tests the read gate of {@link PolicyEnforcingEntityRepository}: when it checks, how it combines decisions, what
+ * {@code observe} logs instead of dropping, and that everything but {@code get} passes through.
  */
 class PolicyEnforcingEntityRepositoryTest {
 
@@ -128,6 +136,34 @@ class PolicyEnforcingEntityRepositoryTest {
 	private void decides(String uid, boolean permitted) {
 		when(decisionCache.decide(eq(uid), any(), anyString(), anyString(), any(), any()))
 				.thenReturn(Mono.just(AccessDecision.policy(permitted, "verdict", uid)));
+	}
+
+	/** The INFO events the repository logs while {@code call} runs. */
+	private static List<ILoggingEvent> infoLogged(Runnable call) {
+		Logger logger = (Logger) LoggerFactory.getLogger(PolicyEnforcingEntityRepository.class);
+		Level previousLevel = logger.getLevel();
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		logger.addAppender(appender);
+		logger.setLevel(Level.INFO);
+		try {
+			call.run();
+		} finally {
+			logger.detachAppender(appender);
+			logger.setLevel(previousLevel);
+		}
+		return appender.list.stream().filter(event -> event.getLevel() == Level.INFO).toList();
+	}
+
+	/** Asserts one observed drop per denial and that it names the identity but carries no token or entity body. */
+	private static void assertObserved(List<ILoggingEvent> logged, boolean dropped, String identity) {
+		assertEquals(dropped ? 1 : 0, logged.size(), "One INFO line per would-be drop, none otherwise.");
+		for (ILoggingEvent event : logged) {
+			String message = event.getFormattedMessage();
+			assertTrue(message.contains(identity), message);
+			assertFalse(message.contains(TestTokens.UNVALIDATED_TOKEN), "The token must never be logged.");
+			assertFalse(message.contains("relatedParty"), "The entity body must never be logged.");
+		}
 	}
 
 	private static void expect(Mono<Offering> result, boolean present) {
@@ -252,14 +288,15 @@ class PolicyEnforcingEntityRepositoryTest {
 	}
 
 	static Stream<Arguments> requestKindsAndVerdicts() {
-		return requestKinds().flatMap(kind -> verdicts().map(verdicts -> Arguments.of(kind.get()[0], kind.get()[1],
-				verdicts)));
+		return requestKinds().flatMap(kind -> verdicts().flatMap(verdicts -> Stream.of(Mode.values())
+				.map(mode -> Arguments.of(kind.get()[0], kind.get()[1], verdicts, mode))));
 	}
 
-	@ParameterizedTest(name = "{0}, verdicts {2}")
+	@ParameterizedTest(name = "{0}, verdicts {2}, {3}")
 	@MethodSource("requestKindsAndVerdicts")
-	void asksPdpPerPolicyUntilFirstDenial(HttpRequest<?> request, Subject expectedSubject, List<Boolean> verdicts)
-			throws IOException {
+	void asksPdpPerPolicyUntilFirstDenial(HttpRequest<?> request, Subject expectedSubject, List<Boolean> verdicts,
+			Mode mode) throws IOException {
+		properties.setMode(mode);
 		Map<String, Map<String, Object>> policies = new LinkedHashMap<>();
 		for (int i = 0; i < verdicts.size(); i++) {
 			policies.put(uid(i), Map.of("odrl:uid", uid(i)));
@@ -270,8 +307,9 @@ class PolicyEnforcingEntityRepositoryTest {
 		int firstDenial = verdicts.indexOf(false);
 		int asked = firstDenial < 0 ? verdicts.size() : firstDenial + 1;
 
-		expect(ServerRequestContext.with(request, (Supplier<Mono<Offering>>) () -> repository.get(ID, Offering.class)),
-				firstDenial < 0);
+		List<ILoggingEvent> logged = infoLogged(() -> expect(ServerRequestContext.with(request,
+				(Supplier<Mono<Offering>>) () -> repository.get(ID, Offering.class)),
+				firstDenial < 0 || mode == Mode.OBSERVE));
 
 		ValidationRequest.Resource resource = new ValidationRequest.Resource(TYPE, ID.toString(),
 				JSON_MAPPER.readValue(JSON_MAPPER.writeValueAsBytes(VIEW), Map.class));
@@ -281,6 +319,8 @@ class PolicyEnforcingEntityRepositoryTest {
 					eq(expectedSubject));
 		}
 		verify(decisionCache, times(asked)).decide(any(), any(), any(), any(), any(), any());
+		assertObserved(logged, firstDenial >= 0 && mode == Mode.OBSERVE,
+				expectedSubject.isAnonymous() ? "anonymous" : expectedSubject.identity());
 	}
 
 	private static String uid(int index) {
@@ -346,6 +386,25 @@ class PolicyEnforcingEntityRepositoryTest {
 					assertEquals(policyUid, decision.policyUid());
 				})
 				.verifyComplete();
+	}
+
+	static Stream<Arguments> outcomesAndModes() {
+		return outcomes().flatMap(outcome -> Stream.of(Mode.values()).map(mode -> Arguments.of(outcome.get()[0],
+				outcome.get()[1], outcome.get()[2], mode)));
+	}
+
+	@ParameterizedTest(name = "{0}, {3}")
+	@MethodSource("outcomesAndModes")
+	void observeAdmitsWhatEnforceDrops(Consumer<PolicyEnforcingEntityRepositoryTest> setup,
+			AccessDecision.Source source, boolean permitted, Mode mode) {
+		properties.setMode(mode);
+		setup.accept(this);
+
+		List<ILoggingEvent> logged = infoLogged(() -> expect(getAsConsumer(), permitted || mode == Mode.OBSERVE));
+
+		assertObserved(logged, !permitted && mode == Mode.OBSERVE, CONSUMER.identity());
+		logged.forEach(event -> assertTrue(event.getFormattedMessage().contains(source.name()),
+				event.getFormattedMessage()));
 	}
 
 	/** A broken renderer setup: no view, a throwing view, or a throwing mapper. */
