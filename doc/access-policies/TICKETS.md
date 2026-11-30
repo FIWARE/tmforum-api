@@ -102,7 +102,7 @@ unchanged and AP-07 is not blocked. The one authoring rule is that the offering 
 | [AP-18](#ap-18--the-access-audit-log) | The access audit log | 5 | AP-09 | M |
 | [AP-19](#ap-19--the-cursor-memo) | The cursor memo | 5 | AP-12 | M |
 | [AP-20](#ap-20--predicate-push-down) | Predicate push-down | 6 | AP-12 | L |
-| [AP-21](#ap-21--bypass-by-identity) | Bypass by identity | 6 | AP-09, AP-18 | M |
+| [AP-21](#ap-21--infrastructure-callers-by-policy) | Infrastructure callers by policy | 6 | AP-09, AP-18 | M |
 | [AP-22](#ap-22--documentation-and-release-notes) | Documentation and release notes | — | all | S |
 
 ---
@@ -267,9 +267,9 @@ happens when it is off.
   key set cached and refreshed.
 * `identity-claim` resolution, default `verifiableCredential.issuer`, including the dotted-path case.
 * A request with no token resolves to an explicit *anonymous* subject, not to `null` — the difference
-  between "no identity" and "not resolved" has to be representable, because
-  [AP-6](./DECISIONS.md#ap-6--optional-default-allow-and-bypass-unauthenticated-callers-at-first)
-  switches on it.
+  between "no identity" and "not resolved" has to be representable. (The first
+  [AP-6](./DECISIONS.md#ap-6--optional-default-allow-and-every-decision-the-paps) switched a bypass
+  on it; since AP-09 an anonymous subject simply goes to the PDP.)
 
 **Decision needed.** [Open question 1](./ARCHITECTURE.md#open-questions): `micronaut-security` or
 `nimbus-jose-jwt`. Neither is on the dependency tree today. Resolve it **in this ticket's PR**, with
@@ -292,8 +292,8 @@ Pick a value between them and state it in a comment, the way `PaginationFilter` 
 
 **Tests.** `SubjectResolutionFilterTest` (parameterized over token defects),
 `AccessPolicySubjectResolutionIT` ([UC-5](./USE_CASES.md#uc-5--a-caller-acting-for-a-user)) — its
-`bypass-unauthenticated` and `mode` dimensions land with
-[AP-09](#ap-09--bypass-owner-exemption-and-observe-mode).
+`mode` dimension landed with [AP-09](#ap-09--bypass-owner-exemption-and-observe-mode), which also
+removed the bypass dimension.
 
 ---
 
@@ -470,40 +470,66 @@ exist. Lists are untouched by this ticket.
 
 ### AP-09 — Bypass, owner exemption and `observe` mode
 
-**Goal.** The three switches that make the feature deployable into the existing ecosystem without
-changing four other components first.
+**Goal.** While access policies are enabled, **every** access decision is made by the ODRL-PAP. The
+API validates the token, forwards the governed entity and the token, and enforces the verdict; it
+extracts nothing and exempts no caller locally. `observe` makes the verdicts measurable before they
+bite.
+
+**Why it diverges from the first draft.** The first draft had three local switches here:
+`bypass-unauthenticated` (default `true`), `anonymous-decision` and `owner-exempt` (default `true`,
+decided before any PDP call). wistefan (product owner) overruled that on PR #20, twice — "Yes, all
+access decisions belong to the ODRL-PAP. The tmforum should only validate the token and then enforce
+the decisions from the ODRL-PAP", and "All access decisions belong to the ODRL-PAP, as long as this
+feature is activated. The TMForum should not extract anything, just forward entities and token to the
+ODRL-PAP" ([AP-6](./DECISIONS.md#ap-6--optional-default-allow-and-every-decision-the-paps)). The same
+ruling removes the identity bypass [AP-21](#ap-21--infrastructure-callers-by-policy) was going to
+add. The infrastructure callers' constraint
+([C2](./ANALYSIS.md#constraints-that-shape-any-solution)) is now met by policy: they read because the
+PAP permits their token, not because they are exempt.
 
 **In scope.**
-* `bypass-unauthenticated` (default `true`): a request with no bearer token is not filtered, so
-  `contract-management`, the EDC connector and `consent-facade` keep working unchanged
-  ([C2](./ANALYSIS.md#constraints-that-shape-any-solution)).
-* `anonymous-decision`: what an unauthenticated request gets once the bypass is off.
-* `owner-exempt` (default `true`): a subject matching a `relatedParty` with role `provider` is never
-  filtered from its own entities, decided **before** any PDP call. Without it a provider is locked out
-  of the offering whose policy locks them out, including out of fixing it
-  ([UC-7](./USE_CASES.md#uc-7--a-provider-manages-its-own-restricted-entity)).
-* `mode: observe`: decide, record, filter nothing.
-* Every bypass is distinguishable in the decision outcome from a policy permit, so
-  [AP-18](#ap-18--the-access-audit-log) can log "bypassed" rather than "permitted"
-  ([UC-10](./USE_CASES.md#uc-10--callers-without-a-token-are-not-filtered)).
-
-**Note on sequencing.** The architecture puts `observe` in phase 5. It belongs here. `observe` is a
-branch at the point where the decorator drops an entity, it is a few lines next to the code that does
-the dropping, and [UC-5](./USE_CASES.md#uc-5--a-caller-acting-for-a-user) and
-[UC-10](./USE_CASES.md#uc-10--callers-without-a-token-are-not-filtered) both call it the honest answer
-for a deployment whose UI backend does not yet forward tokens. Building it in phase 2 makes the
-feature measurable from the first enforcing release. The audit *log* stays in phase 5; `observe` with
-nothing but a log line at `INFO` is still useful.
+* `resource.entity` in the PDP request: the governed entity whole, in its TMF representation, through
+  a `PolicyResourceView` in the API module serving the type; `Source.ENTITY_UNRENDERABLE` when it
+  cannot be rendered.
+* `subject.token`: the validated bearer token as presented.
+* Removing `owner-exempt`, `anonymous-decision`, `bypass-unauthenticated`, `bypass-roles` and
+  `bypass-subjects`, with a boot failure if one is still set.
+* One `AccessDecision` per entity (`Source.DEFAULT`, `POLICY`, `PDP_FAILURE`, `UNREADABLE_POLICY`,
+  `ENTITY_UNRENDERABLE`).
+* `mode: observe`: ask, log the would-be drop at `INFO`, filter nothing.
 
 **Acceptance criteria.**
-* Owner exemption costs no PDP call, asserted on the stub's counter.
-* `owner-exempt: false` locks the owner out — tested as the documented behaviour, not fixed.
-* A provider does **not** see another provider's restricted entities.
-* `observe` produces the same decisions as `enforce` and an identical response body.
+1. The PDP request for a governed entity carries the entity whole, in its TMF representation, under
+   `jsonInput.payload.resource.entity`, next to `type` and `id`. That representation is, field for
+   field, the body `GET /<resource>/{id}` returns without `fields` (TMF names such as
+   `@referredType`, `@schemaLocation`, extension fields as top-level keys). The API picks, drops and
+   resolves no field of it.
+2. The PDP request carries the validated bearer token as presented, under `jsonInput.subject.token`.
+   A request without a token, or with a rejected one, carries no token and goes to the PDP as
+   anonymous.
+3. `access-policy.owner-exempt`, `access-policy.anonymous-decision`,
+   `access-policy.bypass-unauthenticated`, `access-policy.bypass-roles` and
+   `access-policy.bypass-subjects` no longer exist. Setting any of them fails the boot with a message
+   saying the PDP now decides it.
+4. Owner exemption is written in the policy over the forwarded entity's `relatedParty`. A policy that
+   permits the owner lets the owner read, and the owner read costs a PDP call like any other.
+5. With `mode: observe`, the PDP is asked exactly as in `enforce`, nothing is dropped, and each
+   would-be drop is logged once at `INFO` without claims, token or entity body.
+6. All of the above apply to `get`; lists stay unfiltered until AP-12.
 
-**Tests.** `AccessPolicyBypassIT` (parameterized over `bypass-unauthenticated` ×
-`anonymous-decision`), `AccessPolicyOwnerExemptionIT` (parameterized over the setting),
-`AccessPolicySubjectResolutionIT` completed.
+**Note on sequencing.** The architecture put `observe` in phase 5. It belongs here. `observe` is a
+branch at the point where the decorator drops an entity, and [UC-5](./USE_CASES.md#uc-5--a-caller-acting-for-a-user)
+and [UC-10](./USE_CASES.md#uc-10--infrastructure-callers-read-by-policy) both depend on it: it is how
+a deployment finds the reads that would fail for a UI backend or an infrastructure caller that does
+not yet present a permitted token. The audit *log* stays in phase 5; `observe` with nothing but a log
+line at `INFO` is still useful.
+
+**Tests.** `PolicyEnforcingEntityRepositoryTest`, `AccessPolicyPropertiesTest` (each removed key fails
+the boot), `ValidationRequestSerializationTest` against fixtures whose `entity` is copied from a
+real-mapper render; `AccessPolicyOwnerExemptionIT` (owner exemption by policy, the recorded
+`resource.entity` equal to the `GET` body, `?fields=` not reaching it), `AccessPolicyAnonymousIT`
+(no header, expired token, `Basic` header × the PDP's anonymous verdict),
+`AccessPolicySubjectResolutionIT` completed with `enforce` × `observe`.
 
 ---
 
@@ -528,8 +554,9 @@ write gate must live in the controller or the decorator's write methods, not in 
   answer `404` on denial, consistent with the read path and with
   [AP-5](./DECISIONS.md#ap-5--a-denied-read-answers-404-a-denied-order-answers-403): the caller may not
   know the entity exists.
-* The owner exemption applies, so a provider still manages its own restricted entities
-  ([UC-7](./USE_CASES.md#uc-7--a-provider-manages-its-own-restricted-entity)).
+* The owner exemption applies by policy, so a provider still manages its own restricted entities
+  when the policy permits it ([UC-7](./USE_CASES.md#uc-7--a-provider-manages-its-own-restricted-entity));
+  there is no local exemption since [AP-09](#ap-09--bypass-owner-exemption-and-observe-mode).
 * Decide where the check goes. The decorator's `deleteDomainEntity`/`updateDomainEntity` is the
   smallest change and keeps everything in one bean, but it collides with the eventless-write ArchUnit
   rule the same way [AP-08](#ap-08--the-decorator-get-only) does; a read before the write in the
@@ -539,7 +566,7 @@ write gate must live in the controller or the decorator's write methods, not in 
 * `DELETE` of a denied entity answers `404` and the entity is still there afterwards.
 * `PATCH` of a denied entity answers `404` and nothing is written — asserted by reading the entity back
   as the owner, not only by the status code.
-* The owner can still delete and update its own restricted entities.
+* The owner can still delete and update its own restricted entities when the policy permits it.
 * `observe` mode does not block the write, and records what it would have blocked.
 
 **Tests.** `AccessPolicyWriteDenialIT`, parameterized over `DELETE`/`PATCH` × owner/non-owner.
@@ -599,7 +626,8 @@ so a restriction is written once where the restricted thing lives
 * Adding a product composed of a restricted service hides it immediately, with nothing authored on it.
 * A uid collision is reported with both policy sources named.
 * The depth limit is hit rather than recursed past, and is configurable only if a reason appears.
-* A restricted specification does not hide its own products from the owner.
+* A restricted specification does not hide its own products from the owner, provided its policy
+  permits the owner (owner exemption by policy, [AP-09](#ap-09--bypass-owner-exemption-and-observe-mode)).
 
 **Tests.** `PolicyResolverTest` (parameterized over composition shapes, collisions, depth),
 `AccessPolicyCompositionIT`.
@@ -693,6 +721,9 @@ scorpio, always present on postgresql.
   of its own is visible if at least one of its offerings is. It costs an extra query per candidate,
   which is why it is off.
 * An offering's own policy is combined with its catalog's, never overridden.
+* Since [AP-09](#ap-09--bypass-owner-exemption-and-observe-mode) the PDP request has no
+  `resource.catalog` or `resource.category` field: the PAP reads the catalog and the categories from
+  the forwarded entity (`resource.entity`), and this ticket extracts nothing from it.
 
 **Acceptance criteria.**
 * A non-partner sees neither the preview catalog nor its offerings, and gets `404` on an offering id.
@@ -817,8 +848,10 @@ is corrected.
 * `AccessAuditPublisher`: one record per decision — decision, reason, policy uid, resource type and
   id, subject identity, method, path, request id — emitted asynchronously, never changing the
   decision and never blocking the response.
-* The reason distinguishes "denied by policy X" from "denied because the PDP was unreachable" and from
-  "bypassed". An operator hunting for the policy that hid an entity, when the real cause was an
+* The reason distinguishes "denied by policy X" from "denied because the PDP was unreachable", from
+  "the entity could not be rendered" (`ENTITY_UNRENDERABLE`) and from "no policy, default decision".
+  There is no "bypassed" since [AP-09](#ap-09--bypass-owner-exemption-and-observe-mode). An
+  operator hunting for the policy that hid an entity, when the real cause was an
   unreachable PDP, is a bad afternoon.
 * `audit.enabled`, default `false`, and an OTLP-friendly structured log — Micrometer and the OTEL
   agent are already part of how this project is run.
@@ -880,19 +913,27 @@ not reduce is detected and not pushed.
 
 ---
 
-### AP-21 — Bypass by identity
+### AP-21 — Infrastructure callers by policy
 
-**Goal.** Infrastructure callers are exempt because of who they are, not because they sent no token,
-so `bypass-unauthenticated` can go to `false`.
+**Goal.** The infrastructure callers (`contract-management`, the EDC connector, `consent-facade`)
+read governed entities because the PAP permits them, with no local exemption.
 
-**In scope.** `bypass-roles` and `bypass-subjects`; an audit record that names which rule exempted a
-request; documentation of the migration — enable with the bypass on, give infrastructure callers
-tokens, turn it off — with each step independently verifiable.
+**No `bypass-roles` / `bypass-subjects`.** This ticket used to add them. wistefan's ruling on PR #20
+([AP-6](./DECISIONS.md#ap-6--optional-default-allow-and-every-decision-the-paps)) makes an exemption
+by role or allowlist as much a local decision as one by missing token, so
+[AP-09](#ap-09--bypass-owner-exemption-and-observe-mode) removed both keys along with the others.
 
-**Acceptance criteria.** With `bypass-unauthenticated: false`, a caller with a bypass role reads
-unfiltered and an anonymous caller is decided by `anonymous-decision`. The audit distinguishes the two.
+**In scope.** Documenting and testing that a caller whose token the PAP permits reads a restricted
+entity, and that an anonymous caller is decided by the PDP like any other; the audit
+([AP-18](#ap-18--the-access-audit-log)) telling the two apart by subject; the observe-first
+migration — enable in `observe`, read the would-be drops for these callers, give them tokens and
+policies, switch to `enforce` — with each step independently verifiable.
 
-**Tests.** `AccessPolicyBypassIT` extended with the identity dimension.
+**Acceptance criteria.** A caller presenting a token the PAP permits reads a restricted entity; an
+anonymous caller reading the same entity gets the PDP's verdict for anonymous. The audit records name
+the two subjects differently.
+
+**Tests.** `AccessPolicyAnonymousIT` extended with a permitted infrastructure token.
 
 ---
 
@@ -904,9 +945,12 @@ unfiltered and an anonymous caller is decided by `anonymous-decision`. The audit
 * `access-policy/README.md` in the style of
   [`storage-api/README.md`](../../storage-api/README.md): the Javadoc is the contract, the README is a
   map of it.
-* The deployment obligation, stated plainly and not softened: while `bypass-unauthenticated` is
-  `true`, the API must not be published unauthenticated, or dropping an `Authorization` header defeats
-  the feature.
+* The infrastructure-caller requirement, stated plainly and not softened: before the feature is
+  enabled, `contract-management`, the EDC connector and `consent-facade` must present a token the PAP
+  permits for the governed entities they read (or the policies must permit anonymous reads of them),
+  otherwise order activation and catalog building get `404`. Name the observe-first migration
+  ([ARCHITECTURE.md § Bypass](./ARCHITECTURE.md#bypass-no-caller-is-exempted-locally)) and that reads
+  outside an HTTP request still pass unfiltered.
 * Update [AGENTS.md](../../AGENTS.md) — project structure, key conventions — and the root
   [README.md](../../README.md).
 * Fold the decisions taken in [AP-04](#ap-04--subject-resolution-from-a-bearer-token) (JWT library),
@@ -930,7 +974,7 @@ external dependency.
 
 | # | What | Who |
 |---|---|---|
-| X-1 | The PDP learns the instance-level vocabulary (`tmf:resourceId`, `tmf:relatedParty`, `tmf:catalog`, `tmf:category`, generic `vc:<claim>`) and both scopes — see [POLICY_EXAMPLES.md § Vocabulary](./POLICY_EXAMPLES.md#vocabulary) | the ODRL-PAP, or whichever PDP a deployment runs |
+| X-1 | The PDP learns the instance-level vocabulary (`tmf:resourceId`, `tmf:relatedParty`, `tmf:catalog`, `tmf:category`, generic `vc:<claim>`), evaluated over the forwarded `resource.entity`, resolves a party reference id (e.g. `urn:ngsi-ld:organization:<uuid>`) to a DID where a policy compares it with one, and learns both scopes — see [POLICY_EXAMPLES.md § Vocabulary](./POLICY_EXAMPLES.md#vocabulary) | the ODRL-PAP, or whichever PDP a deployment runs |
 | X-2 | The marketplace UI backend forwards the end user's access token on its outbound calls. Until it does, its calls are anonymous and `observe` mode plus the audit log is the honest answer | the UI backend |
 | X-3 | The cross-component half of [UC-4](./USE_CASES.md#uc-4--one-policy-one-answer-on-every-path) — one policy, same answer on both paths — belongs in the Data Space Connector's integration tests | DSC |
 
@@ -953,7 +997,7 @@ external dependency.
 * **Phase 3 is the bulk of the work.** [AP-12](#ap-12--page-refill-for-findentities),
   [AP-13](#ap-13--total-count-modes) and [AP-14](#ap-14--catalog-and-category-policies) are the three
   largest tickets and they are sequential.
-* **A release is possible after phase 2** — `get` enforcement, bypass, owner exemption, `observe` — and
+* **A release is possible after phase 2** — `get` enforcement, owner exemption by policy, `observe` — and
   that release is useful on its own: it closes the id-probing path and makes the policy's impact
   measurable. Lists stay unfiltered until phase 3, which has to be said in the release note, because a
   half-enforced feature that nobody warned about is worse than none.

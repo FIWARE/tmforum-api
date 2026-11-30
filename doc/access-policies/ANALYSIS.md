@@ -99,9 +99,9 @@ the `all-in-one` application, or the envoy `apiProxy` in front of the per-API de
 |---|---|---|
 | External API consumer, through the gateway | the caller's access token, with the full verified credential inside it | **yes** |
 | Marketplace UI backend (BAE) | holds the user's session; sends **no** token onward today | **yes** |
-| `contract-management` | none | **no** — it activates orders and must read everything |
-| The EDC connector | none | **no** — it needs the whole catalog to build per-consumer catalogs, and filters itself |
-| `consent-facade` | none | **no** — it projects privacy notices from agreements |
+| `contract-management` | none | **by policy** — it activates orders and must read everything, so the PAP has to permit its token ([C2](#constraints-that-shape-any-solution)) |
+| The EDC connector | none | **by policy** — it needs the whole catalog to build per-consumer catalogs, and filters itself; likewise C2 |
+| `consent-facade` | none | **by policy** — it projects privacy notices from agreements; likewise C2 |
 | Anything else in the cluster, or anyone reaching the plain Ingress | none | the Ingress is the hole |
 
 Three consequences follow, and they decide the architecture:
@@ -176,11 +176,11 @@ The feature is mostly assembly, and the pieces are in place:
 | # | Constraint | Consequence |
 |---|---|---|
 | C1 | This is a general TMForum implementation, not a Data Space Connector component. | The feature must be optional and inert when off, and must depend on an *endpoint contract* for the decision, never on a specific policy engine, identity stack or credential format. |
-| C2 | Infrastructure callers must read unfiltered. | Enforcement has to see *who* is calling. A decorator that filters unconditionally breaks order activation and catalog building. |
+| C2 | Infrastructure callers must read unfiltered. **Amended by wistefan's ruling on PR #20:** they must read *because the PAP permits them*. | Enforcement has to see *who* is calling. A decorator that filters unconditionally breaks order activation and catalog building. The first design exempted them locally (no token, then a role or allowlist); the ruling that every access decision belongs to the ODRL-PAP while the feature is on removed that. With the feature enabled, these callers need a token the PAP permits (or policies permitting anonymous reads of what they need), and `mode: observe` shows which reads would fail before they do ([ARCHITECTURE.md § Bypass](./ARCHITECTURE.md#bypass-no-caller-is-exempted-locally)). |
 | C3 | Nothing in this project validates a token today. | Subject resolution is new capability, and it cannot be delegated to the gateway, because the callers that most need enforcing do not pass through one. |
 | C4 | Pagination is TMF630-complete and derived from `PagedResult`. | Whatever filters must produce a `PagedResult` that is correct for the caller, or `Link`, `X-Total-Count` and the `206` status all become lies. |
-| C5 | Existing deployments have entities with no policy, and callers that send no token. | Default must reproduce today's behaviour, and the feature must be switchable on without requiring other components to change first. |
+| C5 | Existing deployments have entities with no policy, and callers that send no token. | Default must reproduce today's behaviour: off by default, and an entity with no policy stays public. Callers that send no token are anonymous once the feature is on (C2), so enabling it with restrictive policies requires the infrastructure callers to change first. |
 | C6 | The decision must mean the same thing here as on the Dataspace Protocol path. | Send the same policy to the same PDP with the same scope semantics; do not re-implement evaluation. |
 | C7 | Hiding the existence of an entity is part of the requirement. | A denied read of a known id must be indistinguishable from a read of an id that does not exist. |
-| C8 | A provider must keep managing its own restricted entities. | The policy governs *consumers*; the owning party is exempt from its own visibility rules. |
+| C8 | A provider must keep managing its own restricted entities. | The owning party keeps its access through the policy itself: a rule over the forwarded entity's `relatedParty`, evaluated by the PAP, not a local exemption (C2's ruling). |
 | C9 | Everything here is reactive (`Mono`/`Flux`). | The decision path must be non-blocking: a reactive PDP client, and no `block()` anywhere in a repository decorator. |
