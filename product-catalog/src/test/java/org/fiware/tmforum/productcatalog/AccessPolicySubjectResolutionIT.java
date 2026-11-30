@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * With access policies enabled, every request gets a subject from its optional bearer token, and no token, valid,
  * invalid or missing, fails the request.
- * The {@code bypass-unauthenticated} and {@code mode} dimensions land with AP-09.
+ * The {@code mode} dimension lands with AP-09.
  */
 @MicronautTest(packages = {"org.fiware.tmforum.productcatalog"}, contextBuilder = FirstMatchConfigContextBuilder.class)
 @Property(name = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")

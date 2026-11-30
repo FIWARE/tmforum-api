@@ -51,19 +51,6 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("default-decision",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDefaultDecision,
 						Decision.ALLOW),
-				Arguments.of("anonymous-decision",
-						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getAnonymousDecision,
-						Decision.ALLOW),
-				Arguments.of("bypass-unauthenticated",
-						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isBypassUnauthenticated,
-						true),
-				Arguments.of("bypass-roles",
-						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getBypassRoles, List.of()),
-				Arguments.of("bypass-subjects",
-						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getBypassSubjects,
-						List.of()),
-				Arguments.of("owner-exempt",
-						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isOwnerExempt, true),
 				Arguments.of("derive-catalog-visibility",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isDeriveCatalogVisibility,
 						false),
@@ -125,8 +112,8 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("default-decision", "deny",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDefaultDecision,
 						Decision.DENY),
-				Arguments.of("anonymous-decision", "DENY",
-						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getAnonymousDecision,
+				Arguments.of("default-decision", "DENY",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDefaultDecision,
 						Decision.DENY),
 				Arguments.of("total-count", "omit",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getTotalCount,
@@ -181,7 +168,6 @@ class AccessPolicyPropertiesTest {
 		return Stream.of(
 				Arguments.of(Map.of(key("mode"), "audit"), "mode"),
 				Arguments.of(Map.of(key("default-decision"), "permit"), "default-decision"),
-				Arguments.of(Map.of(key("anonymous-decision"), "maybe"), "anonymous-decision"),
 				Arguments.of(Map.of(key("total-count"), "approximate"), "total-count"),
 				Arguments.of(Map.of(key("decision-ttl"), "60"), "decision-ttl"),
 				Arguments.of(Map.of(key("pdp.timeout"), "2"), "pdp.timeout"),
@@ -209,6 +195,38 @@ class AccessPolicyPropertiesTest {
 		}, String.format("An invalid %s must fail the startup.", rejectedKey));
 		assertTrue(guardRejected(thrown, rejectedKey),
 				String.format("The guard should reject %s, but the failure was: %s", rejectedKey, thrown));
+	}
+
+	private static final String REMOVED_KEY_MESSAGE = "the PDP now decides it";
+
+	private static Stream<Arguments> removedKeys() {
+		Map<String, Object> removed = Map.of(
+				"owner-exempt", "true",
+				"anonymous-decision", "allow",
+				"bypass-unauthenticated", "true",
+				"bypass-roles", List.of("admin"),
+				"bypass-subjects", List.of("did:web:connector.example.org"));
+		return removed.entrySet().stream().flatMap(entry -> {
+			Map<String, Object> disabled = new HashMap<>(Map.of(key("enabled"), "false"));
+			Map<String, Object> enabled = enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL));
+			return Stream.of(disabled, enabled).map(configuration -> {
+				configuration.put(key(entry.getKey()), entry.getValue());
+				return Arguments.of(entry.getKey(), configuration.get(key("enabled")), configuration);
+			});
+		});
+	}
+
+	@DisplayName("A key AP-09 removed fails the startup and says the PDP decides now, whether enabled or not.")
+	@ParameterizedTest(name = "{0}, enabled {1}")
+	@MethodSource("removedKeys")
+	void removedKeysFailStartup(String property, Object enabled, Map<String, Object> configuration) {
+		Throwable thrown = assertThrows(Throwable.class, () -> {
+			try (ApplicationContext context = withDecisionCache(configuration)) {
+				context.getBean(AccessPolicyProperties.class);
+			}
+		}, String.format("A removed %s must fail the startup.", property));
+		assertTrue(guardRejected(thrown, key(property), REMOVED_KEY_MESSAGE),
+				String.format("The guard should reject %s as removed, but the failure was: %s", property, thrown));
 	}
 
 	private static final String VALID_JWKS_URI = "https://keycloak.example.org/realms/test/protocol/openid-connect/certs";
@@ -382,8 +400,13 @@ class AccessPolicyPropertiesTest {
 	}
 
 	private static boolean guardRejected(Throwable thrown, String key) {
+		return guardRejected(thrown, key, "");
+	}
+
+	private static boolean guardRejected(Throwable thrown, String key, String reason) {
 		for (Throwable cause = thrown; cause != null; cause = cause.getCause()) {
-			if (cause instanceof ConfigurationException && cause.getMessage().startsWith(key + ":")) {
+			if (cause instanceof ConfigurationException && cause.getMessage().startsWith(key + ":")
+					&& cause.getMessage().contains(reason)) {
 				return true;
 			}
 		}

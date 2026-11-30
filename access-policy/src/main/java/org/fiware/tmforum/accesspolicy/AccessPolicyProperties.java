@@ -4,7 +4,6 @@ import io.micronaut.context.annotation.ConfigurationProperties;
 import lombok.Data;
 
 import java.time.Duration;
-import java.util.List;
 
 /**
  * Configuration of the policy-based access control, see doc/access-policies/ARCHITECTURE.md § Configuration.
@@ -41,31 +40,6 @@ public class AccessPolicyProperties {
 	 * Decision for an entity no policy governs. {@code allow} keeps today's behaviour without any PDP call.
 	 */
 	private Decision defaultDecision = Decision.ALLOW;
-
-	/**
-	 * Decision for a caller without token. Moot while {@link #bypassUnauthenticated} is on.
-	 */
-	private Decision anonymousDecision = Decision.ALLOW;
-
-	/**
-	 * Lets callers without token pass unfiltered, so infrastructure callers keep working unchanged.
-	 */
-	private boolean bypassUnauthenticated = true;
-
-	/**
-	 * Roles whose holders are never filtered.
-	 */
-	private List<String> bypassRoles = List.of();
-
-	/**
-	 * Subjects that are never filtered.
-	 */
-	private List<String> bypassSubjects = List.of();
-
-	/**
-	 * Lets the owner of an entity always see it.
-	 */
-	private boolean ownerExempt = true;
 
 	/**
 	 * Derives a catalog's visibility from its offerings. Off by default, the upward rule costs an extra query.
