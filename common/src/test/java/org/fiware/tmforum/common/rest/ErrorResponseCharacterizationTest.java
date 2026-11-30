@@ -162,10 +162,14 @@ class ErrorResponseCharacterizationTest implements TestPropertyProvider {
 				"An unexpected error happened - Unspecified downstream error: %s", failure.body()));
 	}
 
+	static Expected noSuchEntity() {
+		return new Expected(HttpStatus.NOT_FOUND, "The requested object could not be found - No such entity exists.");
+	}
+
 	static Stream<Arguments> rejectedWrites(String action) {
 		return Stream.of(
 				Arguments.of(Failure.BAD_REQUEST, invalidEntity(Failure.BAD_REQUEST)),
-				Arguments.of(Failure.NOT_FOUND, downstream(Failure.NOT_FOUND)),
+				Arguments.of(Failure.NOT_FOUND, noSuchEntity()),
 				Arguments.of(Failure.CONFLICT, conflict(action, Failure.CONFLICT)),
 				Arguments.of(Failure.INTERNAL_SERVER_ERROR, downstream(Failure.INTERNAL_SERVER_ERROR)),
 				Arguments.of(Failure.NO_ANSWER, badGateway()));
@@ -197,8 +201,7 @@ class ErrorResponseCharacterizationTest implements TestPropertyProvider {
 	}
 
 	static Stream<Arguments> failedRetrieves() {
-		return Stream.concat(failedReads(), Stream.of(Arguments.of(Failure.NOT_FOUND,
-				new Expected(HttpStatus.NOT_FOUND, "The requested object could not be found - No such entity exists."))));
+		return Stream.concat(failedReads(), Stream.of(Arguments.of(Failure.NOT_FOUND, noSuchEntity())));
 	}
 
 	@ParameterizedTest(name = "{0} -> {1}")

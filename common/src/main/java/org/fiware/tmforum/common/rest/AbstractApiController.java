@@ -42,6 +42,8 @@ import static org.fiware.tmforum.common.CommonConstants.DEFAULT_OFFSET;
 @RequiredArgsConstructor
 public abstract class AbstractApiController<T> {
 
+	protected static final String NO_SUCH_ENTITY = "No such entity exists.";
+
 	protected final QueryParser queryParser;
 	protected final ReferenceValidationService validationService;
 	protected final EntityRepository repository;
@@ -228,7 +230,7 @@ public abstract class AbstractApiController<T> {
 		return repository
 				.get(URI.create(id), entityClass)
 				.switchIfEmpty(
-						Mono.error(new TmForumException("No such entity exists.", TmForumExceptionReason.NOT_FOUND)))
+						Mono.error(new TmForumException(NO_SUCH_ENTITY, TmForumExceptionReason.NOT_FOUND)))
 				.flatMap(entity -> checkingMono)
 				.flatMap(checked -> eventPublisher.updateWithEvent(id, updatedObject, entityClass))
 				.onErrorMap(AbstractApiController::isRejectedWrite, t -> rejectedWrite((StorageException) t, "updating"));
@@ -252,6 +254,8 @@ public abstract class AbstractApiController<T> {
 			case INVALID_DATA -> new TmForumException(
 					String.format("Did not receive a valid entity: %s.", e.getMessage()),
 					TmForumExceptionReason.INVALID_DATA);
+			// the entity vanished between the gated read and the write
+			case NOT_FOUND -> new TmForumException(NO_SUCH_ENTITY, TmForumExceptionReason.NOT_FOUND);
 			default -> new TmForumException(
 					String.format("Unspecified downstream error: %s", e.getMessage()),
 					TmForumExceptionReason.UNKNOWN);
