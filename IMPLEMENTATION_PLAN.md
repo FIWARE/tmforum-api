@@ -16,6 +16,11 @@ Facts the steps rely on (verified on `access-policy`):
   `ProductOfferingPolicyCarrier`, but it consults the PDP only if a `productOfferingTerm` carries an `accessPolicy` or
   `contractPolicy` extension (`UnmappedProperty`). Otherwise the decision is `default-decision` (ALLOW) with no PDP
   call. `ProductOfferingReferenceFixture` carries no term today.
+- `DecisionKey.of` hashes policy, scope, action and subject (identity, credential fingerprint), and the resource only
+  when the policy constrains it. The UC-1 policy constrains only the subject, so its decision is cached per subject,
+  not per entity.
+- Only ProductOffering, ProductSpecification and ServiceSpecification are governed. Every list case of the contract
+  base runs on ungoverned types.
 - JUnit is 6.1.3 (Micronaut platform 5.2.3 BOM), so `@ParameterizedClass`,
   `@BeforeParameterizedClassInvocation` and `@AfterParameterizedClassInvocation` are available.
 - `AccessPolicyWiringIT` already builds a context per flag value with `FirstMatchConfigContextBuilder` and dummy
@@ -98,18 +103,34 @@ extending `AbstractEntityRepositoryContractTest<Catalog, Category>`.
   - `knownDeviations()`: `StorageContractDeviations.of(environment.getActiveNames(),
     generalProperties.isReplaceOnUpdate())` from the context's beans. Declare nothing decorator-specific up front.
   - `isClientQueryError`: `failure instanceof QueryException`.
-- Two extra cases:
+- Extra cases:
   - `repositoryUnderTestMatchesTheFlag`: off means the injected bean is the
     `Qualifiers.byStereotype(StorageAdapter.class)` bean. On means it is a `PolicyEnforcingEntityRepository` whose
     `getDelegate()` is that adapter. Without this check, a wiring regression would pass silently as "transparent".
-  - `getOfAPolicyCarryingOfferingConsultsThePdpOnlyWhenEnabled`: create a fresh offering from the reference fixture
-    (fresh UUID, so no cached decision), `get` it through `repository()`, and assert that it is returned (permit-all).
-    Compare the stub's `requestCount()` before and after: at least one call when enabled, none when disabled. This
-    proves the on run is not vacuous. Register the id for the base class's cleanup, or delete it in a `finally`.
-- "Always emits a page, an empty one when nothing matches" is already asserted by the base cases
-  (`assertNotNull(page, ...)` in the empty/past-the-end list cases). In the on run those calls go through the wrapper,
-  so they hit the decorator in the request path AP-12 will filter. No new case is needed. Add a one-line comment on the
-  class naming this rule as the one a refilling list filter is most likely to break.
+  - `getOfAPolicyCarryingOfferingConsultsThePdpOnlyWhenEnabled`: create an offering from the reference fixture,
+    `get` it through a wrapper with its **own** `Subject` (identity and token suffixed with a fresh UUID), and assert
+    that it is returned (permit-all). Compare the stub's `requestCount()` before and after: at least one call when
+    enabled, none when disabled. This proves the on run is not vacuous. A fresh entity id is not enough: `DecisionKey`
+    adds the resource only when `ResourceConstraintDetector.constrainsResource(policy)` holds, and the UC-1 policy
+    constrains only the subject (`vc:country`). With the shared `SUBJECT`, a reference case that ran earlier leaves
+    the decision cached for `decision-ttl` (60s, and across contexts with `-Dcache=redis`), so the delta would be 0
+    depending on test order. Say this in a one-line comment at the `Subject`. Register the id for the base class's
+    cleanup, or delete it in a `finally`.
+  - Empty-page cases on the governed type. The base list cases run only on `Catalog`/`Category` and the query
+    fixtures, none of which is governed (only ProductOffering, ProductSpecification and ServiceSpecification have a
+    `PolicyCarrier`), and a refilling `findEntities` (AP-12) will pass ungoverned types straight through, as `get`
+    does today. So the rule "always emits a page, an empty one when nothing matches or the offset is past the last
+    match" (`EntityReadRepository.findEntities` Javadoc) needs its own cases on `ProductOffering`. One
+    `@ParameterizedTest` with `@MethodSource` over (list call, empty-result case), four rows:
+    - list call: `findEntities(offset, limit, ProductOffering.class, null, ids, ProductOffering.TYPE_PRODUCT_OFFERING)`
+      and `findEntitiesPolymorphic(offset, limit, ProductOffering.TYPE_PRODUCT_OFFERING, null, ids, t -> ProductOffering.class)`;
+    - empty-result case: (a) offset past the last match: create one policy-carrying offering from the reference
+      fixture, pass its id as `ids` and an offset of 1 (named constant); (b) no match: `ids` set to one fresh,
+      never-stored offering id (`urn:ngsi-ld:product-offering:<UUID>`).
+    Each row asserts a non-null `PagedResult` with empty items, through `repository()`, in both flag values. Restricting
+    by `ids` keeps the result independent of other data in the broker. Today these pass trivially because list calls
+    pass through; after AP-12 they guard the rule. Add a one-line comment on the case naming the rule as the one a
+    refilling list filter is most likely to break. Clean up the created offering as above.
 - If `@ParameterizedClass` with `@BeforeParameterizedClassInvocation` fails under failsafe, fall back to an abstract
   `PolicyEnforcingEntityRepositoryContractIT` and two `@MicronautTest(contextBuilder = FirstMatchConfigContextBuilder.class)`
   subclasses (`...ContractIT$Disabled`/`$Enabled` as static nested classes, or two top-level classes) set with
