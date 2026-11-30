@@ -10,7 +10,7 @@ Short records of the decisions behind the design: context, decision, consequence
 | [AP-3a](#ap-3a--rejected-enforce-in-a-gateway-plugin) | *Enforce in a gateway plugin* | **Rejected** |
 | [AP-4](#ap-4--validate-the-token-here-and-require-callers-to-forward-it) | Validate the token here; require callers to forward it | Proposed |
 | [AP-5](#ap-5--a-denied-read-answers-404-a-denied-order-answers-403) | A denied read answers 404, a denied order 403 | Proposed |
-| [AP-6](#ap-6--optional-default-allow-and-bypass-unauthenticated-callers-at-first) | Optional, default allow, bypass unauthenticated callers at first | Proposed |
+| [AP-6](#ap-6--optional-default-allow-and-every-decision-the-paps) | Optional, default allow, and every decision the PAP's | Proposed (amended by AP-09) |
 | [AP-7](#ap-7--validate-tokens-with-nimbus-jose-jwt-not-micronaut-security) | Validate tokens with `nimbus-jose-jwt`, not `micronaut-security` | Accepted |
 
 ---
@@ -200,36 +200,65 @@ denied at `contract.negotiation` answers `403`, naming the offering and the fail
 
 ---
 
-## AP-6 — Optional, default allow, and bypass unauthenticated callers at first
+## AP-6 — Optional, default allow, and every decision the PAP's
 
 **Context.** This is a general TMForum implementation; most deployments will never use the feature.
 Those that do have existing entities with no policies and infrastructure callers that send no token.
 
-**Decision.** Three independently switchable layers:
+**Decision.** Two independently switchable layers, and no local exemption:
 
 * `access-policy.enabled: false` by default, with every bean `@Requires`-gated — off means the beans
   do not exist, not that they are configured to do nothing.
 * `default-decision: allow` — an entity no policy governs behaves as it does today, and a deployment
   with no policies makes zero PDP calls.
-* `bypass-unauthenticated: true` initially — a request with no token is not filtered, so the
-  infrastructure callers keep working with no change in any of them. The target state is
-  `bypass-roles` / `bypass-subjects`, exempting by identity rather than by its absence.
+* While the feature is enabled, **every access decision is the PAP's**. The API validates the token
+  and forwards the entity and the token; it exempts no caller locally, by missing token, role,
+  allowlist or ownership.
+
+**Amendment (AP-09).** The first version of this record had `bypass-unauthenticated: true`
+initially (a request with no token was not filtered, so the infrastructure callers kept working with
+no change), `bypass-roles` / `bypass-subjects` as the target state, and `owner-exempt` and
+`anonymous-decision` beside them. wistefan (product owner) overruled that on PR #20, twice. Asked
+whether owner exemption and anonymous access become policy-level:
+
+> Yes, all access decisions belong to the ODRL-PAP. The tmforum should only validate the token and
+> then enforce the decisions from the ODRL-PAP
+
+Asked whether the API should resolve an Organization's DID for `relatedParty` and whether
+`bypass-unauthenticated` stays:
+
+> All access decisions belong to the ODRL-PAP, as long as this feature is activated. The TMForum
+> should not extract anything, just forward entities and token to the ODRL-PAP
+
+So all five switches are removed, and setting one fails the boot. Ownership is a rule over the
+forwarded entity's `relatedParty`, an anonymous request goes to the PDP like any other, and mapping a
+party id to a DID is the PAP's job. `mode: observe` stays: it changes whether a verdict is enforced,
+never what the verdict is.
 
 **Consequences.**
-* The feature can be switched on without first changing four other components, which is how features
-  ship.
-* Every rollout step is independently verifiable.
-* The weakest moment is explicit: while `bypass-unauthenticated` is `true`, dropping the
-  `Authorization` header defeats enforcement. The deployment must therefore not publish the API
-  unauthenticated. This project can document that obligation and name the setting for what it does;
-  it cannot enforce it.
+* Enabling the feature with no policies changes nothing, which is how features ship.
+* The infrastructure callers (`contract-management`, the EDC connector, `consent-facade`) keep
+  working **only once they present a token the PAP permits** for the governed entities they read, or
+  once the policies permit anonymous reads of them. The feature can no longer be enabled with
+  restrictive policies without touching them; until then, order activation and catalog building get
+  `404` on a restricted entity.
+* `mode: observe` is the step that makes this visible first: it asks the PDP as `enforce` would,
+  filters nothing, and logs every would-be drop at `INFO`, so the callers' failing reads show up
+  before they fail.
+* There is no unauthenticated hole: dropping the `Authorization` header makes a request anonymous,
+  not exempt.
+* A provider who writes no owner rule locks itself out of its own restricted entity. That is the
+  policy's statement, not a defect.
 * A deployment wanting a closed catalog sets `default-decision: deny` deliberately, knowing it hides
   everything until policies exist.
 
 **Alternatives.**
 * *Deny by default.* Safer in the abstract, wrong for every existing deployment.
-* *Require infrastructure tokens from day one.* Rejected as a starting point, retained as the
-  destination.
+* *Bypass unauthenticated callers at first, then by identity.* The original decision; withdrawn by the
+  ruling above, because an exemption by missing token, role or allowlist is as much a local decision
+  as any other.
+* *Exempt the owner locally, before any PDP call.* Withdrawn by the same ruling; it also required the
+  API to resolve a party reference to the caller's DID, which is the PAP's job.
 
 ---
 
@@ -237,7 +266,7 @@ Those that do have existing entities with no policies and infrastructure callers
 
 **Context.** [AP-4](#ap-4--validate-the-token-here-and-require-callers-to-forward-it) makes this
 project validate the bearer token itself, and left the library open. The `access-policy` module is a
-dependency of every service, while [AP-6](#ap-6--optional-default-allow-and-bypass-unauthenticated-callers-at-first)
+dependency of every service, while [AP-6](#ap-6--optional-default-allow-and-every-decision-the-paps)
 requires that a switched-off feature has no beans at all.
 
 **Decision.** The module validates tokens with `com.nimbusds:nimbus-jose-jwt` in a small hand-written

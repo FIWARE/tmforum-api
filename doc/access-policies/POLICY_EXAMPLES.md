@@ -12,6 +12,7 @@ asks. Everything here follows the conventions already used in
 - [Visible but not orderable](#visible-but-not-orderable)
 - [A catalog restricted to a named partner](#a-catalog-restricted-to-a-named-partner)
 - [A visibility policy on a service specification](#a-visibility-policy-on-a-service-specification)
+- [The owner keeps reading its own entity](#the-owner-keeps-reading-its-own-entity)
 - [Scoping: which permission is evaluated where](#scoping-which-permission-is-evaluated-where)
 - [What the PDP receives](#what-the-pdp-receives)
 
@@ -21,8 +22,8 @@ asks. Everything here follows the conventions already used in
 |---|---|---|
 | `tmf:resource` | the resource **type** (`productOffering`, `catalog`, …) | exists in the reference PDP |
 | `tmf:resourceId` | the instance id | **new** |
-| `tmf:relatedParty` | a DID appearing in the entity's `relatedParty`, optionally by role | **new** |
-| `tmf:catalog`, `tmf:category` | the containing catalog / category id | **new** |
+| `tmf:relatedParty` | the forwarded entity's `relatedParty` entries (`id`, `role`, `@referredType`); the PAP resolves an entry's `id` (e.g. `urn:ngsi-ld:organization:<uuid>`) to a DID where a policy compares it with one | **new** |
+| `tmf:catalog`, `tmf:category` | the containing catalog / category, read by the PAP from the forwarded entity | **new** |
 | `vc:type`, `vc:role` | credential type, role claim | exist in the reference PDP |
 | `vc:<claim>` | any claim of a presented, verified credential — `vc:country`, `vc:legalName`, … | **new** (generic form) |
 | `odrl:spatial` | the standard ODRL spatial operand, mapped onto the subject's established country | **new**, optional sugar over `vc:country` |
@@ -30,6 +31,12 @@ asks. Everything here follows the conventions already used in
 | `dspace:scope` | the evaluation point a permission applies to; **the discriminator this project reads** | exists on the DSP path |
 
 Operators in use: `odrl:eq`, `odrl:isAnyOf`, `odrl:hasPart`, `odrl:lt`, `http:isInPath`.
+
+The `tmf:` operands other than `tmf:resource` and `tmf:resourceId` are evaluated by the PAP over the
+forwarded `resource.entity` ([What the PDP receives](#what-the-pdp-receives)). This project extracts
+and resolves nothing: since AP-09 every access decision belongs to the ODRL-PAP (wistefan on PR #20),
+so the request carries no `catalog`, `category` or `relatedParty` field of its own, and mapping a
+party id to a DID is the PAP's job.
 
 ## An entity restricted by a subject attribute
 
@@ -247,6 +254,47 @@ Give every policy its own `odrl:uid`. Two different policies claiming one uid fa
 ([UC-6](./USE_CASES.md#uc-6--a-restriction-inherited-from-a-shared-service-specification)), exactly
 as they fail order activation in the surrounding deployment today.
 
+## The owner keeps reading its own entity
+
+[UC-7](./USE_CASES.md#uc-7--a-provider-manages-its-own-restricted-entity). There is no local owner
+exemption: a provider that should keep seeing (and fixing) its restricted entity says so in the
+policy. The permission is an `odrl:or` of the business constraint and a `tmf:relatedParty` clause
+that holds when the caller is the entity's provider:
+
+```json
+{
+  "@context": [
+    "http://www.w3.org/ns/odrl.jsonld",
+    { "vc": "https://w3id.org/fiware/dsc/vc#", "tmf": "https://w3id.org/fiware/tmf#", "dspace": "https://w3id.org/dspace/2024/1/" }
+  ],
+  "@type": "Offer",
+  "odrl:uid": "https://mp-operation.org/policy/specification/compute/access",
+  "assigner": "did:web:mp-operations.org",
+  "permission": [
+    {
+      "action": "read",
+      "dspace:scope": "catalog",
+      "constraint": {
+        "odrl:or": [
+          { "leftOperand": "vc:country",
+            "operator": "odrl:isAnyOf",
+            "rightOperand": [ "DE", "AT", "CH" ] },
+          { "leftOperand": "tmf:relatedParty",
+            "operator": "odrl:eq",
+            "rightOperand": { "role": "provider", "@referredType": "Organization" } }
+        ]
+      }
+    }
+  ]
+}
+```
+
+The second clause reads: some entry of the forwarded entity's `relatedParty` with `role` `provider`
+and `@referredType` `Organization` has an `id` that the PAP resolves to the caller's identity. Those
+are exactly the keys on the wire — `relatedParty[].id`, `role` and `@referredType` in the fixture
+below — because the PAP sees the TMF resource as `GET` returns it, not a projection of it. The
+owner's read costs a PDP call like any other, and a policy without the clause locks the owner out.
+
 ## Scoping: which permission is evaluated where
 
 `dspace:scope` is the discriminator that lets one `authorizationPolicy` characteristic list carry
@@ -277,7 +325,13 @@ else, under another IRI or as a `leftOperand` makes the policy unreadable, and `
 For reference when writing or debugging policy rules — this project sends the same request shape the
 Dataspace Protocol side sends
 ([the DSC's DSP integration guide](https://github.com/FIWARE/data-space-connector/blob/main/doc/DSP_INTEGRATION.md#policy-context-what-the-pap-receives)),
-with two additions. See [ARCHITECTURE.md § The PDP contract](./ARCHITECTURE.md#the-pdp-contract):
+plus `resource.entity` and `subject.token`. See
+[ARCHITECTURE.md § The PDP contract](./ARCHITECTURE.md#the-pdp-contract). The request below is
+observed output, not hand-written: `resource.entity` is the real-mapper render of a
+`ProductSpecification` (`product-catalog/src/test/resources/access-policy/product-specification-resource-entity.json`,
+asserted by `ProductSpecificationResourceViewTest`; `AccessPolicyOwnerExemptionIT` asserts that the
+entity the PDP receives equals the `GET` body), and the envelope with
+`subject.token` is `access-policy/src/test/resources/pdp/validation-request-full.json`.
 
 ```json
 {
@@ -288,20 +342,45 @@ with two additions. See [ARCHITECTURE.md § The PDP contract](./ARCHITECTURE.md#
       "protocol": "tmf",
       "action": "read",
       "resource": {
-        "type": "ProductOffering",
-        "id": "urn:ngsi-ld:ProductOffering:42",
-        "catalog": "urn:ngsi-ld:Catalog:public",
-        "category": [ "urn:ngsi-ld:Category:compute" ],
-        "relatedParty": [ { "role": "provider", "did": "did:web:mp-operations.org" } ]
+        "type": "ProductSpecification",
+        "id": "urn:ngsi-ld:product-specification:42",
+        "entity": {
+          "id": "urn:ngsi-ld:product-specification:42",
+          "lifecycleStatus": "Active",
+          "name": "Compute",
+          "version": "1.0",
+          "relatedParty": [
+            {
+              "id": "urn:ngsi-ld:organization:provider",
+              "role": "provider",
+              "@referredType": "Organization"
+            },
+            {
+              "id": "urn:ngsi-ld:organization:customer",
+              "role": "customer",
+              "@referredType": "Organization"
+            }
+          ],
+          "@schemaLocation": "classpath:access-policy/product-specification-extension-schema.json",
+          "region": [ "eu-central" ]
+        }
       }
     },
     "subject": {
       "identity": "did:web:fancy-marketplace.biz",
+      "token": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL3ZlcmlmaWVyLmV4YW1wbGUiLCJzdWIiOiJkaWQ6d2ViOmZhbmN5LW1hcmtldHBsYWNlLmJpeiJ9.YWNjZXNzLXRva2VuLXNpZ25hdHVyZQ",
       "claims": { "vc": [ { "…the verified credential, as presented…" } ] }
     }
   }
 }
 ```
+
+`resource.entity` is the TMF resource as `GET /<resource>/{id}` returns it without `fields`: TMF
+names (`@referredType`, `@schemaLocation`), extension fields such as `region` as top-level keys.
+**Any field visible there is visible to the policy**, and the caller's `?fields=` never cuts it.
+`subject.token` is the bearer token as presented, sent only once it passed validation. A request
+without a token, or with a rejected one, carries neither `token` nor `identity` and is decided as
+anonymous.
 
 `protocol` is `"tmf"` from this project and `"dsp"` from the EDC connector. A policy that ignores it — which is almost
 every policy — is enforced identically on both paths. A policy that reads it can deliberately
