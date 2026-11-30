@@ -19,13 +19,9 @@ import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.DecisionCache;
 import org.fiware.tmforum.accesspolicy.PolicyEnforcingEntityRepository;
 import org.fiware.tmforum.accesspolicy.StubPolicyDecisionPoint;
-import org.fiware.tmforum.common.domain.RelatedParty;
 import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.product.ProductSpecification;
-import org.fiware.tmforum.product.ProductSpecificationCharacteristic;
-import org.fiware.tmforum.service.CharacteristicPolicyValues;
-import org.fiware.tmforum.service.CharacteristicValueSpecification;
 import org.fiware.tmforum.storage.EntityRepository;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -40,12 +36,9 @@ import org.slf4j.LoggerFactory;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
@@ -63,16 +56,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class AccessPolicyWriteDenialIT extends AbstractApiIT implements TestPropertyProvider {
 
 	private static final String PRODUCT_SPECIFICATION_PATH = "/productSpecification";
-	private static final String POLICY_FIXTURE = "/access-policy/owner-exemption-policy.json";
 	private static final String POLICY_UID = "https://mp-operation.org/policy/specification/compute/owner";
 	private static final String PROVIDER_ROLE = "provider";
 	private static final String PROVIDER_PARTY = "urn:ngsi-ld:organization:provider-a";
-	private static final String ORGANIZATION = "Organization";
 	private static final String IDENTITY_A = "did:web:a.example.org";
 	private static final String IDENTITY_B = "did:web:b.example.org";
 	private static final String SPECIFICATION_NAME = "AP-23 owned specification";
 	private static final String PATCHED_NAME = "AP-23 patched specification";
-	private static final String CHARACTERISTIC_NAME = "access";
 	private static final String NAME = "name";
 	private static final String REQUEST_PREFIX = "request ";
 
@@ -215,24 +205,9 @@ public class AccessPolicyWriteDenialIT extends AbstractApiIT implements TestProp
 		}
 	}
 
-	// through the repository, so no organization entity has to exist for the related party on any backend
 	private String createSpecification() {
-		ProductSpecification specification = new ProductSpecification(UUID.randomUUID().toString());
-		specification.setName(SPECIFICATION_NAME);
-		RelatedParty provider = new RelatedParty(PROVIDER_PARTY);
-		provider.setRole(PROVIDER_ROLE);
-		provider.setAtReferredType(ORGANIZATION);
-		specification.setRelatedParty(List.of(provider));
-		CharacteristicValueSpecification value = new CharacteristicValueSpecification();
-		value.setIsDefault(true);
-		value.setTmfValue(jsonMapper.convertValue(fixture(POLICY_FIXTURE), Map.class));
-		ProductSpecificationCharacteristic characteristic = new ProductSpecificationCharacteristic();
-		characteristic.setName(CHARACTERISTIC_NAME);
-		characteristic.setAtValueType(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE);
-		characteristic.setProductSpecCharacteristicValue(List.of(value));
-		specification.setProductSpecCharacteristic(List.of(characteristic));
-		entityRepository.createDomainEntity(specification).block();
-		return specification.getId().toString();
+		return AccessPolicyTestSupport.createOwnedSpecification(entityRepository, jsonMapper, SPECIFICATION_NAME,
+				List.of(AccessPolicyTestSupport.party(PROVIDER_PARTY, PROVIDER_ROLE)));
 	}
 
 	private HttpResponse<String> write(Write write, String id, Caller caller) throws Exception {
@@ -256,11 +231,15 @@ public class AccessPolicyWriteDenialIT extends AbstractApiIT implements TestProp
 		Logger logger = (Logger) LoggerFactory.getLogger(PolicyEnforcingEntityRepository.class);
 		ListAppender<ILoggingEvent> appender = new ListAppender<>();
 		appender.start();
+		// the test application.yaml sets ROOT to WARN, which would drop the INFO line before any appender sees it
+		Level configuredLevel = logger.getLevel();
+		logger.setLevel(Level.INFO);
 		logger.addAppender(appender);
 		try {
 			call.execute();
 		} finally {
 			logger.detachAppender(appender);
+			logger.setLevel(configuredLevel);
 		}
 		return appender.list.stream()
 				.filter(event -> event.getLevel() == Level.INFO)
@@ -274,16 +253,5 @@ public class AccessPolicyWriteDenialIT extends AbstractApiIT implements TestProp
 
 	private StubPolicyDecisionPoint pdp() {
 		return support.pdp();
-	}
-
-	private static Object fixture(String path) {
-		try (InputStream fixture = AccessPolicyWriteDenialIT.class.getResourceAsStream(path)) {
-			if (fixture == null) {
-				throw new IllegalStateException("Missing fixture " + path);
-			}
-			return new ObjectMapper().readTree(fixture);
-		} catch (IOException e) {
-			throw new IllegalStateException(e);
-		}
 	}
 }
