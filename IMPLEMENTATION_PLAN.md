@@ -2,10 +2,12 @@
 
 ## Overview
 AP-09 with **every** access decision made by the ODRL-PAP while access policies are enabled. The
-decorator forwards the governed entity, whole and as stored, and the validated bearer token to the
-PDP, and extracts nothing from either. Ownership and anonymous access are then policy matters. The
-local switches `owner-exempt`, `anonymous-decision` and `bypass-unauthenticated` are removed: a
-tokenless request goes to the PDP as anonymous like any other. One local switch remains, `mode:
+decorator forwards the governed entity, whole and in its TMF representation (the body `GET` returns),
+and the validated bearer token to the PDP, and extracts nothing from either. Ownership and anonymous
+access are then policy matters. The local switches `owner-exempt`, `anonymous-decision`,
+`bypass-unauthenticated`, `bypass-roles` and `bypass-subjects` are removed: a tokenless request goes
+to the PDP as anonymous like any other, and an infrastructure caller is permitted by policy or not at
+all. One local switch remains, `mode:
 observe`. It does not decide anything: the PDP is asked exactly as in `enforce`, a would-be drop is
 logged at `INFO`, and nothing is filtered. As in AP-08, everything applies to `get` only. Lists wait
 for AP-12.
@@ -26,19 +28,30 @@ Second, asked whether the API should resolve an Organization's DID for `relatedP
 > should not extract anything, just forward entities and token to the ODRL-PAP
 
 So the bypass goes too, no `relatedParty` (or `catalog`/`category`) is extracted or resolved, and
-mapping a party reference such as `urn:ngsi-ld:organization:<uuid>` to a DID is the PAP's job.
+mapping a party reference such as `urn:ngsi-ld:organization:<uuid>` to a DID is the PAP's job. The
+same ruling removes the identity bypass (`bypass-roles`/`bypass-subjects`, planned for AP-21): an
+exemption by role or allowlist is as much a local decision as an exemption by missing token. The
+consequence has to be stated, not hidden: `contract-management`, the EDC connector and
+`consent-facade` call without a token today, so once access policies are enabled their reads of a
+governed entity go to the PDP as anonymous and a restricted entity answers `404`. Enabling the feature
+therefore requires those callers to present a token the PAP permits (or a policy that permits
+anonymous reads of what they need). Step 7 rewrites ANALYSIS C2, DECISIONS AP-6 and ARCHITECTURE §
+Bypass accordingly.
 `mode: observe` stays: it changes whether a verdict is enforced, never what the verdict is. These
 acceptance criteria replace the description's (Step 7 copies them verbatim into `TICKETS.md` AP-09):
 
-1. The PDP request for a governed entity carries the entity whole, as the application's `JsonMapper`
-   serializes the stored domain object, under `jsonInput.payload.resource.entity`, next to `type` and
-   `id`. The API picks, drops and resolves no field of it.
+1. The PDP request for a governed entity carries the entity whole, in its TMF representation, under
+   `jsonInput.payload.resource.entity`, next to `type` and `id`. That representation is, field for
+   field, the body `GET /<resource>/{id}` returns without `fields` (TMF names such as
+   `@referredType`, `@schemaLocation`, extension fields as top-level keys). The API picks, drops and
+   resolves no field of it.
 2. The PDP request carries the validated bearer token as presented, under `jsonInput.subject.token`.
    A request without a token, or with a rejected one, carries no token and goes to the PDP as
    anonymous.
-3. `access-policy.owner-exempt`, `access-policy.anonymous-decision` and
-   `access-policy.bypass-unauthenticated` no longer exist. Setting any of them fails the boot with a
-   message saying the PDP now decides it.
+3. `access-policy.owner-exempt`, `access-policy.anonymous-decision`,
+   `access-policy.bypass-unauthenticated`, `access-policy.bypass-roles` and
+   `access-policy.bypass-subjects` no longer exist. Setting any of them fails the boot with a message
+   saying the PDP now decides it.
 4. Owner exemption is written in the policy over the forwarded entity's `relatedParty`. A policy that
    permits the owner lets the owner read, and the owner read costs a PDP call like any other.
 5. With `mode: observe`, the PDP is asked exactly as in `enforce`, nothing is dropped, and each
@@ -57,12 +70,26 @@ Decisions this plan fixes, so step agents do not reopen them:
   the same credentials keeps its cached verdict (AP-08). When `ResourceConstraintDetector` flags a
   policy (it is fail-safe: whatever it cannot prove subject-side counts), the resource part covers
   `type`, `id` and a digest of the canonical entity.
-- **Entity serialization.** The decorator injects `io.micronaut.json.JsonMapper` (the application's
-  Jackson mapper; `access-policy` keeps no main dependency on `jackson-databind`) and converts the
-  loaded entity to a JSON map once per `get`. If that throws, the outcome is an `UnreadablePolicy`
-  decision (fail-open applies), never an unchecked read.
+- **Entity representation.** The PDP sees the TMF resource, not the internal domain class. The
+  application mapper's view of a domain object is not a TMF document (`atReferredType` instead of
+  `@referredType`, an extra `entityId`, `atSchemaLocation`, extensions as an `additionalProperties`
+  list of `UnmappedProperty`), and any domain rename would silently change the PDP contract. So
+  `access-policy` defines `PolicyResourceView<T>`, implemented in the API module that serves the type,
+  where the MapStruct `TMForumMapper` and the generated VOs are visible. It returns the VO the
+  controller's `retrieve` returns, and the decorator turns it into a map with the injected
+  `io.micronaut.json.JsonMapper` (the same mapper the HTTP codec uses; `access-policy` keeps no main
+  dependency on `jackson-databind`). all-in-one compiles the module sources, so it gets the same views.
+- **Rendering failure is fail-closed and says so.** No view for a governed type, or a view or mapper
+  that throws, gives `AccessDecision.entityUnrenderable(reason)` with the new
+  `Source.ENTITY_UNRENDERABLE`. It never permits, whatever `fail-open` is: an entity that cannot be
+  rendered is a code defect, not an operator's policy, and `fail-open` stays the PDP-outage and
+  unreadable-policy switch. The PDP is not called. A distinct source keeps the AP-18 audit from
+  reporting a broken policy when the policy is fine.
 - **Removed keys.** A removed property that is still set fails the boot through
   `AccessPolicyConfigurationGuard`, whatever `enabled` is. It is never silently ignored.
+- **Infrastructure callers.** There is no local exemption of any kind. A caller is permitted because
+  the PAP permits its token (or anonymous access), and the docs say that enabling the feature
+  requires it (Step 7).
 - **Not touched by this ticket.** `default-decision` (a governed entity carrying no policy) and
   `fail-open` (an unreadable policy) are AP-08 settings for cases where there is no policy to send.
   They stay as they are.
@@ -83,21 +110,44 @@ Decisions this plan fixes, so step agents do not reopen them:
   field gives a different key" case for each (two entities differing in one nested value, e.g. a
   `relatedParty[].role`, give different keys for a resource-constrained policy and the same key for a
   subject-only one).
-- `PolicyEnforcingEntityRepository`: inject `JsonMapper`. Build the `Resource` inside the per-entity
-  path, after the entity is loaded, with `entity` from the mapper
-  (`readValue(writeValueAsBytes(entity), Argument.mapOf(String.class, Object.class))` or the
-  mapper's tree conversion). A serialization failure becomes
-  `new UnreadablePolicy(entityClass.getName(), null, ENTITY_NOT_SERIALIZABLE + e).decision(failOpen)`
-  (named constant). `access-policy/pom.xml`: `micronaut-json-core` in compile scope if it is not
+- `access-policy`: new `PolicyResourceView<T>` (`Class<T> viewedType()`, `Object view(T entity)`:
+  the TMF object `GET` returns for `entity`) and an eager registry `PolicyResourceViews`
+  (`@Context`, gated on `access-policy.enabled` like `PolicyCarriers`, same subclass lookup and the
+  same boot failure for two views of related types). At startup it logs one `WARN` naming each
+  carried type with no view, since every `get` of that type will then be denied.
+- `AccessDecision`: add `Source.ENTITY_UNRENDERABLE` and `entityUnrenderable(String reason)`
+  (`permitted` always `false`, `policyUid` `null`), one-line Javadoc. `AccessDecisionTest` case: not
+  permitted under either `fail-open` value.
+- `PolicyEnforcingEntityRepository`: inject `JsonMapper` and `PolicyResourceViews`. Build the
+  `Resource` inside the per-entity path, after the entity is loaded and only when it carries a policy
+  (an entity decided by `default-decision` is never rendered): `entity` =
+  `jsonMapper.readValue(jsonMapper.writeValueAsBytes(view), Argument.mapOf(String.class, Object.class))`.
+  No view, or an exception from the view or the mapper, gives
+  `AccessDecision.entityUnrenderable(NO_RESOURCE_VIEW / ENTITY_NOT_RENDERABLE + …)` (named constants)
+  and no PDP call. `access-policy/pom.xml`: `micronaut-json-core` in compile scope if it is not
   already transitive; `micronaut-jackson-databind` stays test-only.
-- Tests: update `validation-request-full.json` **and** `validation-request-null-credential.json`
-  (both carry `relatedParty` today) to the new `Resource` shape, with a small nested `entity` that
-  includes a `relatedParty` array. Fix every `new ValidationRequest.Resource(…)` in
-  `DecisionCacheTest`, `ValidationRequestSerializationTest`, `PolicyDecisionPointHttpTest`,
-  `DecisionKeyTest` and `PolicyEnforcingEntityRepositoryTest`. `PolicyEnforcingEntityRepositoryTest`
-  asserts the captured `Resource.entity()` equals the mapper's view of the stubbed entity, and a
-  mapper that throws gives the unreadable outcome (parameterized over `fail-open`).
-- Acceptance: `mvn test -pl access-policy` is green.
+- Views, gated on `access-policy.enabled`, delegating to the module's `TMForumMapper::map` used by
+  `retrieve`: `product-catalog` `ProductOfferingResourceView` and `ProductSpecificationResourceView`,
+  `service-catalog` `ServiceSpecificationResourceView`. Then grep the other modules that have a carrier
+  bean on the classpath (every `product-shared-models`/`service-shared-models` consumer) for a
+  request-path `EntityRepository.get` of a carried type. If one exists, add a view there or record
+  it in the step's completion comment; do not render the domain class as a fallback.
+- Tests (access-policy): update `validation-request-full.json` **and**
+  `validation-request-null-credential.json` (both carry `relatedParty` today) to the new `Resource`
+  shape; their `entity` is copied from the real-mapper fixture below, not written by hand. Fix every
+  `new ValidationRequest.Resource(…)` in `DecisionCacheTest`, `ValidationRequestSerializationTest`,
+  `PolicyDecisionPointHttpTest`, `DecisionKeyTest` and `PolicyEnforcingEntityRepositoryTest`.
+  `PolicyEnforcingEntityRepositoryTest` asserts the captured `Resource.entity()` equals the mapper's
+  view of the stubbed view object, and is parameterized over no view / throwing view / throwing
+  mapper × `fail-open`: always `ENTITY_UNRENDERABLE`, empty, and no `decisionCache.decide(...)`.
+- Tests (product-catalog): `ProductSpecificationResourceViewTest` builds a real `ProductSpecification`
+  with two `relatedParty` entries (`provider`, `customer`, with `@referredType`) and an extension
+  field under a `@schemaLocation` (stub the schema source if `coerceToSchema` needs one), renders it
+  through the view and the real application `JsonMapper`, and compares the map with the committed
+  `product-catalog/src/test/resources/access-policy/product-specification-resource-entity.json`. The
+  fixture shows `@referredType`, the extension as a top-level key, and no `entityId`,
+  `atReferredType` or `additionalProperties`. It is the shape Step 7 documents.
+- Acceptance: `mvn test -pl access-policy,product-catalog,service-catalog` is green.
 
 ### Step 2: The PDP request carries the validated token
 - `Subject`: add a `token` component (the raw compact JWT). `ANONYMOUS` has `token == null`, and an
@@ -116,16 +166,18 @@ Decisions this plan fixes, so step agents do not reopen them:
   from Step 1 gain `subject.token` (the null-credential one stays anonymous, so no token).
 - Acceptance: `mvn test -pl access-policy` is green.
 
-### Step 3: Remove owner-exempt, anonymous-decision and bypass-unauthenticated
-- `AccessPolicyProperties`: delete `ownerExempt`, `anonymousDecision` and `bypassUnauthenticated`.
-  `Decision` stays, because `default-decision` uses it.
-- `AccessPolicyConfigurationGuard`: remove the three from `TYPED_KEYS`. Add a `REMOVED_KEYS` map (key
+### Step 3: Remove owner-exempt, anonymous-decision and every bypass key
+- `AccessPolicyProperties`: delete `ownerExempt`, `anonymousDecision`, `bypassUnauthenticated`,
+  `bypassRoles` and `bypassSubjects`. `Decision` stays, because `default-decision` uses it.
+- `AccessPolicyConfigurationGuard`: remove the five from `TYPED_KEYS`. Add a `REMOVED_KEYS` map (key
   to hint, named constants) that throws `ConfigurationException` whenever one of them is set, whatever
   `enabled` is. Hints: owner exemption is written in the policy over the forwarded entity's
-  `relatedParty` (POLICY_EXAMPLES.md); an anonymous or tokenless request is decided by the PDP.
-- `AccessPolicyPropertiesTest`: drop the three default and binding cases. Add parameterized guard
+  `relatedParty` (POLICY_EXAMPLES.md); an anonymous or tokenless request is decided by the PDP; an
+  infrastructure caller presents a token the PAP permits (ARCHITECTURE.md § Bypass).
+- `AccessPolicyPropertiesTest`: drop the five default and binding cases (including the
+  `bypass-roles`/`bypass-subjects` rows). Add parameterized guard
   cases for each removed key, with `enabled` `true` and `false`.
-- Grep every `application*.yaml` and test resource for the three keys and remove them.
+- Grep every `application*.yaml` and test resource for the five keys and remove them.
 - Acceptance: `mvn test -pl access-policy` is green, and a boot with
   `access-policy.bypass-unauthenticated: true` fails with the hint.
 
@@ -134,7 +186,7 @@ Decisions this plan fixes, so step agents do not reopen them:
   governed entity that carries no policy, with a one-line Javadoc. Update `AccessDecisionTest`
   (parameterized over the factories: source, permitted, unaffected by fail-open).
 - `PolicyEnforcingEntityRepository`: reduce the per-entity check to one `Mono<AccessDecision>`
-  outcome (package-private `decide(...)`): the default decision, the serialization-failure decision
+  outcome (package-private `decide(...)`): the default decision, the `ENTITY_UNRENDERABLE` decision
   from Step 1, or `Flux.concat(unreadable, carried).takeUntil(d -> !d.permitted()).last()`. This
   keeps today's short-circuit: the first denial is the outcome and stops further PDP calls. `get`
   filters on `AccessDecision::permitted`. AP-18 hooks the audit at this single outcome point, so leave
@@ -154,8 +206,8 @@ Decisions this plan fixes, so step agents do not reopen them:
 - Update the class Javadoc: every governed `get` is decided by the PDP; observe logs instead of drops.
 - `PolicyEnforcingEntityRepositoryTest`: parameterized over `Mode` × verdict. Assert the same
   `decisionCache.decide(...)` invocations and arguments in both modes, the entity emitted in
-  `OBSERVE` even on deny, empty in `ENFORCE` on deny, and fail-closed unreadable policies also
-  observed rather than dropped. Capture the `INFO` line with a logback `ListAppender`
+  `OBSERVE` even on deny, empty in `ENFORCE` on deny, and fail-closed unreadable policies and
+  `ENTITY_UNRENDERABLE` outcomes also observed rather than dropped. Capture the `INFO` line with a logback `ListAppender`
   (`logback-classic` is already a test dependency) and assert it holds no token.
 - Acceptance: `mvn test -pl access-policy` is green.
 
@@ -183,8 +235,9 @@ Decisions this plan fixes, so step agents do not reopen them:
   - Parameterized over caller: A (owner) gets `200`, B (not listed) gets `404` with the same body as a
     missing entity, and C gets `404`, which proves the role is matched and not just the id.
   - The recorded request's `resource.entity.relatedParty` equals a committed fixture
-    (`.../access-policy/owner-exemption-related-party.json`, both parties), its `resource.entity.id`
-    is the spec id, and its `subject.token` equals the token the caller sent.
+    (`.../access-policy/owner-exemption-related-party.json`, both parties, TMF field names), its
+    `resource.entity` equals the body owner A's `GET` returned (criterion 1, end to end on every
+    backend), and its `subject.token` equals the token the caller sent.
   - Runs on every backend (no `BrokerOnly`), with `@BeforeEach` clearing the decision cache and
     resetting the stub, as in `AccessPolicyProductOfferingIT`.
 - `product-catalog/src/test/.../AccessPolicyAnonymousIT.java` on the UC-1 offering fixture
@@ -210,31 +263,58 @@ Decisions this plan fixes, so step agents do not reopen them:
 
 ### Step 7: Design docs say every decision is the PAP's
 Update `doc/access-policies/`:
-- `ARCHITECTURE.md`: in § Bypass, replace the bypass and **Owner exemption** paragraphs: while access
-  policies are enabled, every governed read goes to the PDP; the API validates the token and forwards
-  entity and token; owner exemption is written in the policy. State the rejected-token rule. In § The
-  PDP contract, describe `resource.entity` and `subject.token`, and name the **external requirement**:
+- `ARCHITECTURE.md`: rewrite § Bypass. Replace the `bypass-unauthenticated`, `bypass-roles` /
+  `bypass-subjects` and **Owner exemption** paragraphs and the "enable with the bypass on → give
+  tokens → turn it off" migration: while access policies are enabled, every governed read goes to the
+  PDP; the API validates the token and forwards entity and token; owner exemption is written in the
+  policy; there is no local exemption. State the rejected-token rule. State the infrastructure-caller
+  requirement: before enabling, `contract-management`, the EDC connector and `consent-facade` must
+  present a token the PAP permits for the governed entities they read (or the policies must permit
+  anonymous reads of them), otherwise order activation and catalog building get `404`; reads made
+  outside an HTTP request are anonymous too. The new migration is: run in `observe`, read the `INFO`
+  lines for those callers, give them tokens and policies, then switch to `enforce`. In § The
+  PDP contract, describe `resource.entity` (the TMF representation, the `GET` body, through
+  `PolicyResourceView`; `ENTITY_UNRENDERABLE` when a type has no view) and `subject.token`, and name
+  the **external requirement**:
   the PAP resolves a party reference id (e.g. `urn:ngsi-ld:organization:<uuid>`) to a DID when a policy
   compares `tmf:relatedParty` with a DID. In § Defaults and failure modes and in the YAML block,
-  remove `owner-exempt`, `anonymous-decision` and `bypass-unauthenticated`. Mark `observe` in rollout
-  phase 2 (log at `INFO`, audit still phase 5).
+  remove the five keys and add the `ENTITY_UNRENDERABLE` row (fail-closed, `fail-open` does not
+  apply). Mark `observe` in rollout phase 2 (log at `INFO`, audit still phase 5).
+- `ANALYSIS.md` C2: keep the constraint's history, and add that wistefan's ruling replaces "read
+  unfiltered" with "read because the PAP permits them": with the feature enabled, infrastructure
+  callers need a permitted token. Fix the C2 reference in `TICKETS.md` (AP-09 area) to match.
 - `DECISIONS.md` AP-6: amend for the removed switches, quoting both rulings from § Authority above.
+  Replace the `bypass-unauthenticated` bullet and the "keep working with no change" consequence:
+  the infrastructure callers keep working only once they present a token the PAP permits, so the
+  feature can no longer be enabled without touching them. `observe` is the step that makes that
+  visible first.
 - `TICKETS.md` AP-09: replace scope, acceptance criteria and tests with the ones in § Authority above,
-  citing wistefan's decisions on PR #20. In AP-21, replace "decided by `anonymous-decision`" with
-  "decided by the PDP". Reword the owner-exemption bullets in AP-23 (writes) and AP-11 ("does not hide
+  citing wistefan's decisions on PR #20. Rewrite AP-21 (and its row in the ticket table) from "Bypass
+  by identity" to "Infrastructure callers by policy": no `bypass-roles`/`bypass-subjects`; scope is
+  documenting and testing that a caller whose token the PAP permits reads and an anonymous one is
+  decided by the PDP, with the audit (AP-18) telling them apart by subject; the observe-first
+  migration. In AP-22, replace the `bypass-unauthenticated` deployment obligation with the
+  infrastructure-caller requirement. Reword the owner-exemption bullets in AP-23 (writes) and AP-11 ("does not hide
   its own products from the owner") to "by policy". In AP-14 (catalog and category policies), note
   that the PDP request no longer has `resource.catalog`/`category` fields: the PAP reads them from the
   forwarded entity.
 - `USE_CASES.md` UC-7 (preconditions: a policy over `relatedParty`, no `owner-exempt`), UC-9 (no
-  bypass dimension) and UC-10 step 3.
+  bypass dimension), UC-10 step 3, and the infrastructure-caller paragraph ("None of them sends a
+  token, so the first iteration …") to the token requirement.
 - `POLICY_EXAMPLES.md`: in § Vocabulary, `tmf:relatedParty`, `tmf:catalog` and `tmf:category` are
   evaluated by the PAP over the forwarded entity, and DID resolution of a party id is the PAP's. Add
   an owner-exemption ODRL example (an `odrl:or` of the business constraint and `tmf:relatedParty`
-  `odrl:eq` the provider). Rewrite § What the PDP receives to match the Step 1 and Step 2 fixtures
-  (`resource.entity`, `subject.token`).
+  `odrl:eq` the provider), whose constraint names the keys that are on the wire in
+  `product-specification-resource-entity.json` (`relatedParty[].id`, `role`, `@referredType`).
+  Rewrite § What the PDP receives from observed output, not hand-written JSON: `resource.entity` is
+  copied from that real-mapper fixture (Step 1), which Step 6's IT also checks against the `GET` body;
+  `subject.token` from the Step 2 fixture. Say that `resource.entity` is the TMF resource as `GET`
+  returns it, and that any field visible there is visible to the policy.
 - `AGENTS.md`: one line under Key Conventions. While access policies are enabled, every governed
   `get` is one `AccessDecision` from the PDP (`Source.DEFAULT`/`POLICY`/…), the request forwards the
-  whole entity and the validated token, and nothing is extracted or bypassed locally.
-- Acceptance: no remaining mention of `owner-exempt`, `anonymous-decision` or
-  `bypass-unauthenticated` as a live setting (`git grep -n "owner-exempt\|anonymous-decision\|bypass-unauthenticated"`
-  only hits "removed" notes), and the intra-doc anchors still resolve.
+  whole entity (TMF representation via a module-side `PolicyResourceView`) and the validated token,
+  and nothing is extracted or bypassed locally.
+- Acceptance: no remaining mention of the five removed keys as a live setting
+  (`git grep -n "owner-exempt\|anonymous-decision\|bypass-unauthenticated\|bypass-roles\|bypass-subjects"`
+  only hits "removed" notes), no doc still promises that infrastructure callers work unchanged, and the
+  intra-doc anchors still resolve.
