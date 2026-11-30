@@ -1,0 +1,151 @@
+# Implementation Plan: TMForum - Access Policies - 11 - Deny writes to unreadable entities
+
+## Overview
+Close correction D6 (`doc/access-policies/TICKETS.md` §AP-23). Every `DELETE` and `PATCH` first reads the entity through
+the injected, policy-decorated `EntityRepository`, and an empty read answers `404` before anything is written. That
+read is the same scope-`catalog`, action-`read` decision the `GET` path makes, so "cannot read ⇒ cannot write" holds
+by construction. Ownership is handled by policy (UC-7), and `observe` mode lets the write through and logs it.
+
+## Decisions (recorded in Step 5)
+- **Where the gate goes: the controller, not the decorator.** The decorator's `deleteDomainEntity`/`updateDomainEntity`
+  is never reached by an API write. `DirectEntityEventPublisher` writes through `@StorageAdapter EntityRepository`, and
+  `OutboxEntityEventPublisher` writes through `PostgresEntityRepository.deleteWithEvent`/`updateWithEvent`. A
+  decorator gate would therefore protect neither backend. `AbstractApiController#patch` already reads first (`404` on
+  empty), so `delete` gets the same pre-read. The decorator's write methods stay pass-through, and its ArchUnit
+  exemption in `all-in-one/.../ControllerStorageBoundaryTest` stays as it is.
+- **The class for the pre-read.** `delete(String id)` cannot read, because it has no entity class. It is replaced by
+  `delete(String id, Class<?> entityClass)`. Each controller passes the class its own `retrieve`/`patch` uses. The
+  one-argument form is removed (Step 3), so the compiler finds every caller.
+- **PDP action: reuse `read`.** The gate *is* the gated read. It sends no new request shape to the PDP, and an owner
+  policy written for reads (UC-7) also covers the owner's writes. Sending `update`/`delete` (ARCHITECTURE.md
+  "Actions") is left as a later refinement: it would need a write-aware decorator API, and policies would need write
+  rules authored for them.
+- **The cost when the feature is off.** Every `DELETE` now makes one extra `get` (cacheable on NGSI-LD), the same as
+  `patch`. A `DELETE` of a missing id answers `404` with the standard not-found body.
+
+## Steps
+
+### Step 1: Refuse an update with an empty old state
+`DirectEntityEventPublisher.updateWithEvent` (`common/.../notification/DirectEntityEventPublisher.java`) currently
+calls `updateDomainEntity` even when the old-state read comes back empty, and then fires no event. Make it mirror
+`PostgresEntityRepository.updateWithEvent`: when the old state is empty, fail with the same not-found
+`StorageException` (operation `UPDATE`, reason `NOT_FOUND`; reuse an existing factory/helper if `storage-api` has one,
+otherwise construct it the same way Postgres does) and do not call `updateDomainEntity`. The `Optional` plumbing goes
+away.
+
+Tests:
+- `common/src/test/.../notification/DirectEntityEventPublisherTest`: an empty old state fails with that error.
+  `updateDomainEntity` is never called and no update event is fired.
+- `common/src/test/.../rest/AbstractApiControllerTest`: `patch` with a repository whose `get` is empty (what the
+  decorator returns on a denial) answers `TmForumException` `NOT_FOUND`. `eventPublisher.updateWithEvent` is never
+  called and the checking mono is never subscribed. This is the ticket's "`updateWithEvent` cannot write with an empty
+  old state for a denied entity", covered at both layers.
+
+Acceptance: `mvn test -pl common -am` is green, and the existing `updateReadsOldStateWritesRereadsAndFiresTheUpdateEvent`
+still passes.
+
+### Step 2: Gate `delete` with a read in `AbstractApiController`
+- `common/.../rest/AbstractApiController.java`: add `protected Mono<HttpResponse<Object>> delete(String id, Class<?>
+  entityClass)`. It keeps the non-NGSI-LD-id `404`, then runs `repository.get(URI.create(id), entityClass)`. On empty it
+  fails with `TmForumException("No such entity exists.", NOT_FOUND)`, the same message as `patch` (extract a shared
+  constant). Otherwise it continues with `.then(eventPublisher.deleteWithEvent(...))`. Give it a one-line Javadoc
+  saying why the read is there (D6: a subject that cannot read cannot delete). The one-argument `delete(String id)`
+  stays unchanged until Step 3 removes it.
+- `common/.../rest/AbstractSubscriptionApiController.java`: its `delete(String id)` override calls
+  `super.delete(id, TMForumSubscription.class)` in both branches. Keep the hub method named `delete(String id)` so the
+  13 `EventSubscriptionApiController`s need no change. Drop `@Override` once Step 3 removes the parent method. Here it
+  still overrides.
+- `product-catalog/.../rest/{Catalog,Category,ProductOffering,ProductOfferingPrice,ProductSpecification}ApiController`:
+  call `delete(id, <Domain>.class)` with the class each controller's `retrieve` uses.
+- `common/src/test/.../rest/CharacterizationTestController` (and `CharacterizationSubscriptionController` if needed):
+  switch to the two-argument form.
+- `access-policy/.../PolicyEnforcingEntityRepository.java`: add the request's HTTP method to `OBSERVED_DENIAL`, so an
+  `observe` log tells a would-be-blocked `DELETE`/`PATCH` from a `GET`. Keep the no-PII rule. Update the class Javadoc:
+  writes are gated by the controller's read before the write (AP-23), not by this class's write methods. Adjust
+  `PolicyEnforcingEntityRepositoryTest`'s log assertion.
+- Tests, in `AbstractApiControllerTest`, parameterized where the cases share a shape:
+  - entity present: `get` happens before `deleteWithEvent`, and the answer is `204`.
+  - `get` empty: `NOT_FOUND`, and `deleteWithEvent` is never called.
+  - non-NGSI-LD id: `NOT_FOUND`, with no read and no delete.
+
+  `AbstractSubscriptionApiControllerTest`: the hub delete reads `TMForumSubscription` first.
+
+Acceptance: `mvn test -pl common,access-policy,product-catalog -am` is green. `mvn integration-test -pl
+product-catalog` is green on the default broker, in particular the generated delete `404` cases, `HubLookupIT`,
+`EventSubscriptionApiIT` and `DeleteEventBrokerIT`.
+
+### Step 3: Move every remaining controller to the gated delete and close the bypass
+- Switch each remaining `delete(id)` call to `delete(id, <Domain>.class)`, using the class that controller's
+  `retrieve`/`patch` uses:
+  - `account`: BillFormat, BillPresentationMedia, BillingAccount, BillingCycleSpecification, FinancialAccount,
+    PartyAccount, SettlementAccount
+  - `agreement`: Agreement, AgreementSpec
+  - `customer-bill-management`: ExtendedAppliedCustomerBillingRate, ExtendedCustomerBill
+  - `customer-management`: Customer
+  - `document-management`: DocumentSpecification. Both calls go inside its `deletionStep` flow, so keep that flow
+    intact.
+  - `party-catalog`: Individual
+  - `party-role`: PartyRole
+  - `product-inventory`: Product
+  - `product-ordering-management`: ProductOrdering
+  - `quote`: Quote
+  - `resource-catalog`: ResourceCandidate, ResourceCatalog, ResourceCategory, ResourceSpecifcation
+  - `resource-function-activation`: ResourceFunction
+  - `resource-inventory`: Resource
+  - `resource-order-management`: ResourceOrder
+  - `service-catalog`: ServiceCandidate, ServiceCatalog, ServiceCategory, ServiceSpecification
+  - `service-inventory`: Service
+  - `service-order-management`: ServiceOrder
+  - `software-management`: Resource, ResourceSpecification
+  - `usage-management`: Usage, UsageSpecification
+
+  Find the full set with `git grep -n "delete(id)" -- '*/src/main/*.java'`.
+- `party-catalog/.../rest/OrganizationApiController#deleteOrganization` calls `eventPublisher.deleteWithEvent`
+  directly. Route it through `delete(id, Organization.class)` and keep its `DeletionException` for the invalid-id case
+  only if an existing test asserts it. Otherwise use the common path.
+- Remove `AbstractApiController#delete(String id)`, and remove `@Override` from the hub's `delete(String id)`.
+- `all-in-one/src/test/.../architecture/ControllerStorageBoundaryTest`: add a rule that only `AbstractApiController`
+  (including its lambdas) calls `EntityEventPublisher.deleteWithEvent`/`updateWithEvent`, so no controller can skip
+  the gated read again. Use named constants, and add the rule to the existing parameterized `rules()` stream.
+- `AGENTS.md`: add one Key Conventions line: every API write goes through `AbstractApiController#patch`/`delete(id,
+  class)`, which read through the decorated port first (AP-23).
+
+Acceptance: `mvn clean install -DskipTests -DskipITs` compiles everything, `all-in-one` included, and `mvn test` is
+green, `ControllerStorageBoundaryTest` included. Spot-check one module IT that deletes (e.g. `mvn integration-test -pl
+party-catalog`) so the class choices map correctly.
+
+### Step 4: `AccessPolicyWriteDenialIT`
+Add `product-catalog/src/test/java/org/fiware/tmforum/productcatalog/AccessPolicyWriteDenialIT.java`. Model it on
+`AccessPolicyOwnerExemptionIT`: `@Property(access-policy.enabled=true)`, `TestPropertyProvider` with
+`AccessPolicyTestSupport.start()`, `StubPolicyDecisionPoint` via `pdp()`, and the decision cache invalidated in
+`@BeforeEach`. Reuse its owner policy fixtures (`/access-policy/owner-exemption-*.json`, a `ProductSpecification`
+owned by provider A). Do not add a `@BrokerOnly` tag, so it runs on every storage backend.
+- `@ParameterizedTest` over a `Write` enum (`DELETE`, `PATCH` with a fixed new `name`) × a `Caller` enum (owner A →
+  `204`/`200`, non-owner B → `404`), via `@MethodSource`:
+  - non-owner: `404` with `NOT_FOUND_MESSAGE`. Then invalidate the decision cache and read the entity back **as the
+    owner**. It still exists, and for `PATCH` its `name` is unchanged.
+  - owner: success. Read back as the owner: gone (`404`) for `DELETE`, and the new `name` for `PATCH`.
+- `observe` mode, parameterized over `DELETE`/`PATCH` as the non-owner: set `properties.setMode(OBSERVE)` and restore
+  `ENFORCE` in `@AfterEach`, as `AccessPolicySubjectResolutionIT` does. The write succeeds, the owner's read-back shows
+  the write took effect, and a logback `ListAppender` on `PolicyEnforcingEntityRepository`'s logger captured one
+  `OBSERVED_DENIAL` line naming the entity id and the request method.
+- Constants for every path, status, name and identity. Short class Javadoc citing AP-23/D6.
+
+Acceptance: `mvn integration-test -pl product-catalog -Dit.test=AccessPolicyWriteDenialIT -DskipTests` passes on the
+default broker and with `-Dbroker=postgresql`. The other `AccessPolicy*IT` still pass.
+
+### Step 5: Record the decision
+- `doc/access-policies/DECISIONS.md`: add **AP-8 — A write is gated by the read before it** (Context / Decision /
+  Consequences / Alternatives, the same shape as AP-7) and a row in the index table. Content:
+  - why the controller and not the decorator: the publishers bypass the decorator on both backends.
+  - the `delete(id, class)` signature.
+  - action `read` reused, and why.
+  - the extra read when the feature is off.
+  - the new ArchUnit rule.
+  - `observe` logs carry the HTTP method.
+- `doc/access-policies/TICKETS.md` §AP-23: add a short "Resolution" line pointing to AP-8, and mark D6 resolved in the
+  corrections table. In §AP-08, drop or adjust the sentence that still asserts the open gap.
+- `doc/access-policies/ARCHITECTURE.md` "Actions": note that `update`/`delete` are currently enforced as the `read`
+  decision at scope `catalog` (AP-8).
+
+Acceptance: the docs only. The links resolve (anchors match the headings).
