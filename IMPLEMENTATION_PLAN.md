@@ -87,9 +87,21 @@ Decisions this plan fixes, so step agents do not reopen them:
   reporting a broken policy when the policy is fine.
 - **Removed keys.** A removed property that is still set fails the boot through
   `AccessPolicyConfigurationGuard`, whatever `enabled` is. It is never silently ignored.
-- **Infrastructure callers.** There is no local exemption of any kind. A caller is permitted because
+- **Infrastructure callers.** No HTTP caller is exempted locally. A caller is permitted because
   the PAP permits its token (or anonymous access), and the docs say that enabling the feature
   requires it (Step 7).
+- **Out-of-request reads stay unfiltered.** A `get` with no current HTTP request (data-migrator and
+  `postgresql-migrator`, `TMForumEventHandler`, the outbox) passes through as in AP-08: it is the
+  server reading its own store, not a caller's access, so it is outside the ruling and no step
+  changes it. It is the one pass-through left, and Step 7 documents it next to the
+  infrastructure-caller requirement. A request the `SubjectResolutionFilter` did not run for is a
+  different case: it is a caller and goes to the PDP as anonymous (Step 4).
+- **Rendering cost.** `TMForumMapper::map` runs `BaseMapper.afterMappingFromEntity`, which for an
+  entity with `@schemaLocation` fetches the schema over HTTP synchronously. The view does this inside
+  the decorator's `filterWhen` and the controller's `retrieve` does it again, so a governed `get` of
+  such an entity pays two blocking fetches. Accepted as a first cut, since the controller already
+  blocks. The entity is rendered at most once per `get` (never per carried policy), and the render
+  call carries a one-line comment naming the cost so AP-12, which renders whole pages, deals with it.
 - **Not touched by this ticket.** `default-decision` (a governed entity carrying no policy) and
   `fail-open` (an unreadable policy) are AP-08 settings for cases where there is no policy to send.
   They stay as they are.
@@ -120,7 +132,9 @@ Decisions this plan fixes, so step agents do not reopen them:
   permitted under either `fail-open` value.
 - `PolicyEnforcingEntityRepository`: inject `JsonMapper` and `PolicyResourceViews`. Build the
   `Resource` inside the per-entity path, after the entity is loaded and only when it carries a policy
-  (an entity decided by `default-decision` is never rendered): `entity` =
+  (an entity decided by `default-decision` is never rendered), once per entity and before the
+  per-policy `Flux`, so every carried policy shares one `Resource` (§ Rendering cost; one-line
+  comment at the render call): `entity` =
   `jsonMapper.readValue(jsonMapper.writeValueAsBytes(view), Argument.mapOf(String.class, Object.class))`.
   No view, or an exception from the view or the mapper, gives
   `AccessDecision.entityUnrenderable(NO_RESOURCE_VIEW / ENTITY_NOT_RENDERABLE + …)` (named constants)
@@ -134,7 +148,9 @@ Decisions this plan fixes, so step agents do not reopen them:
   it in the step's completion comment; do not render the domain class as a fallback.
 - Tests (access-policy): update `validation-request-full.json` **and**
   `validation-request-null-credential.json` (both carry `relatedParty` today) to the new `Resource`
-  shape; their `entity` is copied from the real-mapper fixture below, not written by hand. Fix every
+  shape; their `entity` is copied from the real-mapper fixture below, not written by hand. Delete
+  `validation-request-empty-lists.json` and its `ValidationRequestSerializationTest` case: the
+  `catalog`/`category`/`relatedParty` lists it pins no longer exist on `Resource`. Fix every
   `new ValidationRequest.Resource(…)` in `DecisionCacheTest`, `ValidationRequestSerializationTest`,
   `PolicyDecisionPointHttpTest`, `DecisionKeyTest` and `PolicyEnforcingEntityRepositoryTest`.
   `PolicyEnforcingEntityRepositoryTest` asserts the captured `Resource.entity()` equals the mapper's
@@ -203,7 +219,8 @@ Decisions this plan fixes, so step agents do not reopen them:
   same outcome as in enforce, then emit the entity whatever the outcome. A non-permitting outcome is
   logged once at `INFO`: resource type and id, subject identity (or `anonymous`), source, policy uid
   and reason. Never log claims, the token or the entity body. Use a named constant for the format.
-- Update the class Javadoc: every governed `get` is decided by the PDP; observe logs instead of drops.
+- Update the class Javadoc: every governed `get` in a request is decided by the PDP; observe logs
+  instead of drops. Keep the sentence that out-of-request reads pass through unfiltered.
 - `PolicyEnforcingEntityRepositoryTest`: parameterized over `Mode` × verdict. Assert the same
   `decisionCache.decide(...)` invocations and arguments in both modes, the entity emitted in
   `OBSERVE` even on deny, empty in `ENFORCE` on deny, and fail-closed unreadable policies and
@@ -267,11 +284,13 @@ Update `doc/access-policies/`:
   `bypass-subjects` and **Owner exemption** paragraphs and the "enable with the bypass on → give
   tokens → turn it off" migration: while access policies are enabled, every governed read goes to the
   PDP; the API validates the token and forwards entity and token; owner exemption is written in the
-  policy; there is no local exemption. State the rejected-token rule. State the infrastructure-caller
+  policy; no caller is exempted locally. State the rejected-token rule. State the infrastructure-caller
   requirement: before enabling, `contract-management`, the EDC connector and `consent-facade` must
   present a token the PAP permits for the governed entities they read (or the policies must permit
-  anonymous reads of them), otherwise order activation and catalog building get `404`; reads made
-  outside an HTTP request are anonymous too. The new migration is: run in `observe`, read the `INFO`
+  anonymous reads of them), otherwise order activation and catalog building get `404`. Reads made
+  outside an HTTP request (migrators, TMF notifications, the outbox) are not caller reads and still
+  pass through unfiltered (§ Decisions, Out-of-request reads); keep that sentence. The new
+  migration is: run in `observe`, read the `INFO`
   lines for those callers, give them tokens and policies, then switch to `enforce`. In § The
   PDP contract, describe `resource.entity` (the TMF representation, the `GET` body, through
   `PolicyResourceView`; `ENTITY_UNRENDERABLE` when a type has no view) and `subject.token`, and name
@@ -313,7 +332,7 @@ Update `doc/access-policies/`:
 - `AGENTS.md`: one line under Key Conventions. While access policies are enabled, every governed
   `get` is one `AccessDecision` from the PDP (`Source.DEFAULT`/`POLICY`/…), the request forwards the
   whole entity (TMF representation via a module-side `PolicyResourceView`) and the validated token,
-  and nothing is extracted or bypassed locally.
+  and nothing is extracted or bypassed locally; only reads outside an HTTP request pass unfiltered.
 - Acceptance: no remaining mention of the five removed keys as a live setting
   (`git grep -n "owner-exempt\|anonymous-decision\|bypass-unauthenticated\|bypass-roles\|bypass-subjects"`
   only hits "removed" notes), no doc still promises that infrastructure callers work unchanged, and the
