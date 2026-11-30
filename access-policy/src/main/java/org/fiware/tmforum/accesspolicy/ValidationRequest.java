@@ -48,13 +48,9 @@ public record ValidationRequest(Map<String, Object> policy, JsonInput jsonInput)
 	public record Payload(String scope, String protocol, String action, Resource resource) {
 	}
 
+	/** {@code entity} is the governed entity whole, as {@code GET} returns it without {@code fields}. */
 	@JsonInclude(JsonInclude.Include.NON_NULL)
-	public record Resource(String type, String id, String catalog, List<String> category,
-			List<RelatedParty> relatedParty) {
-	}
-
-	@JsonInclude(JsonInclude.Include.NON_NULL)
-	public record RelatedParty(String role, String did) {
+	public record Resource(String type, String id, Map<String, Object> entity) {
 	}
 
 	/** {@code identity} is absent for an anonymous caller. */

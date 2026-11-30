@@ -2,6 +2,7 @@ package org.fiware.tmforum.accesspolicy;
 
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.context.ServerRequestContext;
+import io.micronaut.json.JsonMapper;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
 import org.fiware.tmforum.storage.EntityRepository;
 import org.fiware.tmforum.storage.query.EntityQuery;
@@ -17,11 +18,13 @@ import org.mockito.ArgumentCaptor;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.io.IOException;
 import java.net.URI;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -63,13 +66,32 @@ class PolicyEnforcingEntityRepositoryTest {
 	private static final EntityQuery QUERY = new EntityQuery(Offering.class, null, List.of());
 	private static final Function<String, Class<? extends Offering>> TYPE_TO_CLASS = type -> Offering.class;
 
+	private static final Map<String, Object> VIEW = Map.of("id", ID.toString(), "@type", "ProductOffering",
+			"relatedParty", List.of(Map.of("role", "provider", "@referredType", "Organization")));
+	private static final JsonMapper JSON_MAPPER = JsonMapper.createDefault();
+
 	record Offering(String id) {
+	}
+
+	/** Renders every {@link Offering} as {@link #VIEW}. */
+	static class OfferingView implements PolicyResourceView<Offering> {
+
+		@Override
+		public Class<Offering> viewedType() {
+			return Offering.class;
+		}
+
+		@Override
+		public Object view(Offering entity) {
+			return VIEW;
+		}
 	}
 
 	private EntityRepository delegate;
 	private PolicyCarriers policyCarriers;
 	private DecisionCache decisionCache;
 	private AccessPolicyProperties properties;
+	private PolicyResourceViews views;
 	private PolicyEnforcingEntityRepository repository;
 
 	@BeforeEach
@@ -78,7 +100,10 @@ class PolicyEnforcingEntityRepositoryTest {
 		policyCarriers = mock(PolicyCarriers.class);
 		decisionCache = mock(DecisionCache.class);
 		properties = new AccessPolicyProperties();
-		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, decisionCache, properties);
+		views = mock(PolicyResourceViews.class);
+		when(views.find(Offering.class)).thenReturn(Optional.of(new OfferingView()));
+		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, decisionCache, properties,
+				new PolicyResourceRenderer(JSON_MAPPER, views));
 		when(delegate.get(ID, Offering.class)).thenReturn(Mono.just(ENTITY));
 		when(policyCarriers.isGoverned(Offering.class)).thenReturn(true);
 	}
@@ -231,7 +256,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("subjects")
 	void decidesAtCatalogReadForRequestSubject(Function<Supplier<Mono<Offering>>, Mono<Offering>> request,
-			Subject expected) {
+			Subject expected) throws IOException {
 		carries(FIRST_UID, FIRST_POLICY);
 		decides(FIRST_UID, true);
 
@@ -240,7 +265,45 @@ class PolicyEnforcingEntityRepositoryTest {
 		ArgumentCaptor<ValidationRequest.Resource> resource = ArgumentCaptor.forClass(ValidationRequest.Resource.class);
 		verify(decisionCache).decide(eq(FIRST_UID), eq(FIRST_POLICY), eq(PolicyScope.CATALOG.value()),
 				eq(PolicyEnforcingEntityRepository.ACTION_READ), resource.capture(), eq(expected));
-		assertEquals(new ValidationRequest.Resource(TYPE, ID.toString(), null, null, null), resource.getValue());
+		assertEquals(new ValidationRequest.Resource(TYPE, ID.toString(),
+				JSON_MAPPER.readValue(JSON_MAPPER.writeValueAsBytes(VIEW), Map.class)), resource.getValue());
+	}
+
+	/** A broken renderer setup: no view, a throwing view, or a throwing mapper. */
+	private static Stream<Arguments> unrenderable() {
+		PolicyResourceView<Offering> throwingView = new OfferingView() {
+			@Override
+			public Object view(Offering entity) {
+				throw new IllegalStateException("view failed");
+			}
+		};
+		JsonMapper throwingMapper = mock(JsonMapper.class);
+		try {
+			when(throwingMapper.writeValueAsBytes(any())).thenThrow(new IOException("mapper failed"));
+		} catch (IOException e) {
+			throw new IllegalStateException(e);
+		}
+		Stream<Arguments> setups = Stream.of(
+				Arguments.of("no view", Optional.empty(), JSON_MAPPER),
+				Arguments.of("throwing view", Optional.of(throwingView), JSON_MAPPER),
+				Arguments.of("throwing mapper", Optional.of(new OfferingView()), throwingMapper));
+		return setups.flatMap(setup -> Stream.of(true, false).map(failOpen -> Arguments.of(setup.get()[0],
+				setup.get()[1], setup.get()[2], failOpen)));
+	}
+
+	@ParameterizedTest(name = "{0}, fail-open {3}")
+	@MethodSource("unrenderable")
+	void unrenderableEntityIsDeniedWithoutPdpCall(String name, Optional<PolicyResourceView<?>> view,
+			JsonMapper jsonMapper, boolean failOpen) {
+		properties.setFailOpen(failOpen);
+		when(views.find(Offering.class)).thenReturn(view);
+		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, decisionCache, properties,
+				new PolicyResourceRenderer(jsonMapper, views));
+		carries(FIRST_UID, FIRST_POLICY);
+
+		expect(getAsConsumer(), false);
+
+		verifyNoInteractions(decisionCache);
 	}
 
 	static Stream<Arguments> resourceTypes() {

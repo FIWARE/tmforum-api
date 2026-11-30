@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -41,7 +42,11 @@ class ValidationRequestSerializationTest {
 	private static final String UPDATE = "update";
 	private static final String OFFERING_TYPE = "ProductOffering";
 	private static final String OFFERING_ID = "urn:ngsi-ld:ProductOffering:42";
-	private static final String PUBLIC_CATALOG = "urn:ngsi-ld:Catalog:public";
+	private static final String SPECIFICATION_TYPE = "ProductSpecification";
+	// the id inside RESOURCE_ENTITY_FIXTURE
+	private static final String SPECIFICATION_ID = "urn:ngsi-ld:product-specification:42";
+	// a copy of product-catalog's access-policy/product-specification-resource-entity.json, rendered by the real mapper
+	private static final String RESOURCE_ENTITY_FIXTURE = "resource-entity.json";
 	static final String FULL_POLICY_UID = "urn:uuid:7e4c2f1a-0b8d-4c3e-9f6a-1d2b3c4d5e6f";
 	private static final String READ_ALL_POLICY_UID = "urn:uuid:0f1e2d3c-4b5a-4968-8776-655443322110";
 	private static final String JWT_CREDENTIAL = "eyJhbGciOiJFUzI1NiIsInR5cCI6InZjK2p3dCJ9"
@@ -71,7 +76,7 @@ class ValidationRequestSerializationTest {
 	}
 
 	private static Map<String, Object> fullPolicy() {
-		return policy(FULL_POLICY_UID, Map.of("action", READ, "target", OFFERING_ID));
+		return policy(FULL_POLICY_UID, Map.of("action", READ, "target", SPECIFICATION_ID));
 	}
 
 	private static Map<String, Object> readAllPolicy() {
@@ -94,9 +99,19 @@ class ValidationRequestSerializationTest {
 	}
 
 	private static ValidationRequest.Resource fullResource() {
-		return new ValidationRequest.Resource(OFFERING_TYPE, OFFERING_ID, PUBLIC_CATALOG,
-				List.of("urn:ngsi-ld:Category:compute"),
-				List.of(new ValidationRequest.RelatedParty("provider", "did:web:mp-operations.org")));
+		return new ValidationRequest.Resource(SPECIFICATION_TYPE, SPECIFICATION_ID, resourceEntity());
+	}
+
+	// a mapper of its own: PolicyDecisionPointHttpTest builds fullRequest() without this class's context
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> resourceEntity() {
+		try (InputStream in = ValidationRequestSerializationTest.class
+				.getResourceAsStream(FIXTURE_DIRECTORY + RESOURCE_ENTITY_FIXTURE)) {
+			assertNotNull(in, RESOURCE_ENTITY_FIXTURE);
+			return JsonMapper.createDefault().readValue(in.readAllBytes(), Map.class);
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
 	}
 
 	/** The request {@link #FULL_FIXTURE} pins. */
@@ -116,17 +131,11 @@ class ValidationRequestSerializationTest {
 								subjectPresenting(Arrays.asList(null, credential())))),
 				Arguments.of("validation-request-anonymous.json",
 						ValidationRequest.of(readAllPolicy(), SCOPE, READ,
-								new ValidationRequest.Resource("Category", "urn:ngsi-ld:Category:compute",
-										null, null, null),
-								Subject.ANONYMOUS)),
-				Arguments.of("validation-request-empty-lists.json",
-						ValidationRequest.of(readAllPolicy(), SCOPE, READ,
-								new ValidationRequest.Resource(OFFERING_TYPE, "urn:ngsi-ld:ProductOffering:43",
-										PUBLIC_CATALOG, List.of(), List.of()),
+								new ValidationRequest.Resource("Category", "urn:ngsi-ld:Category:compute", null),
 								Subject.ANONYMOUS)),
 				Arguments.of("validation-request-jwt-credential.json",
 						ValidationRequest.of(policy(FULL_POLICY_UID, Map.of("action", UPDATE)), SCOPE, UPDATE,
-								new ValidationRequest.Resource(OFFERING_TYPE, OFFERING_ID, null, null, null),
+								new ValidationRequest.Resource(OFFERING_TYPE, OFFERING_ID, null),
 								subjectPresenting(JWT_CREDENTIAL))));
 	}
 
@@ -139,7 +148,7 @@ class ValidationRequestSerializationTest {
 	@Test
 	void fixesTheProtocol() throws IOException {
 		ValidationRequest request = ValidationRequest.of(readAllPolicy(), SCOPE, READ,
-				new ValidationRequest.Resource(OFFERING_TYPE, OFFERING_ID, null, null, null), Subject.ANONYMOUS);
+				new ValidationRequest.Resource(OFFERING_TYPE, OFFERING_ID, null), Subject.ANONYMOUS);
 
 		Map<?, ?> payload = (Map<?, ?>) ((Map<?, ?>) toTree(request).get("jsonInput")).get("payload");
 		assertEquals(EXPECTED_PROTOCOL, payload.get("protocol"));
