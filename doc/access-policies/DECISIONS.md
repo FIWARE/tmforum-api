@@ -12,6 +12,7 @@ Short records of the decisions behind the design: context, decision, consequence
 | [AP-5](#ap-5--a-denied-read-answers-404-a-denied-order-answers-403) | A denied read answers 404, a denied order 403 | Proposed |
 | [AP-6](#ap-6--optional-default-allow-and-every-decision-the-paps) | Optional, default allow, and every decision the PAP's | Proposed (amended by AP-09) |
 | [AP-7](#ap-7--validate-tokens-with-nimbus-jose-jwt-not-micronaut-security) | Validate tokens with `nimbus-jose-jwt`, not `micronaut-security` | Accepted |
+| [AP-8](#ap-8--a-write-is-gated-by-the-read-before-it) | A write is gated by the read before it | Accepted |
 
 ---
 
@@ -289,3 +290,44 @@ an HMAC algorithm is invalid. With `access-policy.enabled: true`, `jwt.jwks-uri`
   its `SecurityFilter` chain and its own beans, which conflicts with "off means the beans do not exist"
   (AP-6), and the dependency would sit in all 21 services whether the feature is used or not.
 * *Trusting the token unvalidated, or a gateway header.* Rejected by AP-4.
+
+---
+
+## AP-8 — A write is gated by the read before it
+
+**Context.** [D6](./TICKETS.md#blocking-design-corrections): [AP-3](#ap-3--enforce-at-the-storage-port)
+decorates only reads, so a subject who answers `404` on `GET` could still `DELETE` the entity by id.
+The decorator's own write methods are not a usable seam: no API write reaches them.
+`DirectEntityEventPublisher` writes through the `@StorageAdapter` bean, and `OutboxEntityEventPublisher`
+through `PostgresEntityRepository.deleteWithEvent`/`updateWithEvent`, so a gate there protects
+neither backend. `AbstractApiController#patch` already read through the port before writing.
+
+**Decision.** The controller reads the target through the injected, policy-decorated `EntityRepository`
+before every `update` and `delete`, and an empty read answers `404` before anything is written.
+`delete(String id)` is replaced by `delete(String id, Class<?> entityClass)`, each controller passing the
+class its `retrieve`/`patch` uses. The gate *is* that read, so the PDP sees action `read` at scope
+`catalog`; there is no separate `update` or `delete` request.
+
+**Consequences.**
+* "Cannot read ⇒ cannot write" holds by construction, and the `404` is the standard not-found body,
+  indistinguishable from a missing id ([AP-5](#ap-5--a-denied-read-answers-404-a-denied-order-answers-403)).
+* An owner policy written for reads ([UC-7](./USE_CASES.md#uc-7--a-provider-manages-its-own-restricted-entity))
+  also lets the owner update and delete, with no write rules to author.
+* `mode: observe` lets the write through and logs the would-be denial; the log line carries the HTTP
+  method, so a `DELETE` or `PATCH` is told apart from a `GET`.
+* The decorator's write methods stay pass-through, and its exemption in
+  [`ControllerStorageBoundaryTest`](../../all-in-one/src/test/java/org/fiware/tmforum/architecture/ControllerStorageBoundaryTest.java)
+  stays. A new rule there allows only `AbstractApiController` and `AbstractSubscriptionApiController` to call
+  `EntityEventPublisher.updateWithEvent`/`deleteWithEvent`, so no controller can skip the read.
+* Cost, also with the feature off: every `DELETE` makes one extra `get` (cacheable on NGSI-LD), as `PATCH`
+  already did. A `DELETE` of a missing id answers `404` before any write.
+* Cost, also with the feature off: an entity that cannot be mapped on read (the `get` fails or comes back
+  empty) can no longer be deleted through the API, as it already could not be patched. That is a small
+  departure from a switched-off feature changing nothing ([AP-6](#ap-6--optional-default-allow-and-every-decision-the-paps)); such
+  an entity has to be removed in storage directly.
+
+**Alternatives.**
+* *Gate in the decorator's `deleteDomainEntity`/`updateDomainEntity`.* Rejected: the publishers bypass the
+  decorator on both backends, so the gate would never run.
+* *Send action `update`/`delete` to the PDP* (ARCHITECTURE "[Actions](./ARCHITECTURE.md#the-decision-model)").
+  Deferred: it needs a write-aware decorator API, and policies would need write rules authored for them.

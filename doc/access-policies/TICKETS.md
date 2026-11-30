@@ -63,7 +63,7 @@ None of them should be discovered during Phase 2.
 | **D3** | A denied order answers `403` | [`TmForumExceptionReason`](../../common/src/main/java/org/fiware/tmforum/common/exception/TmForumExceptionReason.java) has no `FORBIDDEN`, and [`TmForumExceptionHandler`](../../common/src/main/java/org/fiware/tmforum/common/exception/TmForumExceptionHandler.java)'s `default ->` renders `500` | [AP-15](#ap-15--a-forbidden-exception-reason) |
 | **D4** | "The policy arrives with the entity … `productOfferingTerm.accessPolicy` is deserialised with the offering" | [`ProductOfferingTerm`](../../product-shared-models/src/main/java/org/fiware/tmforum/product/ProductOfferingTerm.java) has four fields and none of them is a policy. The pair survives in `Entity.additionalProperties` as `UnmappedProperty`, through a nested `PROPERTY_LIST` mapping. **Resolved by AP-01: preserved** on all three storages and through the Redis cache, provided the term carries a `@schemaLocation` (without one the POST is a `400`). Both specification carriers are preserved too ([finding](./AP-01_FINDINGS.md)) | [AP-01](#ap-01--prove-the-policy-survives-the-entity-round-trip) |
 | **D5** | "Writes pass straight through" | New on `ticket-88/work`: `ControllerStorageBoundaryTest` now fails any class outside the two adapter packages that calls `createDomainEntity`/`updateDomainEntity`/`deleteDomainEntity` without implementing `EntityEventPublisher`. A decorator of `EntityRepository` has to implement those three methods, and delegating them **violates that rule** | [AP-08](#ap-08--the-decorator-get-only) |
-| **D6** | A denied read answers `404`, and the architecture's action model covers `delete` | [`AbstractApiController#delete`](../../common/src/main/java/org/fiware/tmforum/common/rest/AbstractApiController.java) goes straight to `eventPublisher.deleteWithEvent`, which reads nothing first on either backend (`DirectEntityEventPublisher.deleteWithEvent` is `repository.deleteDomainEntity`; the PostgreSQL one delegates straight to its own repository). A read-side decorator therefore lets anyone who learns an id delete a restricted entity. `patch` does read first, so it is covered | [AP-23](#ap-23--deny-writes-to-entities-the-subject-cannot-read) |
+| **D6** | A denied read answers `404`, and the architecture's action model covers `delete` | [`AbstractApiController#delete`](../../common/src/main/java/org/fiware/tmforum/common/rest/AbstractApiController.java) goes straight to `eventPublisher.deleteWithEvent`, which reads nothing first on either backend (`DirectEntityEventPublisher.deleteWithEvent` is `repository.deleteDomainEntity`; the PostgreSQL one delegates straight to its own repository). A read-side decorator therefore lets anyone who learns an id delete a restricted entity. `patch` does read first, so it is covered. **Resolved by AP-23** ([AP-8](./DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it)): `delete` reads through the port first, as `patch` does | [AP-23](#ap-23--deny-writes-to-entities-the-subject-cannot-read) |
 
 D4 is still the one that matters. Every later ticket assumes the policy is readable from the domain object
 the storage port returns. [AP-01](#ap-01--prove-the-policy-survives-the-entity-round-trip) is
@@ -454,10 +454,9 @@ exist. Lists are untouched by this ticket.
   injected directly — asserted on the context, not only on behaviour.
 * A `PATCH` of a denied entity answers `404`, because
   [`AbstractApiController#patch`](../../common/src/main/java/org/fiware/tmforum/common/rest/AbstractApiController.java)
-  reads through the port first. **`DELETE` does not read first** and is therefore *not* covered by this
-  ticket — that is [D6](#blocking-design-corrections) and
-  [AP-23](#ap-23--deny-writes-to-entities-the-subject-cannot-read). Assert the gap here so the next
-  ticket closes a documented hole rather than discovering one.
+  reads through the port first. `DELETE` did not read first when this ticket shipped
+  ([D6](#blocking-design-corrections)); [AP-23](#ap-23--deny-writes-to-entities-the-subject-cannot-read)
+  closed that gap.
 * No `block()` on any path.
 
 **Tests.** `PolicyEnforcingEntityRepositoryTest`;
@@ -538,6 +537,9 @@ real-mapper render; `AccessPolicyOwnerExemptionIT` (owner exemption by policy, t
 **Goal.** A subject who cannot read an entity cannot delete or update it either. This is
 [D6](#blocking-design-corrections), and it is a hole that opens the moment
 [AP-08](#ap-08--the-decorator-get-only) ships.
+
+**Resolution.** The controller reads through the decorated port before every `delete` and `update`, and
+the PDP sees action `read`; see [AP-8](./DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it).
 
 **The problem.** `AbstractApiController#delete` calls `eventPublisher.deleteWithEvent(id)`, and
 `DirectEntityEventPublisher.deleteWithEvent` is `repository.deleteDomainEntity(id)` — no read, so
