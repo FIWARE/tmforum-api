@@ -24,8 +24,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * A loopback HTTP PDP answering by {@code (policy uid, subject identity)} rules, for tests that exercise the real
- * {@link PolicyDecisionPoint}. Exported in the module's test-jar; thread-safe.
+ * A loopback HTTP PDP answering by {@code (policy uid, subject identity)} rules, and by related-party rules over the
+ * forwarded entity, for tests that exercise the real {@link PolicyDecisionPoint}. Exported in the module's test-jar;
+ * thread-safe.
  */
 public final class StubPolicyDecisionPoint implements AutoCloseable {
 
@@ -39,6 +40,13 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	private static final String JSON_INPUT_FIELD = "jsonInput";
 	private static final String SUBJECT_FIELD = "subject";
 	private static final String IDENTITY_FIELD = "identity";
+	private static final String TOKEN_FIELD = "token";
+	private static final String PAYLOAD_FIELD = "payload";
+	private static final String RESOURCE_FIELD = "resource";
+	private static final String ENTITY_FIELD = "entity";
+	private static final String RELATED_PARTY_FIELD = "relatedParty";
+	private static final String PARTY_ID_FIELD = "id";
+	private static final String ROLE_FIELD = "role";
 	private static final String ID_FIELD = "@id";
 	private static final String PERMITTED_FIELD = "permitted";
 	private static final String REASON_FIELD = "reason";
@@ -56,6 +64,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	private final HttpServer server;
 	private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 	private final Map<RuleKey, Answer> rules = new ConcurrentHashMap<>();
+	private final List<RelatedPartyRule> relatedPartyRules = new CopyOnWriteArrayList<>();
 	private final List<Map<String, Object>> requests = new CopyOnWriteArrayList<>();
 	private final AtomicInteger requestCount = new AtomicInteger();
 	private final AtomicReference<Answer> defaultAnswer = new AtomicReference<>(denyByDefault());
@@ -106,6 +115,16 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		return this;
 	}
 
+	/**
+	 * Permits {@code identity} when the forwarded entity's {@code relatedParty} holds {@code partyId} in {@code role};
+	 * checked before the {@code (uid, identity)} rules. Models a PAP that resolves the party id to the caller's DID,
+	 * which is the PAP's job, so the stub takes the pairing as given.
+	 */
+	public StubPolicyDecisionPoint permitRelatedParty(String policyUid, String role, String partyId, String identity) {
+		relatedPartyRules.add(new RelatedPartyRule(policyUid, role, partyId, identity));
+		return this;
+	}
+
 	/** The answer to a request no rule matches; denies with {@link #DEFAULT_DENY_REASON} until set. */
 	public StubPolicyDecisionPoint defaultAnswer(boolean permitted) {
 		defaultAnswer.set(permitted ? new Answer(true, null) : denyByDefault());
@@ -142,9 +161,15 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		return List.copyOf(requests);
 	}
 
+	/** The {@code subject.token} of the last recorded request; {@code null} when it carried none or none was recorded. */
+	public String lastToken() {
+		return requests.isEmpty() ? null : stringAt(requests.getLast(), JSON_INPUT_FIELD, SUBJECT_FIELD, TOKEN_FIELD);
+	}
+
 	/** Drops rules, failures, delay, recorded requests and the count. */
 	public void reset() {
 		rules.clear();
+		relatedPartyRules.clear();
 		requests.clear();
 		requestCount.set(0);
 		defaultAnswer.set(denyByDefault());
@@ -185,12 +210,27 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	}
 
 	private static String identity(Map<String, Object> request) {
-		if (request.get(JSON_INPUT_FIELD) instanceof Map<?, ?> input
-				&& input.get(SUBJECT_FIELD) instanceof Map<?, ?> subject
-				&& subject.get(IDENTITY_FIELD) instanceof String identity) {
-			return identity;
+		return stringAt(request, JSON_INPUT_FIELD, SUBJECT_FIELD, IDENTITY_FIELD);
+	}
+
+	private static List<?> relatedParties(Map<String, Object> request) {
+		return valueAt(request, JSON_INPUT_FIELD, PAYLOAD_FIELD, RESOURCE_FIELD, ENTITY_FIELD, RELATED_PARTY_FIELD)
+				instanceof List<?> parties ? parties : List.of();
+	}
+
+	private static String stringAt(Object node, String... path) {
+		return valueAt(node, path) instanceof String value ? value : null;
+	}
+
+	private static Object valueAt(Object node, String... path) {
+		Object current = node;
+		for (String key : path) {
+			if (!(current instanceof Map<?, ?> map)) {
+				return null;
+			}
+			current = map.get(key);
 		}
-		return null;
+		return current;
 	}
 
 	private void handle(HttpExchange exchange) throws IOException {
@@ -224,7 +264,12 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		if (policyUid == null) {
 			return new Answer(false, NO_POLICY_UID_REASON);
 		}
-		return rules.getOrDefault(new RuleKey(policyUid, identity(request)), defaultAnswer.get());
+		String identity = identity(request);
+		List<?> parties = relatedParties(request);
+		if (relatedPartyRules.stream().anyMatch(rule -> rule.matches(policyUid, identity, parties))) {
+			return new Answer(true, null);
+		}
+		return rules.getOrDefault(new RuleKey(policyUid, identity), defaultAnswer.get());
 	}
 
 	private void pause() {
@@ -257,5 +302,21 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	}
 
 	private record Answer(boolean permitted, String reason) {
+	}
+
+	private record RelatedPartyRule(String policyUid, String role, String partyId, String identity) {
+
+		RelatedPartyRule {
+			Objects.requireNonNull(policyUid, "policyUid");
+			Objects.requireNonNull(role, "role");
+			Objects.requireNonNull(partyId, "partyId");
+			Objects.requireNonNull(identity, "identity");
+		}
+
+		boolean matches(String requestedUid, String requestedIdentity, List<?> parties) {
+			return policyUid.equals(requestedUid) && identity.equals(requestedIdentity)
+					&& parties.stream().anyMatch(party -> role.equals(stringAt(party, ROLE_FIELD))
+					&& partyId.equals(stringAt(party, PARTY_ID_FIELD)));
+		}
 	}
 }

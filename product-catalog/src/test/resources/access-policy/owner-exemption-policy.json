@@ -1,0 +1,26 @@
+{
+  "@context": {
+    "odrl": "http://www.w3.org/ns/odrl/2/",
+    "dspace": "https://w3id.org/dspace/2024/1/"
+  },
+  "@id": "https://mp-operation.org/policy/specification/compute/owner",
+  "odrl:uid": "https://mp-operation.org/policy/specification/compute/owner",
+  "@type": "odrl:Policy",
+  "odrl:permission": {
+    "odrl:assigner": {
+      "@id": "did:web:mp-operations.org"
+    },
+    "dspace:scope": "catalog",
+    "odrl:action": {
+      "@id": "odrl:read"
+    },
+    "odrl:constraint": {
+      "@type": "odrl:Constraint",
+      "odrl:leftOperand": "tmf:relatedParty",
+      "odrl:operator": {
+        "@id": "odrl:eq"
+      },
+      "odrl:rightOperand": "provider"
+    }
+  }
+}

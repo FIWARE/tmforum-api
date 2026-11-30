@@ -36,8 +36,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -45,6 +43,11 @@ import java.util.Map;
 import java.util.TreeMap;
 
 import static org.awaitility.Awaitility.await;
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.NOT_FOUND_MESSAGE;
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.PRODUCT_OFFERING_PATH;
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.PRODUCT_OFFERING_TERM;
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.UC1_ACCESS_POLICY_UID;
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.uc1Term;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -61,15 +64,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class AccessPolicyProductOfferingIT extends AbstractApiIT implements TestPropertyProvider {
 
-	private static final String PRODUCT_OFFERING_PATH = "/productOffering";
 	private static final String HUB_PATH = "/hub";
-	private static final String UC1_TERM_FIXTURE = "/access-policy/uc1-product-offering-term.json";
-	private static final String TERM_SCHEMA_LOCATION =
-			"http://localhost:3000/schemas/product-offering-term-policy-schema.json";
-	private static final String SCHEMA_LOCATION = "@schemaLocation";
 	private static final String POLICY_UID = "odrl:uid";
 	private static final String CONTRACT_POLICY_UID = "https://mp-operation.org/policy/offering/k8s-eu/contract";
-	private static final String ACCESS_POLICY_UID = "https://mp-operation.org/policy/offering/k8s-eu/access";
 	/** The policy the permitted PATCH adds; the PDP denies it to everyone. */
 	private static final String ADDED_POLICY_UID = "https://mp-operation.org/policy/offering/k8s-eu/added";
 	private static final String ADDED_TERM_NAME = "edc:addedContractDefinition";
@@ -78,14 +75,11 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 	private static final String TOKEN_A = AccessPolicyTestSupport.token(IDENTITY_A);
 	private static final String TOKEN_B = AccessPolicyTestSupport.token(IDENTITY_B);
 	private static final String STUB_DENY_REASON = "stub: denied by the IT";
-	/** Part of the body {@code TmForumExceptionHandler} answers for every NOT_FOUND. */
-	private static final String NOT_FOUND_MESSAGE = "The requested object could not be found";
 
 	private static final String OFFERING_NAME = "AP-08 offering";
 	private static final String PATCHED_NAME = "patched by a denied subject";
 	private static final String NAME = "name";
 	private static final String ID = "id";
-	private static final String PRODUCT_OFFERING_TERM = "productOfferingTerm";
 	private static final String EVENT_TYPE_KEY = "eventType";
 	private static final String EVENT_KEY = "event";
 	private static final String EVENT_PAYLOAD_KEY = "productOffering";
@@ -151,8 +145,8 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 	public void resetDecisions() {
 		cacheManager.getCache(DecisionCache.CACHE_NAME).invalidateAll();
 		pdp().reset();
-		pdp().permit(ACCESS_POLICY_UID, IDENTITY_A)
-				.deny(ACCESS_POLICY_UID, IDENTITY_B, STUB_DENY_REASON)
+		pdp().permit(UC1_ACCESS_POLICY_UID, IDENTITY_A)
+				.deny(UC1_ACCESS_POLICY_UID, IDENTITY_B, STUB_DENY_REASON)
 				.deny(ADDED_POLICY_UID, IDENTITY_A, STUB_DENY_REASON);
 	}
 
@@ -250,20 +244,15 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 			}
 		}
 
-		assertEquals(1, pdp().requestCount(ACCESS_POLICY_UID, IDENTITY_A), "A's verdict must be cached.");
-		assertEquals(1, pdp().requestCount(ACCESS_POLICY_UID, IDENTITY_B), "B's verdict must be cached.");
+		assertEquals(1, pdp().requestCount(UC1_ACCESS_POLICY_UID, IDENTITY_A), "A's verdict must be cached.");
+		assertEquals(1, pdp().requestCount(UC1_ACCESS_POLICY_UID, IDENTITY_B), "B's verdict must be cached.");
 		assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY_A),
 				"A contract-negotiation policy must not be checked at catalog scope.");
 	}
 
-	private String createOffering() throws Exception {
-		ObjectNode offering = JsonNodeFactory.instance.objectNode().put(NAME, OFFERING_NAME);
-		offering.putArray(PRODUCT_OFFERING_TERM).add(uc1Term());
-		HttpResponse<String> created = callAndCatch(() -> httpClient.toBlocking()
-				.exchange(authorize(HttpRequest.POST(PRODUCT_OFFERING_PATH, offering.toString()), Caller.A),
-						String.class));
-		assertEquals(HttpStatus.CREATED, created.getStatus(), "The offering must be created: " + created.body());
-		return body(created).get(ID).asString();
+	private String createOffering() {
+		return AccessPolicyTestSupport.createOffering(httpClient, jsonMapper, OFFERING_NAME,
+				request -> authorize(request, Caller.A));
 	}
 
 	private HttpResponse<String> get(String id, Caller caller) throws Exception {
@@ -321,19 +310,6 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 
 	private StubPolicyDecisionPoint pdp() {
 		return support.pdp();
-	}
-
-	private static ObjectNode uc1Term() {
-		try (InputStream fixture = AccessPolicyProductOfferingIT.class.getResourceAsStream(UC1_TERM_FIXTURE)) {
-			if (fixture == null) {
-				throw new IllegalStateException("Missing fixture " + UC1_TERM_FIXTURE);
-			}
-			ObjectNode term = (ObjectNode) new ObjectMapper().readTree(fixture);
-			term.put(SCHEMA_LOCATION, TERM_SCHEMA_LOCATION);
-			return term;
-		} catch (IOException e) {
-			throw new IllegalStateException(e);
-		}
 	}
 
 	// the UC-1 access policy under another uid, the contract policy dropped
