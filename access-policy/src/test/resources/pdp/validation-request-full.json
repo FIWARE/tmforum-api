@@ -6,7 +6,7 @@
     "permission": [
       {
         "action": "read",
-        "target": "urn:ngsi-ld:ProductOffering:42"
+        "target": "urn:ngsi-ld:product-specification:42"
       }
     ]
   },
@@ -16,11 +16,28 @@
       "protocol": "tmf",
       "action": "read",
       "resource": {
-        "type": "ProductOffering",
-        "id": "urn:ngsi-ld:ProductOffering:42",
-        "catalog": "urn:ngsi-ld:Catalog:public",
-        "category": [ "urn:ngsi-ld:Category:compute" ],
-        "relatedParty": [ { "role": "provider", "did": "did:web:mp-operations.org" } ]
+        "type": "ProductSpecification",
+        "id": "urn:ngsi-ld:product-specification:42",
+        "entity": {
+          "id": "urn:ngsi-ld:product-specification:42",
+          "lifecycleStatus": "Active",
+          "name": "Compute",
+          "version": "1.0",
+          "relatedParty": [
+            {
+              "id": "urn:ngsi-ld:organization:provider",
+              "role": "provider",
+              "@referredType": "Organization"
+            },
+            {
+              "id": "urn:ngsi-ld:organization:customer",
+              "role": "customer",
+              "@referredType": "Organization"
+            }
+          ],
+          "@schemaLocation": "classpath:access-policy/product-specification-extension-schema.json",
+          "region": [ "eu-central" ]
+        }
       }
     },
     "subject": {

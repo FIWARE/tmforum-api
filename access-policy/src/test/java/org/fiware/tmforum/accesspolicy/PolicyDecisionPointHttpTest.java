@@ -82,7 +82,7 @@ class PolicyDecisionPointHttpTest {
 
 	private static ValidationRequest request(String policyUid, Subject subject) {
 		return ValidationRequest.of(Map.of("uid", policyUid), "catalog", "read",
-				new ValidationRequest.Resource("ProductOffering", "urn:ngsi-ld:ProductOffering:42", null, null, null),
+				new ValidationRequest.Resource("ProductOffering", "urn:ngsi-ld:ProductOffering:42", null),
 				subject);
 	}
 

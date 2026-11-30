@@ -119,7 +119,7 @@ class DecisionCacheTest {
 	}
 
 	private static ValidationRequest.Resource resource(int index) {
-		return new ValidationRequest.Resource("ProductOffering", "urn:ngsi-ld:ProductOffering:" + index, null, null, null);
+		return new ValidationRequest.Resource("ProductOffering", "urn:ngsi-ld:ProductOffering:" + index, null);
 	}
 
 	private static Subject subject(Map<String, Object> credential, Instant expiresAt) {

@@ -8,10 +8,10 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.lang.reflect.RecordComponent;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -37,9 +37,10 @@ class DecisionKeyTest {
 			"action", "read", "constraint", Map.of("leftOperand", "vc:country", "rightOperand", "DE"))));
 	private static final Map<String, Object> RESOURCE_POLICY = Map.of("permission", List.of(Map.of(
 			"action", "read", "constraint", Map.of("leftOperand", "tmf:catalog", "rightOperand", "c"))));
-	private static final ValidationRequest.Resource RESOURCE = new ValidationRequest.Resource("ProductOffering",
-			"urn:ngsi-ld:ProductOffering:1", "urn:ngsi-ld:Catalog:1", List.of("urn:ngsi-ld:Category:1"),
-			List.of(new ValidationRequest.RelatedParty("provider", "did:web:provider.example")));
+	private static final String RESOURCE_TYPE = "ProductOffering";
+	private static final String RESOURCE_ID = "urn:ngsi-ld:ProductOffering:1";
+	private static final ValidationRequest.Resource RESOURCE = new ValidationRequest.Resource(RESOURCE_TYPE,
+			RESOURCE_ID, entity("provider", "urn:ngsi-ld:organization:provider"));
 	private static final Subject SUBJECT = Subject.of(IDENTITY, CLAIMS, EXPIRES_AT);
 
 	/** The arguments of one {@link DecisionKey#of} call. */
@@ -53,6 +54,11 @@ class DecisionKeyTest {
 		Input withResource(ValidationRequest.Resource other) {
 			return new Input(uid, policy, scope, action, other, subject);
 		}
+	}
+
+	private static Map<String, Object> entity(String role, String partyId) {
+		return Map.of("id", RESOURCE_ID, "name", "Offering",
+				"relatedParty", List.of(Map.of("id", partyId, "role", role, "@referredType", "Organization")));
 	}
 
 	private static Input base(Map<String, Object> policy) {
@@ -95,21 +101,29 @@ class DecisionKeyTest {
 	}
 
 	private static Stream<Arguments> resourceChanges() {
-		List<UnaryOperator<ValidationRequest.Resource>> changes = List.of(
-				r -> new ValidationRequest.Resource("Catalog", r.id(), r.catalog(), r.category(), r.relatedParty()),
-				r -> new ValidationRequest.Resource(r.type(), "urn:other", r.catalog(), r.category(), r.relatedParty()),
-				r -> new ValidationRequest.Resource(r.type(), r.id(), "urn:other", r.category(), r.relatedParty()),
-				r -> new ValidationRequest.Resource(r.type(), r.id(), r.catalog(), List.of("urn:other"),
-						r.relatedParty()),
-				r -> new ValidationRequest.Resource(r.type(), r.id(), r.catalog(), r.category(),
-						List.of(new ValidationRequest.RelatedParty("customer", "did:web:provider.example"))),
-				r -> new ValidationRequest.Resource(r.type(), r.id(), r.catalog(), r.category(),
-						List.of(new ValidationRequest.RelatedParty("provider", "did:web:other.example"))),
-				r -> null);
-		List<String> names = List.of("type", "id", "catalog", "category", "relatedParty role", "relatedParty did",
-				"no resource");
-		return Stream.iterate(0, i -> i < changes.size(), i -> i + 1)
-				.map(i -> Arguments.of(names.get(i), changes.get(i).apply(RESOURCE)));
+		Map<String, Object> extended = new LinkedHashMap<>(RESOURCE.entity());
+		extended.put("lifecycleStatus", "Active");
+		return Stream.of(
+				Arguments.of("type", new ValidationRequest.Resource("Catalog", RESOURCE_ID, RESOURCE.entity())),
+				Arguments.of("id", new ValidationRequest.Resource(RESOURCE_TYPE, "urn:other", RESOURCE.entity())),
+				Arguments.of("entity relatedParty role", new ValidationRequest.Resource(RESOURCE_TYPE, RESOURCE_ID,
+						entity("customer", "urn:ngsi-ld:organization:provider"))),
+				Arguments.of("entity relatedParty id", new ValidationRequest.Resource(RESOURCE_TYPE, RESOURCE_ID,
+						entity("provider", "urn:ngsi-ld:organization:other"))),
+				Arguments.of("entity extra field", new ValidationRequest.Resource(RESOURCE_TYPE, RESOURCE_ID,
+						extended)),
+				Arguments.of("no entity", new ValidationRequest.Resource(RESOURCE_TYPE, RESOURCE_ID, null)),
+				Arguments.of("no resource", null));
+	}
+
+	@Test
+	void entityKeyOrderDoesNotChangeTheKey() {
+		Map<String, Object> reordered = new LinkedHashMap<>();
+		List.copyOf(RESOURCE.entity().keySet()).reversed()
+				.forEach(name -> reordered.put(name, RESOURCE.entity().get(name)));
+		Input base = base(RESOURCE_POLICY);
+		assertEquals(base.key(),
+				base.withResource(new ValidationRequest.Resource(RESOURCE_TYPE, RESOURCE_ID, reordered)).key());
 	}
 
 	@ParameterizedTest(name = "{0}")
@@ -132,12 +146,10 @@ class DecisionKeyTest {
 				Arguments.of("anonymous subject", new Input(UID, RESOURCE_POLICY, SCOPE, ACTION, RESOURCE,
 						Subject.ANONYMOUS)),
 				Arguments.of("null resource", base(RESOURCE_POLICY).withResource(null)),
-				Arguments.of("null catalog, category and relatedParty", base(RESOURCE_POLICY).withResource(
-						new ValidationRequest.Resource("Catalog", "urn:ngsi-ld:Catalog:1", null, null, null))),
-				Arguments.of("null relatedParty element", base(RESOURCE_POLICY).withResource(
-						new ValidationRequest.Resource("Catalog", "urn:ngsi-ld:Catalog:1", null,
-								Arrays.asList("urn:c", null), Arrays.asList(
-								new ValidationRequest.RelatedParty(null, "did:web:x"), null)))),
+				Arguments.of("null type, id and entity", base(RESOURCE_POLICY).withResource(
+						new ValidationRequest.Resource(null, null, null))),
+				Arguments.of("null values in the entity", base(RESOURCE_POLICY).withResource(
+						new ValidationRequest.Resource(RESOURCE_TYPE, RESOURCE_ID, nullValues()))),
 				Arguments.of("null policy and uid", new Input(null, null, SCOPE, ACTION, RESOURCE, SUBJECT)));
 	}
 
@@ -149,14 +161,19 @@ class DecisionKeyTest {
 		assertEquals(key.value(), key.toString());
 	}
 
-	private static Stream<Arguments> keyedRecords() {
-		ValidationRequest.RelatedParty party = RESOURCE.relatedParty().getFirst();
-		return Stream.of(
-				Arguments.of(RESOURCE, DecisionKey.resourceMap(RESOURCE).keySet()),
-				Arguments.of(party, DecisionKey.relatedPartyMap(party).keySet()));
+	private static Map<String, Object> nullValues() {
+		Map<String, Object> entity = new LinkedHashMap<>();
+		entity.put("id", RESOURCE_ID);
+		entity.put("description", null);
+		entity.put("relatedParty", Arrays.asList(Map.of("role", "provider"), null));
+		return entity;
 	}
 
-	// Asserts on the map the key is really built from, so a field missing in resourceMap/relatedPartyMap fails here.
+	private static Stream<Arguments> keyedRecords() {
+		return Stream.of(Arguments.of(RESOURCE, DecisionKey.resourceMap(RESOURCE).keySet()));
+	}
+
+	// Asserts on the map the key is really built from, so a field missing in resourceMap fails here.
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("keyedRecords")
 	void everyRecordComponentEntersTheKey(Record populated, Set<String> keyedFields) throws ReflectiveOperationException {

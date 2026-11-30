@@ -1,7 +1,6 @@
 package org.fiware.tmforum.accesspolicy;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -21,11 +20,7 @@ public record DecisionKey(String value) {
 
 	private static final String RESOURCE_TYPE = "type";
 	private static final String RESOURCE_ID = "id";
-	private static final String RESOURCE_CATALOG = "catalog";
-	private static final String RESOURCE_CATEGORY = "category";
-	private static final String RESOURCE_RELATED_PARTY = "relatedParty";
-	private static final String PARTY_ROLE = "role";
-	private static final String PARTY_DID = "did";
+	private static final String RESOURCE_ENTITY = "entity";
 
 	public DecisionKey {
 		Objects.requireNonNull(value, "value");
@@ -59,23 +54,7 @@ public record DecisionKey(String value) {
 		Map<String, Object> map = new LinkedHashMap<>();
 		putIfPresent(map, RESOURCE_TYPE, resource.type());
 		putIfPresent(map, RESOURCE_ID, resource.id());
-		putIfPresent(map, RESOURCE_CATALOG, resource.catalog());
-		putIfPresent(map, RESOURCE_CATEGORY, resource.category());
-		if (resource.relatedParty() != null) {
-			List<Map<String, Object>> parties = resource.relatedParty().stream()
-					.map(DecisionKey::relatedPartyMap)
-					.toList();
-			map.put(RESOURCE_RELATED_PARTY, parties);
-		}
-		return map;
-	}
-
-	static Map<String, Object> relatedPartyMap(ValidationRequest.RelatedParty party) {
-		Map<String, Object> map = new LinkedHashMap<>();
-		if (party != null) {
-			putIfPresent(map, PARTY_ROLE, party.role());
-			putIfPresent(map, PARTY_DID, party.did());
-		}
+		putIfPresent(map, RESOURCE_ENTITY, resource.entity() == null ? null : CanonicalJson.digest(resource.entity()));
 		return map;
 	}
 
