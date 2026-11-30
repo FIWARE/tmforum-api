@@ -9,7 +9,7 @@ FIWARE implementation of the TMForum APIs. Each TMForum API is a Micronaut servi
 - Framework: Micronaut 5, Project Reactor (`Mono`/`Flux` everywhere), Jackson 3 (`tools.jackson.*`, annotations stay `com.fasterxml.jackson.annotation`) through `micronaut-jackson-databind` (no serde), `micronaut-validation`, Lombok, MapStruct.
 - NGSI-LD: `io.github.wistefan:ngsi-ld-java-mapping` (1.6.33). It ships `EntitiesApiClient`/`SubscriptionsApiClient` (`org.fiware.ngsi.api`, client id `ngsi`), `EntityVOMapper`, `JavaObjectMapper` and its own Jackson-3 beans (`CacheSerdeableObjectMapper`, `EscapeCleaningJsonFactory`).
 - Codegen: `openapi-generator-maven-plugin` 7.20.0 with the `io.kokuwa.micronaut:micronaut-openapi-codegen` 4.5.1 generator (`generatorName=micronaut`).
-- Test: JUnit 5, Mockito, Micronaut Test (`@MicronautTest`), K3S through `io.kokuwa.maven:k3s-maven-plugin`.
+- Test: JUnit Jupiter 6.1.3 (BOM-managed; `@ParameterizedClass` available), Mockito, Micronaut Test (`@MicronautTest`), K3S through `io.kokuwa.maven:k3s-maven-plugin`.
 - Images: jib (`oci` profile), base image `registry.access.redhat.com/ubi9/openjdk-25-runtime`.
 
 ## Project Structure
