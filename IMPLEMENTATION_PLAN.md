@@ -79,6 +79,16 @@ Decisions this plan fixes, so step agents do not reopen them:
   controller's `retrieve` returns, and the decorator turns it into a map with the injected
   `io.micronaut.json.JsonMapper` (the same mapper the HTTP codec uses; `access-policy` keeps no main
   dependency on `jackson-databind`). all-in-one compiles the module sources, so it gets the same views.
+- **`fields` never reaches the PDP entity.** That mapper serializes every registered VO through
+  `FieldCleaningSerializer`, which reads `fields` from `ServerRequestContext.currentRequest()` and drops
+  every other key. Rendered inside the request, `?fields=id` would let the caller choose what the
+  policy sees (evading a prohibition on `relatedParty`, locking the owner out) and would change the
+  DecisionKey digest, and whether the request context is visible inside `filterWhen` depends on the
+  thread the backend emits on. So the render (view call and mapper) runs in a `PropagatedContext`
+  with the `ServerHttpRequestContext` element removed. With no current request, `FieldCleaningSerializer`
+  writes the full node, which is exactly the `GET` body without `fields`, so the mapper stays the
+  HTTP codec's and criterion 1 holds whatever the caller passes. The response itself is still cleaned
+  by `fields` as today.
 - **Rendering failure is fail-closed and says so.** No view for a governed type, or a view or mapper
   that throws, gives `AccessDecision.entityUnrenderable(reason)` with the new
   `Source.ENTITY_UNRENDERABLE`. It never permits, whatever `fail-open` is: an entity that cannot be
@@ -125,18 +135,28 @@ Decisions this plan fixes, so step agents do not reopen them:
 - `access-policy`: new `PolicyResourceView<T>` (`Class<T> viewedType()`, `Object view(T entity)`:
   the TMF object `GET` returns for `entity`) and an eager registry `PolicyResourceViews`
   (`@Context`, gated on `access-policy.enabled` like `PolicyCarriers`, same subclass lookup and the
-  same boot failure for two views of related types). At startup it logs one `WARN` naming each
-  carried type with no view, since every `get` of that type will then be denied.
+  same boot failure for two views of related types). At startup it logs one `INFO` line naming the
+  carried types with no view: carriers live in the shared-models modules, so most modules (e.g.
+  product-ordering, party-role) carry types they never read by id, and a boot-time `WARN` would fire
+  on every correct deployment. A governed `get` that actually hits a missing view logs one `WARN`
+  per type (first hit only, a concurrent set of warned types), next to the per-request
+  `ENTITY_UNRENDERABLE` decision.
 - `AccessDecision`: add `Source.ENTITY_UNRENDERABLE` and `entityUnrenderable(String reason)`
   (`permitted` always `false`, `policyUid` `null`), one-line Javadoc. `AccessDecisionTest` case: not
   permitted under either `fail-open` value.
-- `PolicyEnforcingEntityRepository`: inject `JsonMapper` and `PolicyResourceViews`. Build the
+- `access-policy`: new `PolicyResourceRenderer` (`@Singleton`, gated like the views, injects
+  `JsonMapper` and `PolicyResourceViews`), whose `render(entity)` returns the entity map or throws
+  `EntityUnrenderableException` carrying the reason. It looks up the view, then runs the view call and
+  `jsonMapper.readValue(jsonMapper.writeValueAsBytes(view), Argument.mapOf(String.class, Object.class))`
+  inside `PropagatedContext.getOrEmpty()` minus its `ServerHttpRequestContext` element (if any),
+  `propagate()`d in a try-with-resources scope, so `FieldCleaningSerializer` never sees `fields`
+  (§ `fields` never reaches the PDP entity; one-line comment there). It is a public bean so the
+  module tests below render through exactly the decorator's code path.
+- `PolicyEnforcingEntityRepository`: inject `PolicyResourceRenderer`. Build the
   `Resource` inside the per-entity path, after the entity is loaded and only when it carries a policy
   (an entity decided by `default-decision` is never rendered), once per entity and before the
   per-policy `Flux`, so every carried policy shares one `Resource` (§ Rendering cost; one-line
-  comment at the render call): `entity` =
-  `jsonMapper.readValue(jsonMapper.writeValueAsBytes(view), Argument.mapOf(String.class, Object.class))`.
-  No view, or an exception from the view or the mapper, gives
+  comment at the render call). No view, or an exception from the view or the mapper, gives
   `AccessDecision.entityUnrenderable(NO_RESOURCE_VIEW / ENTITY_NOT_RENDERABLE + …)` (named constants)
   and no PDP call. `access-policy/pom.xml`: `micronaut-json-core` in compile scope if it is not
   already transitive; `micronaut-jackson-databind` stays test-only.
@@ -156,13 +176,21 @@ Decisions this plan fixes, so step agents do not reopen them:
   `PolicyEnforcingEntityRepositoryTest` asserts the captured `Resource.entity()` equals the mapper's
   view of the stubbed view object, and is parameterized over no view / throwing view / throwing
   mapper × `fail-open`: always `ENTITY_UNRENDERABLE`, empty, and no `decisionCache.decide(...)`.
+  `PolicyResourceRendererTest` (access-policy is below `common`, so no `FieldCleaningSerializer`
+  here): parameterized over no current request / a current request with `?fields=name`, a stub view
+  and a stub mapper record `ServerRequestContext.currentRequest()` during the render; both are empty
+  in both cases, and the request is current again after `render` returns.
 - Tests (product-catalog): `ProductSpecificationResourceViewTest` builds a real `ProductSpecification`
   with two `relatedParty` entries (`provider`, `customer`, with `@referredType`) and an extension
   field under a `@schemaLocation` (stub the schema source if `coerceToSchema` needs one), renders it
   through the view and the real application `JsonMapper`, and compares the map with the committed
   `product-catalog/src/test/resources/access-policy/product-specification-resource-entity.json`. The
   fixture shows `@referredType`, the extension as a top-level key, and no `entityId`,
-  `atReferredType` or `additionalProperties`. It is the shape Step 7 documents.
+  `atReferredType` or `additionalProperties`. It is the shape Step 7 documents. The test renders
+  through the `PolicyResourceRenderer` bean, so it runs with product-catalog's `VOFieldCleaningModule`,
+  and is parameterized over no current request / `ServerRequestContext.with(HttpRequest.GET(
+  "/productSpecification/x?fields=name"), …)`: both give the full fixture, never a map cut to
+  `id`/`href`/`name`.
 - Acceptance: `mvn test -pl access-policy,product-catalog,service-catalog` is green.
 
 ### Step 2: The PDP request carries the validated token
@@ -255,6 +283,10 @@ Decisions this plan fixes, so step agents do not reopen them:
     (`.../access-policy/owner-exemption-related-party.json`, both parties, TMF field names), its
     `resource.entity` equals the body owner A's `GET` returned (criterion 1, end to end on every
     backend), and its `subject.token` equals the token the caller sent.
+  - A `?fields=name` row for owner A: `200`, the response cut to `id`/`href`/`name`, and the recorded
+    `resource.entity` still equal to the full body of A's `GET` without `fields` (the caller cannot
+    shape what the policy sees, § `fields` never reaches the PDP entity). Invalidate the decision
+    cache before it, so the row really reaches the PDP.
   - Runs on every backend (no `BrokerOnly`), with `@BeforeEach` clearing the decision cache and
     resetting the stub, as in `AccessPolicyProductOfferingIT`.
 - `product-catalog/src/test/.../AccessPolicyAnonymousIT.java` on the UC-1 offering fixture
@@ -293,7 +325,8 @@ Update `doc/access-policies/`:
   migration is: run in `observe`, read the `INFO`
   lines for those callers, give them tokens and policies, then switch to `enforce`. In § The
   PDP contract, describe `resource.entity` (the TMF representation, the `GET` body, through
-  `PolicyResourceView`; `ENTITY_UNRENDERABLE` when a type has no view) and `subject.token`, and name
+  `PolicyResourceView`, never cut by the caller's `fields`; `ENTITY_UNRENDERABLE` when a type has no
+  view) and `subject.token`, and name
   the **external requirement**:
   the PAP resolves a party reference id (e.g. `urn:ngsi-ld:organization:<uuid>`) to a DID when a policy
   compares `tmf:relatedParty` with a DID. In § Defaults and failure modes and in the YAML block,
