@@ -61,20 +61,23 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		// a request the filter did not run for is anonymous, never unchecked
 		Subject subject = SubjectResolutionFilter.subjectOf(request.get()).orElse(Subject.ANONYMOUS);
 		String type = resourceType(id, entityClass);
-		return delegate.get(id, entityClass).filterWhen(entity -> permits(entity, type, id, subject));
+		// the one outcome per entity: AP-18 audits it here
+		return delegate.get(id, entityClass)
+				.filterWhen(entity -> decide(entity, type, id, subject).map(AccessDecision::permitted));
 	}
 
-	private Mono<Boolean> permits(Object entity, String type, URI id, Subject subject) {
+	/** The entity's single outcome: the default, an unrenderable entity, or the first denial, else the last permit. */
+	Mono<AccessDecision> decide(Object entity, String type, URI id, Subject subject) {
 		ResolvedPolicies resolved = policyCarriers.resolve(entity, PolicyScope.CATALOG);
 		if (resolved.isEmpty()) {
-			return Mono.just(properties.getDefaultDecision() == Decision.ALLOW);
+			return Mono.just(AccessDecision.defaultDecision(properties.getDefaultDecision() == Decision.ALLOW));
 		}
 		ValidationRequest.Resource resource;
 		try {
 			// once per entity, shared by every carried policy; may fetch a @schemaLocation schema synchronously (AP-12)
 			resource = new ValidationRequest.Resource(type, id.toString(), renderer.render(entity));
 		} catch (EntityUnrenderableException e) {
-			return Mono.just(AccessDecision.entityUnrenderable(e.getMessage()).permitted());
+			return Mono.just(AccessDecision.entityUnrenderable(e.getMessage()));
 		}
 		// unreadable first: they cost no PDP call and, failing closed, spare every other one
 		Flux<AccessDecision> unreadable = Flux.fromIterable(resolved.unreadable())
@@ -82,7 +85,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		Flux<AccessDecision> carried = Flux.fromIterable(resolved.policies().entrySet())
 				.concatMap(policy -> decisionCache.decide(policy.getKey(), policy.getValue(),
 						PolicyScope.CATALOG.value(), ACTION_READ, resource, subject));
-		return Flux.concat(unreadable, carried).all(AccessDecision::permitted);
+		// the first denial ends the check, so no further PDP call is made
+		return Flux.concat(unreadable, carried).takeUntil(decision -> !decision.permitted()).last();
 	}
 
 	/** The {@code <type>} of {@code urn:ngsi-ld:<type>:<id>}, else the class's simple name. */
