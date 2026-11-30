@@ -33,6 +33,14 @@ calls `updateDomainEntity` even when the old-state read comes back empty, and th
 otherwise construct it the same way Postgres does) and do not call `updateDomainEntity`. The `Optional` plumbing goes
 away.
 
+That error must reach the client as `404`, not `500`. `AbstractApiController#patch` passes it through
+`isRejectedWrite`, which accepts `NOT_FOUND`, but `rejectedWrite` sends `NOT_FOUND` to its `default` branch ("Unspecified
+downstream error", `500`). This already happens on PostgreSQL when the entity is deleted between the gated read and the
+update (the publisher's old-state read is unfiltered, so only that race reaches it). Add a `NOT_FOUND` case to
+`rejectedWrite` that answers `TmForumException(NO_SUCH_ENTITY, NOT_FOUND)`. Extract the `"No such entity exists."`
+message of `patch` into the constant `NO_SUCH_ENTITY` here (Step 2 reuses it). The case also covers `create`, which is
+correct: no backend raises `NOT_FOUND` for a create today, and if one did, `404` is no worse than `500`.
+
 Tests:
 - `common/src/test/.../notification/DirectEntityEventPublisherTest`: an empty old state fails with that error.
   `updateDomainEntity` is never called and no update event is fired.
@@ -40,6 +48,9 @@ Tests:
   decorator returns on a denial) answers `TmForumException` `NOT_FOUND`. `eventPublisher.updateWithEvent` is never
   called and the checking mono is never subscribed. This is the ticket's "`updateWithEvent` cannot write with an empty
   old state for a denied entity", covered at both layers.
+- `AbstractApiControllerTest`: `patch` whose `eventPublisher.updateWithEvent` fails with `StorageException(UPDATE,
+  NOT_FOUND)` (the race) answers `TmForumException` `NOT_FOUND`. Add it as a case to the existing rejected-write test if
+  that one is parameterized over reasons, otherwise as its own test.
 
 Acceptance: `mvn test -pl common -am` is green, and the existing `updateReadsOldStateWritesRereadsAndFiresTheUpdateEvent`
 still passes.
@@ -47,8 +58,7 @@ still passes.
 ### Step 2: Gate `delete` with a read in `AbstractApiController`
 - `common/.../rest/AbstractApiController.java`: add `protected Mono<HttpResponse<Object>> delete(String id, Class<?>
   entityClass)`. It keeps the non-NGSI-LD-id `404`, then runs `repository.get(URI.create(id), entityClass)`. On empty it
-  fails with `TmForumException("No such entity exists.", NOT_FOUND)`, the same message as `patch` (extract a shared
-  constant). Otherwise it continues with `.then(eventPublisher.deleteWithEvent(...))`. Give it a one-line Javadoc
+  fails with `TmForumException(NO_SUCH_ENTITY, NOT_FOUND)`, the constant Step 1 extracted from `patch`. Otherwise it continues with `.then(eventPublisher.deleteWithEvent(...))`. Give it a one-line Javadoc
   saying why the read is there (D6: a subject that cannot read cannot delete). The one-argument `delete(String id)`
   stays unchanged until Step 3 removes it.
 - `common/.../rest/AbstractSubscriptionApiController.java`: its `delete(String id)` override calls
@@ -69,10 +79,17 @@ still passes.
   - non-NGSI-LD id: `NOT_FOUND`, with no read and no delete.
 
   `AbstractSubscriptionApiControllerTest`: the hub delete reads `TMForumSubscription` first.
+- `product-catalog/src/test/.../AccessPolicyProductOfferingIT#deleteOfDeniedEntityIsNotYetBlocked_AP23` asserts the
+  D6 gap (B's DELETE of a denied offering answers `204`, the offering is gone), so it fails once
+  `ProductOfferingApiController` uses the gated delete. Flip it in this step: rename it to `deleteOfDeniedEntityIsBlocked`,
+  assert `404` for B, then read the offering back as A and assert it still exists (`200`). Replace its "Known gap D6"
+  Javadoc with one line saying a subject that cannot read an entity cannot delete it (AP-23). It stays next to the other
+  UC-1 cases; `AccessPolicyWriteDenialIT` (Step 4) covers the owner-policy matrix and `observe` mode, which this test
+  does not.
 
 Acceptance: `mvn test -pl common,access-policy,product-catalog -am` is green. `mvn integration-test -pl
 product-catalog` is green on the default broker, in particular the generated delete `404` cases, `HubLookupIT`,
-`EventSubscriptionApiIT` and `DeleteEventBrokerIT`.
+`EventSubscriptionApiIT`, `DeleteEventBrokerIT` and the flipped `AccessPolicyProductOfferingIT`.
 
 ### Step 3: Move every remaining controller to the gated delete and close the bypass
 - Switch each remaining `delete(id)` call to `delete(id, <Domain>.class)`, using the class that controller's
