@@ -6,10 +6,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.common.CommonConstants;
 import org.fiware.tmforum.storage.EntityRepository;
 import org.fiware.tmforum.storage.StorageAdapter;
+import org.fiware.tmforum.storage.StorageErrorReason;
+import org.fiware.tmforum.storage.StorageException;
+import org.fiware.tmforum.storage.StorageOperation;
 import reactor.core.publisher.Mono;
 
 import java.net.URI;
-import java.util.Optional;
 
 /**
  * Broker path: writes, then fires the event without waiting for it. DeleteEvents are not fired here, the broker's
@@ -39,12 +41,13 @@ public class DirectEntityEventPublisher implements EntityEventPublisher {
 	public <T> Mono<T> updateWithEvent(String id, T patch, Class<T> entityClass) {
 		URI idUri = URI.create(id);
 		return repository.get(idUri, entityClass)
-				.map(Optional::of)
-				.defaultIfEmpty(Optional.empty())
+				.switchIfEmpty(Mono.error(() -> new StorageException(StorageOperation.UPDATE,
+						StorageErrorReason.NOT_FOUND,
+						String.format("Was not able to update %s, since it does not exist.", id))))
 				.flatMap(oldState -> repository.updateDomainEntity(id, patch)
 						.then(repository.get(idUri, entityClass))
-						.doOnNext(newState -> oldState.ifPresent(old ->
-								fireAndForget(eventHandler.handleUpdateEvent(newState, old), "update"))));
+						.doOnNext(newState ->
+								fireAndForget(eventHandler.handleUpdateEvent(newState, oldState), "update")));
 	}
 
 	@Override
