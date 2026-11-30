@@ -89,6 +89,25 @@ public abstract class AbstractApiController<T> {
 				.then(Mono.just(HttpResponse.noContent()));
 	}
 
+	/** Deletes after the gated read, so an entity the subject cannot read answers 404 and stays (AP-23). */
+	protected Mono<HttpResponse<Object>> delete(String id, Class<?> entityClass) {
+		return readForWrite(id, entityClass)
+				.flatMap(entity -> eventPublisher.deleteWithEvent(URI.create(id)))
+				.thenReturn(HttpResponse.noContent());
+	}
+
+	/** Reads the entity a write targets; empty fails with 404, since a subject that cannot read it cannot write it (D6). */
+	protected <E> Mono<E> readForWrite(String id, Class<E> entityClass) {
+		// non-ngsi-ld ids cannot exist.
+		if (!IdHelper.isNgsiLdId(id)) {
+			return Mono.error(new TmForumException("Did not receive a valid id, such entity cannot exist.",
+					TmForumExceptionReason.NOT_FOUND));
+		}
+		return repository
+				.get(URI.create(id), entityClass)
+				.switchIfEmpty(Mono.error(new TmForumException(NO_SUCH_ENTITY, TmForumExceptionReason.NOT_FOUND)));
+	}
+
 	/**
 	 * Rejects {@code offset}/{@code limit} values that are not integers.
 	 * <p>

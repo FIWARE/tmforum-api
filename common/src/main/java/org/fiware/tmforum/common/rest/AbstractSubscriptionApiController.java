@@ -161,10 +161,16 @@ public abstract class AbstractSubscriptionApiController extends AbstractApiContr
 	@CacheInvalidate(value = CommonConstants.TMFORUM_SUBSCRIPTIONS_CACHE_NAME, all = true)
 	protected Mono<HttpResponse<Object>> delete(String id) {
 		if (!brokerNotifications()) {
-			return super.delete(id);
+			return super.delete(id, TMForumSubscription.class);
 		}
-		return subscriptionRepository.deleteDomainSubscriptionByTmForumSubscription(URI.create(id))
-				.then(super.delete(id));
+		// read first, so a 404 leaves the NGSI-LD subscription in place
+		return readForWrite(id, TMForumSubscription.class)
+				.flatMap(subscription -> {
+					URI subscriptionId = URI.create(id);
+					return subscriptionRepository.deleteDomainSubscriptionByTmForumSubscription(subscriptionId)
+							.then(Mono.defer(() -> eventPublisher.deleteWithEvent(subscriptionId)));
+				})
+				.thenReturn(HttpResponse.noContent());
 	}
 
 	@Post(EventConstants.SUBSCRIPTION_CALLBACK_PATH)
