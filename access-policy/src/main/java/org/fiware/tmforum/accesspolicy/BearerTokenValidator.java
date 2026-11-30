@@ -88,7 +88,7 @@ public class BearerTokenValidator {
 			return candidateKeys(selector)
 					.map(candidates -> {
 						verifySignature(signedJwt, candidates);
-						return subjectOf(claims);
+						return subjectOf(claims, token);
 					});
 		});
 	}
@@ -127,7 +127,7 @@ public class BearerTokenValidator {
 		throw new TokenRejectedException(TokenRejection.BAD_SIGNATURE);
 	}
 
-	private Subject subjectOf(JWTClaimsSet claims) {
+	private Subject subjectOf(JWTClaimsSet claims, String token) {
 		Instant now = clock.instant();
 		Date expiry = claims.getExpirationTime();
 		if (expiry == null || !expiry.toInstant().isAfter(now.minus(MAX_CLOCK_SKEW))) {
@@ -147,7 +147,7 @@ public class BearerTokenValidator {
 				.orElseThrow(() -> new TokenRejectedException(TokenRejection.NO_IDENTITY));
 		Map<String, Object> credentials = new LinkedHashMap<>(claims.getClaims());
 		credentials.keySet().removeAll(JWTClaimsSet.getRegisteredNames());
-		return Subject.of(identity, credentials, expiry.toInstant());
+		return Subject.of(identity, credentials, expiry.toInstant(), token);
 	}
 
 	private static SignedJWT parse(String token) {

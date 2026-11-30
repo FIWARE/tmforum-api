@@ -87,7 +87,7 @@ class PolicyDecisionPointHttpTest {
 	}
 
 	private static Stream<Arguments> verdicts() {
-		Subject identified = Subject.of(IDENTITY, Map.of(), TestTokens.EXPIRY);
+		Subject identified = Subject.of(IDENTITY, Map.of(), TestTokens.EXPIRY, TestTokens.UNVALIDATED_TOKEN);
 		return Stream.of(
 				Arguments.of("permit", FULL_POLICY_UID, identified, AccessDecision.policy(true, null, FULL_POLICY_UID)),
 				Arguments.of("deny", OTHER_POLICY_UID, identified,

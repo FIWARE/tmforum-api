@@ -56,7 +56,8 @@ class PolicyEnforcingEntityRepositoryTest {
 	private static final Map<String, Object> SECOND_POLICY = Map.of("odrl:uid", SECOND_UID);
 	private static final UnreadablePolicy UNREADABLE =
 			new UnreadablePolicy("productOfferingTerm[0].accessPolicy", null, "not an object");
-	private static final Subject CONSUMER = Subject.of("did:web:consumer", Map.of(), Instant.EPOCH);
+	private static final Subject CONSUMER = Subject.of("did:web:consumer", Map.of(), Instant.EPOCH,
+			TestTokens.UNVALIDATED_TOKEN);
 	private static final String PATH = "/productOffering/" + ID;
 	private static final Offering ENTITY = new Offering(ID.toString());
 	private static final Integer OFFSET = 0;

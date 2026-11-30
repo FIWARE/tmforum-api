@@ -37,6 +37,10 @@ class ValidationRequestSerializationTest {
 	static final String FULL_FIXTURE = "validation-request-full.json";
 	static final String IDENTITY = "did:web:fancy-marketplace.biz";
 	private static final Instant EXPIRES_AT = Instant.parse("2026-11-26T12:00:00Z");
+	// the access token the fixtures carry under jsonInput.subject.token
+	private static final String ACCESS_TOKEN = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9"
+			+ ".eyJpc3MiOiJodHRwczovL3ZlcmlmaWVyLmV4YW1wbGUiLCJzdWIiOiJkaWQ6d2ViOmZhbmN5LW1hcmtldHBsYWNlLmJpeiJ9"
+			+ ".YWNjZXNzLXRva2VuLXNpZ25hdHVyZQ";
 	private static final String SCOPE = "catalog";
 	private static final String READ = "read";
 	private static final String UPDATE = "update";
@@ -95,7 +99,7 @@ class ValidationRequestSerializationTest {
 	private static Subject subjectPresenting(Object verifiableCredential) {
 		return Subject.of(IDENTITY, Map.of(
 				ValidationRequest.VERIFIABLE_CREDENTIAL_CLAIM, verifiableCredential,
-				"roles", List.of("admin")), EXPIRES_AT);
+				"roles", List.of("admin")), EXPIRES_AT, ACCESS_TOKEN);
 	}
 
 	private static ValidationRequest.Resource fullResource() {

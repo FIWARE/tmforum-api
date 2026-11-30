@@ -28,6 +28,7 @@ class SubjectTest {
 
 	private static final String IDENTITY = "did:web:issuer.example";
 	private static final Instant EXPIRES_AT = Instant.parse("2026-11-26T12:00:00Z");
+	private static final String TOKEN = "eyJhbGciOiJFUzI1NiJ9.presented-token.signature";
 	private static final String SHA_256_HEX_PATTERN = "[0-9a-f]{64}";
 
 	private static Map<String, Object> credential(String type, String issuer) {
@@ -53,7 +54,7 @@ class SubjectTest {
 	}
 
 	private static String fingerprint(Map<String, Object> claims) {
-		return Subject.of(IDENTITY, claims, EXPIRES_AT).credentialFingerprint();
+		return Subject.of(IDENTITY, claims, EXPIRES_AT, TOKEN).credentialFingerprint();
 	}
 
 	private static Stream<Arguments> equalCredentials() {
@@ -111,7 +112,7 @@ class SubjectTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("fingerprintedClaims")
 	void fingerprintIsLowercaseSha256Hex(String description, Map<String, Object> claims) {
-		Subject subject = Subject.of(IDENTITY, claims, EXPIRES_AT);
+		Subject subject = Subject.of(IDENTITY, claims, EXPIRES_AT, TOKEN);
 
 		assertTrue(subject.credentialFingerprint().matches(SHA_256_HEX_PATTERN));
 		assertEquals(claims, subject.claims());
@@ -125,16 +126,32 @@ class SubjectTest {
 		assertTrue(Subject.ANONYMOUS.claims().isEmpty());
 		assertNull(Subject.ANONYMOUS.expiresAt());
 		assertNull(Subject.ANONYMOUS.credentialFingerprint());
+		assertNull(Subject.ANONYMOUS.token());
 	}
 
 	@Test
-	void toStringOmitsClaims() {
+	void factoryRequiresToken() {
+		assertThrows(NullPointerException.class, () -> Subject.of(IDENTITY, Map.of(), EXPIRES_AT, null));
+	}
+
+	@Test
+	void fingerprintDoesNotCoverToken() {
+		Map<String, Object> claims = claims("verifiableCredential", List.of(credential("T", "did:a")));
+
+		assertEquals(Subject.of(IDENTITY, claims, EXPIRES_AT, TOKEN).credentialFingerprint(),
+				Subject.of(IDENTITY, claims, EXPIRES_AT, "refreshed." + TOKEN).credentialFingerprint());
+	}
+
+	@Test
+	void toStringOmitsClaimsAndToken() {
 		String secretClaimValue = "eyJhbGciOiJFUzI1NiJ9.embedded-credential.signature";
-		Subject subject = Subject.of(IDENTITY, claims("verifiableCredential", List.of(secretClaimValue)), EXPIRES_AT);
+		Subject subject = Subject.of(IDENTITY, claims("verifiableCredential", List.of(secretClaimValue)), EXPIRES_AT,
+				TOKEN);
 
 		String rendered = subject.toString();
 
 		assertFalse(rendered.contains(secretClaimValue));
+		assertFalse(rendered.contains(TOKEN));
 		assertTrue(rendered.contains(IDENTITY));
 		assertTrue(rendered.contains(subject.credentialFingerprint()));
 	}
@@ -143,28 +160,31 @@ class SubjectTest {
 		Map<String, Object> credentials = claims("verifiableCredential", List.of(credential("T", "did:a")));
 		String fingerprint = fingerprint(credentials);
 		return Stream.of(
-				Arguments.of("no identity but claims", null, credentials, null, null),
-				Arguments.of("no identity but expiry", null, Map.of(), EXPIRES_AT, null),
-				Arguments.of("no identity but fingerprint", null, Map.of(), null, fingerprint),
-				Arguments.of("identity without expiry", IDENTITY, credentials, null, fingerprint),
-				Arguments.of("identity without fingerprint", IDENTITY, credentials, EXPIRES_AT, null),
+				Arguments.of("no identity but claims", null, credentials, null, null, null),
+				Arguments.of("no identity but expiry", null, Map.of(), EXPIRES_AT, null, null),
+				Arguments.of("no identity but fingerprint", null, Map.of(), null, fingerprint, null),
+				Arguments.of("no identity but token", null, Map.of(), null, null, TOKEN),
+				Arguments.of("identity without expiry", IDENTITY, credentials, null, fingerprint, TOKEN),
+				Arguments.of("identity without fingerprint", IDENTITY, credentials, EXPIRES_AT, null, TOKEN),
+				Arguments.of("identity without token", IDENTITY, credentials, EXPIRES_AT, fingerprint, null),
 				Arguments.of("fingerprint of other claims", IDENTITY, credentials, EXPIRES_AT,
-						fingerprint(claims("other", 1))),
-				Arguments.of("arbitrary fingerprint", IDENTITY, credentials, EXPIRES_AT, "arbitrary"));
+						fingerprint(claims("other", 1)), TOKEN),
+				Arguments.of("arbitrary fingerprint", IDENTITY, credentials, EXPIRES_AT, "arbitrary", TOKEN));
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("invalidShapes")
 	void constructorRejectsInvalidShapes(String description, String identity, Map<String, Object> claims,
-			Instant expiresAt, String credentialFingerprint) {
+			Instant expiresAt, String credentialFingerprint, String token) {
 		assertThrows(IllegalArgumentException.class,
-				() -> new Subject(identity, claims, expiresAt, credentialFingerprint));
+				() -> new Subject(identity, claims, expiresAt, credentialFingerprint, token));
 	}
 
 	@Test
 	void constructorAcceptsTheShapeOfFactory() {
-		Subject subject = Subject.of(IDENTITY, claims("a", 1), EXPIRES_AT);
-		assertEquals(subject, new Subject(IDENTITY, claims("a", 1), EXPIRES_AT, subject.credentialFingerprint()));
+		Subject subject = Subject.of(IDENTITY, claims("a", 1), EXPIRES_AT, TOKEN);
+		assertEquals(subject,
+				new Subject(IDENTITY, claims("a", 1), EXPIRES_AT, subject.credentialFingerprint(), TOKEN));
 		assertFalse(subject.isAnonymous());
 	}
 
@@ -172,7 +192,7 @@ class SubjectTest {
 	void claimsAreDeeplyImmutableCopies() {
 		List<Object> credentials = new ArrayList<>(List.of(new HashMap<>(Map.of("issuer", "did:a"))));
 		Map<String, Object> claims = new HashMap<>(Map.of("verifiableCredential", credentials));
-		Subject subject = Subject.of(IDENTITY, claims, EXPIRES_AT);
+		Subject subject = Subject.of(IDENTITY, claims, EXPIRES_AT, TOKEN);
 		String fingerprint = subject.credentialFingerprint();
 
 		credentials.add("injected");
@@ -184,7 +204,7 @@ class SubjectTest {
 		Map<String, Object> copiedCredential = (Map<String, Object>) copiedList.getFirst();
 		assertEquals(1, copiedList.size());
 		assertFalse(subject.claims().containsKey("added"));
-		assertEquals(fingerprint, Subject.of(IDENTITY, subject.claims(), EXPIRES_AT).credentialFingerprint());
+		assertEquals(fingerprint, Subject.of(IDENTITY, subject.claims(), EXPIRES_AT, TOKEN).credentialFingerprint());
 		assertThrows(UnsupportedOperationException.class, () -> subject.claims().put("added", true));
 		assertThrows(UnsupportedOperationException.class, () -> copiedList.add("injected"));
 		assertThrows(UnsupportedOperationException.class, () -> copiedCredential.put("issuer", "did:b"));
