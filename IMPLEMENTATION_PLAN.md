@@ -21,7 +21,8 @@ by construction. Ownership is handled by policy (UC-7), and `observe` mode lets 
   "Actions") is left as a later refinement: it would need a write-aware decorator API, and policies would need write
   rules authored for them.
 - **The cost when the feature is off.** Every `DELETE` now makes one extra `get` (cacheable on NGSI-LD), the same as
-  `patch`. A `DELETE` of a missing id answers `404` with the standard not-found body.
+  `patch`. A `DELETE` of a missing id answers `404` with the standard not-found body. An entity whose read fails to
+  map can no longer be deleted through the API, as it already cannot be patched; AP-8 records this.
 
 ## Steps
 
@@ -135,6 +136,17 @@ product-catalog` is green on the default broker, in particular the generated del
   - `usage-management`: Usage, UsageSpecification
 
   Find the full set with `git grep -n "delete(id)" -- '*/src/main/*.java'`.
+- **Polymorphic controllers resolve the class per id. Do not pass the base class.** `software-management`
+  `ResourceApiController` and `ResourceSpecificationApiController`, `resource-inventory` `ResourceApiController` and
+  `resource-catalog` `ResourceSpecifcationApiController` serve sub-types (e.g. `urn:ngsi-ld:logical-resource:...`).
+  Both adapters' `get` returns empty when `IdHelper.hasTypeSegmentOf(id, entityClass)` is false, so
+  `delete(id, Resource.class)` would answer `404` for every sub-type and delete nothing. Compute the class exactly as
+  their `retrieve`/`patch` do, `ResourceTypeRegistry.getResourceClass(extractTypeFromId(id))` (or `getSpecClass` for
+  specifications), and pass it to `delete(id, entityClass)`; `Class<? extends Resource>` fits `Class<?>`. Do this only
+  after the NGSI-LD id check, as `patch` does: for `invalid-id`, `extractTypeFromId` returns `null` and the registry's
+  `Map.ofEntries(...).getOrDefault(null, ...)` throws an NPE, which would turn the generated `deleteXxx404` case into
+  `500`. Either keep an explicit `IdHelper.isNgsiLdId` check (throwing the same `NOT_FOUND`) before resolving the
+  class, or resolve it inside a `Mono.defer` behind `readForWrite`'s check.
 - `party-catalog/.../rest/OrganizationApiController#deleteOrganization` calls `eventPublisher.deleteWithEvent`
   directly. Route it through `delete(id, Organization.class)` and keep its `DeletionException` for the invalid-id case
   only if an existing test asserts it. Otherwise use the common path.
@@ -148,7 +160,10 @@ product-catalog` is green on the default broker, in particular the generated del
 
 Acceptance: `mvn clean install -DskipTests -DskipITs` compiles everything, `all-in-one` included, and `mvn test` is
 green, `ControllerStorageBoundaryTest` included. Spot-check one module IT that deletes (e.g. `mvn integration-test -pl
-party-catalog`) so the class choices map correctly.
+party-catalog`) so the class choices map correctly. The sub-type deletes must stay green:
+`mvn integration-test -pl software-management -Dit.test='ResourceApiIT,ResourceSpecificationApiIT' -DskipTests`
+(`deleteSubTypeResource204`, `deleteSubTypeResourceSpecification204`, and the `deleteXxx404` cases with `invalid-id`)
+and `mvn integration-test -pl resource-inventory -Dit.test=ResourceApiIT -DskipTests`.
 
 ### Step 4: `AccessPolicyWriteDenialIT`
 Add `product-catalog/src/test/java/org/fiware/tmforum/productcatalog/AccessPolicyWriteDenialIT.java`. Model it on
@@ -176,7 +191,9 @@ default broker and with `-Dbroker=postgresql`. The other `AccessPolicy*IT` still
   - why the controller and not the decorator: the publishers bypass the decorator on both backends.
   - the `delete(id, class)` signature.
   - action `read` reused, and why.
-  - the extra read when the feature is off.
+  - the consequences when the feature is off: one extra read per `DELETE`, and an entity that cannot be mapped on
+    read (the gated `get` fails or returns empty) can no longer be deleted through the API. That is a small departure
+    from "inert when off"; such an entity has to be removed in storage directly.
   - the new ArchUnit rule.
   - `observe` logs carry the HTTP method.
 - `doc/access-policies/TICKETS.md` §AP-23: add a short "Resolution" line pointing to AP-8, and mark D6 resolved in the
