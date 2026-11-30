@@ -157,7 +157,6 @@ public abstract class AbstractSubscriptionApiController extends AbstractApiContr
 		return tmForumSubscription;
 	}
 
-	@Override
 	@CacheInvalidate(value = CommonConstants.TMFORUM_SUBSCRIPTIONS_CACHE_NAME, all = true)
 	protected Mono<HttpResponse<Object>> delete(String id) {
 		if (!brokerNotifications()) {

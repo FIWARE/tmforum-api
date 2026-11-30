@@ -310,7 +310,11 @@ public class ResourceSpecifcationApiController extends AbstractApiController<Res
 
 	@Override
 	public Mono<HttpResponse<Object>> deleteResourceSpecification(@NonNull String id) {
-		return delete(id);
+		// only an NGSI-LD id carries the sub-type; any other id answers 404 in the gated read
+		Class<? extends ResourceSpecification> entityClass = IdHelper.isNgsiLdId(id)
+				? ResourceTypeRegistry.getSpecClass(ResourceTypeRegistry.extractTypeFromId(id))
+				: ResourceSpecification.class;
+		return delete(id, entityClass);
 	}
 
 	@Override
