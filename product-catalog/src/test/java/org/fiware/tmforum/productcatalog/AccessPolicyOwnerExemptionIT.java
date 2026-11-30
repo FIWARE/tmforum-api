@@ -13,13 +13,9 @@ import jakarta.inject.Inject;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.DecisionCache;
 import org.fiware.tmforum.accesspolicy.StubPolicyDecisionPoint;
-import org.fiware.tmforum.common.domain.RelatedParty;
 import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.product.ProductSpecification;
-import org.fiware.tmforum.product.ProductSpecificationCharacteristic;
-import org.fiware.tmforum.service.CharacteristicPolicyValues;
-import org.fiware.tmforum.service.CharacteristicValueSpecification;
 import org.fiware.tmforum.storage.EntityRepository;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,8 +26,6 @@ import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +33,8 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.NOT_FOUND_MESSAGE;
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.fixture;
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.party;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -55,19 +51,16 @@ public class AccessPolicyOwnerExemptionIT extends AbstractApiIT implements TestP
 
 	private static final String PRODUCT_SPECIFICATION_PATH = "/productSpecification";
 	private static final String FIELDS_NAME_QUERY = "?fields=name";
-	private static final String POLICY_FIXTURE = "/access-policy/owner-exemption-policy.json";
 	private static final String RELATED_PARTY_FIXTURE = "/access-policy/owner-exemption-related-party.json";
 	private static final String POLICY_UID = "https://mp-operation.org/policy/specification/compute/owner";
 	private static final String PROVIDER_ROLE = "provider";
 	private static final String CUSTOMER_ROLE = "customer";
 	private static final String PROVIDER_PARTY = "urn:ngsi-ld:organization:provider-a";
 	private static final String CUSTOMER_PARTY = "urn:ngsi-ld:organization:customer-c";
-	private static final String ORGANIZATION = "Organization";
 	private static final String IDENTITY_A = "did:web:a.example.org";
 	private static final String IDENTITY_B = "did:web:b.example.org";
 	private static final String IDENTITY_C = "did:web:c.example.org";
 	private static final String SPECIFICATION_NAME = "AP-09 owned specification";
-	private static final String CHARACTERISTIC_NAME = "access";
 
 	private static final String JSON_INPUT = "jsonInput";
 	private static final String PAYLOAD = "payload";
@@ -186,35 +179,14 @@ public class AccessPolicyOwnerExemptionIT extends AbstractApiIT implements TestP
 				"The PDP must see the whole entity, whatever fields the caller selects.");
 	}
 
-	// through the repository, so no organization entity has to exist for the related parties on any backend
 	private String createSpecification() {
-		ProductSpecification specification = new ProductSpecification(UUID.randomUUID().toString());
-		specification.setName(SPECIFICATION_NAME);
-		specification.setRelatedParty(List.of(
-				party(PROVIDER_PARTY, PROVIDER_ROLE),
-				party(CUSTOMER_PARTY, CUSTOMER_ROLE)));
-		CharacteristicValueSpecification value = new CharacteristicValueSpecification();
-		value.setIsDefault(true);
-		value.setTmfValue(jsonMapper.convertValue(fixture(POLICY_FIXTURE), Map.class));
-		ProductSpecificationCharacteristic characteristic = new ProductSpecificationCharacteristic();
-		characteristic.setName(CHARACTERISTIC_NAME);
-		characteristic.setAtValueType(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE);
-		characteristic.setProductSpecCharacteristicValue(List.of(value));
-		specification.setProductSpecCharacteristic(List.of(characteristic));
-		entityRepository.createDomainEntity(specification).block();
-		return specification.getId().toString();
+		return AccessPolicyTestSupport.createOwnedSpecification(entityRepository, jsonMapper, SPECIFICATION_NAME,
+				List.of(party(PROVIDER_PARTY, PROVIDER_ROLE), party(CUSTOMER_PARTY, CUSTOMER_ROLE)));
 	}
 
 	private HttpResponse<String> get(String path, Caller caller) throws Exception {
 		return callAndCatch(() -> httpClient.toBlocking()
 				.exchange(HttpRequest.GET(path).bearerAuth(caller.token), String.class));
-	}
-
-	private static RelatedParty party(String id, String role) {
-		RelatedParty party = new RelatedParty(id);
-		party.setRole(role);
-		party.setAtReferredType(ORGANIZATION);
-		return party;
 	}
 
 	private static Map<?, ?> recordedEntity(Map<String, Object> request) {
@@ -242,16 +214,5 @@ public class AccessPolicyOwnerExemptionIT extends AbstractApiIT implements TestP
 
 	private StubPolicyDecisionPoint pdp() {
 		return support.pdp();
-	}
-
-	private static JsonNode fixture(String path) {
-		try (InputStream fixture = AccessPolicyOwnerExemptionIT.class.getResourceAsStream(path)) {
-			if (fixture == null) {
-				throw new IllegalStateException("Missing fixture " + path);
-			}
-			return new ObjectMapper().readTree(fixture);
-		} catch (IOException e) {
-			throw new IllegalStateException(e);
-		}
 	}
 }
