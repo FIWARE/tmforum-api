@@ -209,11 +209,12 @@ class BearerTokenValidatorTest {
 
 		StepVerifier.create(validator.validate(token))
 				.assertNext(subject -> {
-					Subject expected = Subject.of(expectedIdentity, expectedClaims, EXPIRY);
+					Subject expected = Subject.of(expectedIdentity, expectedClaims, EXPIRY, token);
 					assertEquals(expected.identity(), subject.identity());
 					assertEquals(expected.claims(), subject.claims());
 					assertEquals(expected.expiresAt(), subject.expiresAt());
 					assertEquals(expected.credentialFingerprint(), subject.credentialFingerprint());
+					assertEquals(token, subject.token());
 				})
 				.verifyComplete();
 	}

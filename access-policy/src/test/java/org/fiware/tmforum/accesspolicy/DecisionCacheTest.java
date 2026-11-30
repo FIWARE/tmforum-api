@@ -124,7 +124,7 @@ class DecisionCacheTest {
 
 	private static Subject subject(Map<String, Object> credential, Instant expiresAt) {
 		return Subject.of(IDENTITY, Map.of(ValidationRequest.VERIFIABLE_CREDENTIAL_CLAIM, List.of(credential)),
-				expiresAt);
+				expiresAt, TestTokens.UNVALIDATED_TOKEN);
 	}
 
 	private static Subject subject() {

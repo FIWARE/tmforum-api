@@ -31,6 +31,8 @@ class DecisionKeyTest {
 	private static final String ACTION = "read";
 	private static final String IDENTITY = "did:web:consumer.example";
 	private static final Instant EXPIRES_AT = Instant.parse("2026-11-26T12:00:00Z");
+	private static final String TOKEN = "eyJhbGciOiJFUzI1NiJ9.presented-token.signature";
+	private static final String REFRESHED_TOKEN = "eyJhbGciOiJFUzI1NiJ9.refreshed-token.signature";
 	private static final Map<String, Object> CLAIMS = Map.of("verifiableCredential",
 			List.of(Map.of("type", List.of("VerifiableCredential", "OperatorCredential"))));
 	private static final Map<String, Object> SUBJECT_ONLY_POLICY = Map.of("permission", List.of(Map.of(
@@ -41,7 +43,7 @@ class DecisionKeyTest {
 	private static final String RESOURCE_ID = "urn:ngsi-ld:ProductOffering:1";
 	private static final ValidationRequest.Resource RESOURCE = new ValidationRequest.Resource(RESOURCE_TYPE,
 			RESOURCE_ID, entity("provider", "urn:ngsi-ld:organization:provider"));
-	private static final Subject SUBJECT = Subject.of(IDENTITY, CLAIMS, EXPIRES_AT);
+	private static final Subject SUBJECT = Subject.of(IDENTITY, CLAIMS, EXPIRES_AT, TOKEN);
 
 	/** The arguments of one {@link DecisionKey#of} call. */
 	private record Input(String uid, Map<String, Object> policy, String scope, String action,
@@ -69,12 +71,12 @@ class DecisionKeyTest {
 		Input base = base(SUBJECT_ONLY_POLICY);
 		return Stream.of(
 				Arguments.of("fingerprint", new Input(UID, SUBJECT_ONLY_POLICY, SCOPE, ACTION, RESOURCE,
-						Subject.of(IDENTITY, Map.of("verifiableCredential", List.of()), EXPIRES_AT))),
+						Subject.of(IDENTITY, Map.of("verifiableCredential", List.of()), EXPIRES_AT, TOKEN))),
 				Arguments.of("scope", new Input(UID, SUBJECT_ONLY_POLICY, "contract.negotiation", ACTION, RESOURCE,
 						SUBJECT)),
 				Arguments.of("action", new Input(UID, SUBJECT_ONLY_POLICY, SCOPE, "order", RESOURCE, SUBJECT)),
 				Arguments.of("identity", new Input(UID, SUBJECT_ONLY_POLICY, SCOPE, ACTION, RESOURCE,
-						Subject.of("did:web:other.example", CLAIMS, EXPIRES_AT))),
+						Subject.of("did:web:other.example", CLAIMS, EXPIRES_AT, TOKEN))),
 				Arguments.of("anonymous subject", new Input(UID, SUBJECT_ONLY_POLICY, SCOPE, ACTION, RESOURCE,
 						Subject.ANONYMOUS)),
 				Arguments.of("policy body", new Input(UID, Map.of("permission", List.of(Map.of("action", "read",
@@ -96,8 +98,15 @@ class DecisionKeyTest {
 	@Test
 	void aRefreshedTokenWithTheSameClaimsKeepsTheKey() {
 		Input refreshed = new Input(UID, SUBJECT_ONLY_POLICY, SCOPE, ACTION, RESOURCE,
-				Subject.of(IDENTITY, CLAIMS, EXPIRES_AT.plusSeconds(3600)));
+				Subject.of(IDENTITY, CLAIMS, EXPIRES_AT.plusSeconds(3600), REFRESHED_TOKEN));
 		assertEquals(base(SUBJECT_ONLY_POLICY).key(), refreshed.key());
+	}
+
+	@Test
+	void theTokenIsNotPartOfTheKey() {
+		Input otherToken = new Input(UID, RESOURCE_POLICY, SCOPE, ACTION, RESOURCE,
+				Subject.of(IDENTITY, CLAIMS, EXPIRES_AT, REFRESHED_TOKEN));
+		assertEquals(base(RESOURCE_POLICY).key(), otherToken.key());
 	}
 
 	private static Stream<Arguments> resourceChanges() {

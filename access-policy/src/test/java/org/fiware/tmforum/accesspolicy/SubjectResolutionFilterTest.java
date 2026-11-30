@@ -66,7 +66,7 @@ class SubjectResolutionFilterTest {
 
 	private static final String VALID_TOKEN = sign(RSA_KEY, claims().build());
 	private static final Subject VALID_SUBJECT = Subject.of(VC_ISSUER,
-			Map.of("verifiableCredential", VERIFIABLE_CREDENTIAL), EXPIRY);
+			Map.of("verifiableCredential", VERIFIABLE_CREDENTIAL), EXPIRY, VALID_TOKEN);
 
 	private static SubjectResolutionFilter filter(AccessPolicyProperties properties) {
 		return new SubjectResolutionFilter(
@@ -77,7 +77,10 @@ class SubjectResolutionFilterTest {
 		return "Bearer " + token;
 	}
 
-	/** Header-level defects, each with the token it carries ({@code null} if none) and the expected subject. */
+	/**
+	 * Header-level defects, each with the token it carries ({@code null} if none) and the expected subject; only a
+	 * valid token yields a subject, and that subject carries it.
+	 */
 	private static Stream<Arguments> authorizationHeaders() {
 		return Stream.of(
 				Arguments.of("no header", null, null, Subject.ANONYMOUS),
@@ -144,8 +147,8 @@ class SubjectResolutionFilterTest {
 		HttpRequest<?> proceeded = proceededRequest(filter(properties(AUDIENCE, identityClaim)),
 				request(bearer(VALID_TOKEN)));
 
-		assertEquals(Optional.of(Subject.of(identity, Map.of("verifiableCredential", VERIFIABLE_CREDENTIAL), EXPIRY)),
-				SubjectResolutionFilter.subjectOf(proceeded));
+		assertEquals(Optional.of(Subject.of(identity, Map.of("verifiableCredential", VERIFIABLE_CREDENTIAL), EXPIRY,
+				VALID_TOKEN)), SubjectResolutionFilter.subjectOf(proceeded));
 	}
 
 	@Test

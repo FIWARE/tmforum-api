@@ -42,6 +42,7 @@
     },
     "subject": {
       "identity": "did:web:fancy-marketplace.biz",
+      "token": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL3ZlcmlmaWVyLmV4YW1wbGUiLCJzdWIiOiJkaWQ6d2ViOmZhbmN5LW1hcmtldHBsYWNlLmJpeiJ9.YWNjZXNzLXRva2VuLXNpZ25hdHVyZQ",
       "claims": {
         "vc": [
           {
