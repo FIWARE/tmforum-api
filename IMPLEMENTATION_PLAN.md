@@ -1,12 +1,37 @@
 # Implementation Plan: TMForum - Access Policies - 10 - Bypass, owner exemption, observe mode
 
 ## Overview
-AP-09 as revised in the ticket's analysis comment: ownership and anonymous access are **policy-level**
-decisions. The decorator hands the PDP the subject and the entity (type, id and `relatedParty`), and
+AP-09 with ownership and anonymous access as **policy-level** decisions. The decorator hands the PDP the subject and the entity (type, id and `relatedParty`), and
 the local `owner-exempt` and `anonymous-decision` switches are removed. Two local switches stay:
 `bypass-unauthenticated` (no token means no filtering and no PDP call, tagged with its own
 `AccessDecision.Source.BYPASS`) and `mode: observe` (decide, log the would-be drop at `INFO`, filter
 nothing). As in AP-08, everything applies to `get` only. Lists wait for AP-12.
+
+## Authority for diverging from the ticket description
+The ticket description still has `owner-exempt` (default `true`, decided before any PDP call) and
+`anonymous-decision` as local switches. wistefan (product owner) overruled that on PR #20, in reply to
+the reviewer's question whether owner exemption and anonymous access become policy-level:
+
+> Yes, all access decisions belong to the ODRL-PAP. The tmforum should only validate the token and
+> then enforce the decisions from the ODRL-PAP
+
+`bypass-unauthenticated` and `mode: observe` stay: they are deployment switches about whether and how
+enforcement runs, not decisions about an entity. These acceptance criteria replace the description's
+(Step 7 copies them verbatim into `TICKETS.md` AP-09):
+
+1. The PDP request for a governed entity carries its `relatedParty` (`id`, `role`, and `did` when the
+   id is a `did:` URI). A policy with a `tmf:relatedParty` constraint permits the owner and denies
+   everyone else; the owner read goes through the PDP like any other.
+2. `access-policy.owner-exempt` and `access-policy.anonymous-decision` no longer exist. Setting either
+   fails the boot with a message naming the policy-level replacement.
+3. With `bypass-unauthenticated: true`, a request with no bearer token is served unfiltered with no
+   PDP call (`AccessDecision.Source.BYPASS`). A presented but rejected token is never bypassed: it
+   goes to the PDP as anonymous.
+4. With `bypass-unauthenticated: false`, a tokenless request goes to the PDP as anonymous, and the
+   PDP's verdict decides it.
+5. With `mode: observe`, the PDP is asked exactly as in `enforce`, nothing is dropped, and each
+   would-be drop is logged once at `INFO` without claims or token.
+6. All of the above apply to `get`; lists stay unfiltered until AP-12.
 
 Decisions this plan fixes, so step agents do not reopen them:
 - "Token" means the subject `SubjectResolutionFilter` already resolves (identity plus presented
@@ -32,9 +57,12 @@ Hand the entity's parties to the PDP, so a policy can express the owner exemptio
 - `access-policy/.../ValidationRequest.java`: change `RelatedParty` to `RelatedParty(String id, String role, String did)`,
   with `@JsonInclude(NON_NULL)` kept. Add a static factory `RelatedParty.of(String id, String role)`
   that sets `did = id` when `id` starts with `did:` (named constant), else `null`.
-- `access-policy/.../DecisionKey.java` `resourceMap`: add the party `id` deliberately. Update
-  `DecisionKeyTest`, which guards the field list, and add a case where two resources differing only
-  in a party id get different keys for a resource-constrained policy.
+- `access-policy/.../DecisionKey.java`: `resourceMap` already adds `relatedParty` through
+  `relatedPartyMap(party)`, which writes `role` and `did` only. Add the party `id` there (new
+  `PARTY_ID` constant), not as a second entry in `resourceMap`. In `DecisionKeyTest`, add
+  "relatedParty id" to the guarded field-name list and `id` to the `relatedPartyMap` key-set case, and
+  add a case where two resources differing only in a party id get different keys for a
+  resource-constrained policy.
 - `access-policy/.../PolicyCarrier.java`: add
   `default List<ValidationRequest.RelatedParty> relatedParties(T entity) { return List.of(); }`
   (one-line Javadoc: the parties a policy may constrain on; never null). Add
@@ -126,15 +154,19 @@ Hand the entity's parties to the PDP, so a policy can express the owner exemptio
   (governed by `ProductSpecificationPolicyCarrier`, with `relatedParty` in the model):
   - Fixture: a spec whose `authorizationPolicy` characteristic carries a catalog-scope policy with a
     `tmf:relatedParty` constraint (committed JSON under `product-catalog/src/test/resources/access-policy/`),
-    and `relatedParty` `[{id: urn:ngsi-ld:organization:provider-a, role: provider}]`. Write it through
+    and `relatedParty` `[{id: urn:ngsi-ld:organization:provider-a, role: provider},
+    {id: urn:ngsi-ld:organization:customer-c, role: customer}]`. Write it through
     the injected `EntityRepository.createDomainEntity` (it passes through the decorator), so no
     organization entity has to exist on any backend. Cleanup through `getEntityType()` = the spec type.
-  - Stub: `permitRelatedParty(uid, "provider", "urn:ngsi-ld:organization:provider-a", IDENTITY_A)`,
-    with every other request denied by default.
-  - Parameterized over caller: A (owner) gets `200`, B (another provider) gets `404` with the same
-    body as a missing entity, and a third subject listed under a non-`provider` role gets `404`.
+  - Stub: `permitRelatedParty(uid, "provider", "urn:ngsi-ld:organization:provider-a", IDENTITY_A)`
+    and `permitRelatedParty(uid, "provider", "urn:ngsi-ld:organization:customer-c", IDENTITY_C)`,
+    with every other request denied by default. C is listed on the spec, but as `customer`.
+  - Parameterized over caller: A (owner) gets `200`, B (another provider, not listed) gets `404` with
+    the same body as a missing entity, and C gets `404`, which proves the role is matched and not just
+    the id.
   - The recorded PDP request's `jsonInput.payload.resource` equals a committed fixture
-    (`.../access-policy/owner-exemption-resource.json`), which proves the relatedParty reaches the PDP.
+    (`.../access-policy/owner-exemption-resource.json`, with both parties), which proves the
+    relatedParty reaches the PDP.
   - Runs on every backend (no `BrokerOnly`), with `@BeforeEach` clearing the decision cache and
     resetting the stub, as in `AccessPolicyProductOfferingIT`.
 - Acceptance: `mvn integration-test -pl product-catalog -Dit.test=AccessPolicyOwnerExemptionIT -DskipTests`
@@ -154,7 +186,10 @@ Hand the entity's parties to the PDP, so a policy can express the owner exemptio
   NONE against the settings `{bypass on, enforce}`, `{bypass off, enforce}` and `{bypass off, observe}`
   (properties flipped per case as above, the stub permitting A only). Assert the status per cell. In
   `observe`, assert that the recorded PDP requests equal those from `enforce` for the same caller and
-  that the body for a denied caller equals the body for a permitted one. Remove the class-Javadoc
+  that the body for a denied caller equals the body for a permitted one. Between the `enforce` run and
+  the `observe` run for a caller, copy the stub's recorded requests, then invalidate the decision cache
+  (`cacheManager.getCache(DecisionCache.CACHE_NAME).invalidateAll()`) and `reset()` the stub and
+  re-apply its rules; otherwise the second run is served from the cache and records no PDP request. Remove the class-Javadoc
   sentence saying these dimensions land with AP-09.
 - Acceptance: both ITs and the existing `AccessPolicy*IT` are green with
   `mvn integration-test -pl product-catalog -Dit.test='AccessPolicy*IT' -DskipTests`, on the default
@@ -167,10 +202,10 @@ Update `doc/access-policies/`:
   State the rejected-token rule, and drop `anonymous-decision` from the bypass-roles paragraph. In
   § Defaults and failure modes and in the YAML block, remove `owner-exempt` and `anonymous-decision`.
   Mark `observe` in rollout phase 2 (log at `INFO`, audit still phase 5). Note `Source.BYPASS`.
-- `DECISIONS.md` AP-6: amend for the removed switches, with the reason (no hard-coded ownership; the
-  PAP gets what it needs).
-- `TICKETS.md` AP-09: replace scope, acceptance criteria and tests with the revised ones from the
-  ticket comment. In AP-21, replace "decided by `anonymous-decision`" with "decided by the PDP".
+- `DECISIONS.md` AP-6: amend for the removed switches, with the reason (all access decisions belong
+  to the ODRL-PAP; the TMForum API validates the token and enforces; the PAP gets what it needs).
+- `TICKETS.md` AP-09: replace scope, acceptance criteria and tests with the ones in § Authority for
+  diverging from the ticket description above, citing wistefan's decision on PR #20. In AP-21, replace "decided by `anonymous-decision`" with "decided by the PDP".
   Reword the owner-exemption bullets in AP-23 (writes) and AP-11 ("does not hide its own products
   from the owner") to "by policy".
 - `USE_CASES.md` UC-7 (preconditions: a policy with `tmf:relatedParty`, no `owner-exempt`), UC-9 and
