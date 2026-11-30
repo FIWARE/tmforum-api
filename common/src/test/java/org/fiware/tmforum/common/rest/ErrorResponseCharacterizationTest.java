@@ -162,10 +162,14 @@ class ErrorResponseCharacterizationTest implements TestPropertyProvider {
 				"An unexpected error happened - Unspecified downstream error: %s", failure.body()));
 	}
 
+	static Expected noSuchEntity() {
+		return new Expected(HttpStatus.NOT_FOUND, "The requested object could not be found - No such entity exists.");
+	}
+
 	static Stream<Arguments> rejectedWrites(String action) {
 		return Stream.of(
 				Arguments.of(Failure.BAD_REQUEST, invalidEntity(Failure.BAD_REQUEST)),
-				Arguments.of(Failure.NOT_FOUND, downstream(Failure.NOT_FOUND)),
+				Arguments.of(Failure.NOT_FOUND, noSuchEntity()),
 				Arguments.of(Failure.CONFLICT, conflict(action, Failure.CONFLICT)),
 				Arguments.of(Failure.INTERNAL_SERVER_ERROR, downstream(Failure.INTERNAL_SERVER_ERROR)),
 				Arguments.of(Failure.NO_ANSWER, badGateway()));
@@ -197,8 +201,7 @@ class ErrorResponseCharacterizationTest implements TestPropertyProvider {
 	}
 
 	static Stream<Arguments> failedRetrieves() {
-		return Stream.concat(failedReads(), Stream.of(Arguments.of(Failure.NOT_FOUND,
-				new Expected(HttpStatus.NOT_FOUND, "The requested object could not be found - No such entity exists."))));
+		return Stream.concat(failedReads(), Stream.of(Arguments.of(Failure.NOT_FOUND, noSuchEntity())));
 	}
 
 	@ParameterizedTest(name = "{0} -> {1}")
@@ -261,7 +264,18 @@ class ErrorResponseCharacterizationTest implements TestPropertyProvider {
 	@ParameterizedTest(name = "{0} -> {1}")
 	@MethodSource("failedDeletes")
 	void deleteFails(Failure failure, Expected expected) {
+		String id = newEntityId();
+		scriptStored(id);
 		broker.answer("removeEntityById", args -> failure.mono());
+
+		assertResponse(expected, HttpRequest.DELETE(ENTITIES + "/" + id));
+	}
+
+	// the delete reads first (AP-23), so a failed read answers as for a GET and nothing is removed
+	@ParameterizedTest(name = "{0} -> {1}")
+	@MethodSource("failedRetrieves")
+	void deleteFailsOnTheGatedRead(Failure failure, Expected expected) {
+		broker.answer("retrieveEntityById", args -> failure.mono());
 
 		assertResponse(expected, HttpRequest.DELETE(ENTITIES + "/" + newEntityId()));
 	}
@@ -347,7 +361,6 @@ class ErrorResponseCharacterizationTest implements TestPropertyProvider {
 	@MethodSource("failedReads")
 	void unregisterFailsOnTheSubscriptionLookup(Failure failure, Expected expected) {
 		broker.answer("retrieveEntityById", args -> failure.mono());
-		scriptEntityDeletionAssembled();
 
 		assertResponse(expected, HttpRequest.DELETE(HUB + "/" + newSubscriptionId()));
 	}
@@ -358,7 +371,6 @@ class ErrorResponseCharacterizationTest implements TestPropertyProvider {
 		String id = newSubscriptionId();
 		scriptStoredSubscription(id);
 		broker.answer("removeSubscription", args -> failure.mono());
-		scriptEntityDeletionAssembled();
 
 		assertResponse(expected, HttpRequest.DELETE(HUB + "/" + id));
 	}
@@ -400,11 +412,6 @@ class ErrorResponseCharacterizationTest implements TestPropertyProvider {
 	/** Scripts every update failing as for an absent entity, so the related-entity handling falls back to create. */
 	protected void scriptRelatedUpdateFails() {
 		broker.answer("updateEntity", args -> Failure.NOT_FOUND.mono());
-	}
-
-	// the subscription controller builds the entity deletion before the subscription removal has run
-	private void scriptEntityDeletionAssembled() {
-		broker.answer("removeEntityById", args -> Mono.just(HttpResponse.noContent()));
 	}
 
 	protected void scriptStored(String id) {

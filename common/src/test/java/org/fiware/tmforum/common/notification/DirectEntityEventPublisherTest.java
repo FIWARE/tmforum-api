@@ -2,6 +2,9 @@ package org.fiware.tmforum.common.notification;
 
 import org.fiware.tmforum.common.rest.CharacterizationEntity;
 import org.fiware.tmforum.storage.EntityRepository;
+import org.fiware.tmforum.storage.StorageErrorReason;
+import org.fiware.tmforum.storage.StorageException;
+import org.fiware.tmforum.storage.StorageOperation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -9,10 +12,13 @@ import reactor.core.publisher.Mono;
 
 import java.net.URI;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -76,6 +82,20 @@ class DirectEntityEventPublisherTest {
 		order.verify(repository).updateDomainEntity(ENTITY_ID, patch);
 		order.verify(repository).get(ENTITY_URI, CharacterizationEntity.class);
 		order.verify(eventHandler).handleUpdateEvent(newState, oldState);
+	}
+
+	@Test
+	void updateFailsNotFoundWithoutWritingWhenTheOldStateIsEmpty() {
+		CharacterizationEntity patch = new CharacterizationEntity(ENTITY_ID);
+		when(repository.get(ENTITY_URI, CharacterizationEntity.class)).thenReturn(Mono.empty());
+
+		StorageException error = assertThrows(StorageException.class,
+				() -> publisher.updateWithEvent(ENTITY_ID, patch, CharacterizationEntity.class).block());
+
+		assertEquals(StorageOperation.UPDATE, error.operation());
+		assertEquals(StorageErrorReason.NOT_FOUND, error.reason());
+		verify(repository, never()).updateDomainEntity(any(), any());
+		verifyNoInteractions(eventHandler);
 	}
 
 	@Test

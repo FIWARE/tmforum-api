@@ -1,6 +1,8 @@
 package org.fiware.tmforum.common.rest;
 
 import io.github.wistefan.mapping.EntityVOMapper;
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpStatus;
 import org.fiware.tmforum.common.CommonConstants;
 import org.fiware.tmforum.common.configuration.GeneralProperties;
 import org.fiware.tmforum.common.domain.subscription.TMForumSubscription;
@@ -161,23 +163,29 @@ class AbstractSubscriptionApiControllerTest {
 	}
 
 	@Test
-	public void deleteRemovesTheBrokerSubscriptionBeforeTheEntity() {
-		EntityRepository repository = mock(EntityRepository.class);
-		SubscriptionRepository subscriptionRepository = mock(SubscriptionRepository.class);
-		GeneralProperties properties = new GeneralProperties();
-		TestSubscriptionController controller = new TestSubscriptionController(new QueryParser(properties), repository,
-				properties);
-		controller.setSubscriptionRepository(subscriptionRepository);
-		URI id = URI.create("urn:ngsi-ld:tm-forum-subscription:1");
+	public void deleteReadsThenRemovesTheBrokerSubscriptionThenTheEntity() {
+		Backend backend = backend(true);
 
-		when(subscriptionRepository.deleteDomainSubscriptionByTmForumSubscription(id)).thenReturn(Mono.empty());
-		when(repository.deleteDomainEntity(id)).thenReturn(Mono.empty());
+		HttpResponse<Object> response = backend.controller().delete(SUBSCRIPTION_ID.toString()).block();
 
-		controller.delete(id.toString()).block();
+		assertEquals(HttpStatus.NO_CONTENT, response.getStatus());
+		InOrder order = inOrder(backend.repository(), backend.subscriptionRepository(), backend.publisher());
+		order.verify(backend.repository()).get(SUBSCRIPTION_ID, TMForumSubscription.class);
+		order.verify(backend.subscriptionRepository()).deleteDomainSubscriptionByTmForumSubscription(SUBSCRIPTION_ID);
+		order.verify(backend.publisher()).deleteWithEvent(SUBSCRIPTION_ID);
+	}
 
-		InOrder order = inOrder(subscriptionRepository, repository);
-		order.verify(subscriptionRepository).deleteDomainSubscriptionByTmForumSubscription(id);
-		order.verify(repository).deleteDomainEntity(id);
+	@Test
+	public void deleteOfAnUnreadableHubRemovesNothing() {
+		Backend backend = backend(true);
+		when(backend.repository().get(SUBSCRIPTION_ID, TMForumSubscription.class)).thenReturn(Mono.empty());
+
+		TmForumException error = assertThrows(TmForumException.class,
+				() -> backend.controller().delete(SUBSCRIPTION_ID.toString()).block());
+
+		assertEquals(TmForumExceptionReason.NOT_FOUND, error.getExceptionReason());
+		verify(backend.subscriptionRepository(), never()).deleteDomainSubscriptionByTmForumSubscription(any());
+		verify(backend.publisher(), never()).deleteWithEvent(any());
 	}
 
 	/** Broker: both NGSI-LD collaborators wired. PostgreSQL: neither is. */
@@ -185,8 +193,8 @@ class AbstractSubscriptionApiControllerTest {
 		return Stream.of(Arguments.of("broker", true), Arguments.of("postgresql", false));
 	}
 
-	private record Backend(TestSubscriptionController controller, EntityEventPublisher publisher,
-			SubscriptionRepository subscriptionRepository) {
+	private record Backend(TestSubscriptionController controller, EntityRepository repository,
+			EntityEventPublisher publisher, SubscriptionRepository subscriptionRepository) {
 	}
 
 	private static Backend backend(boolean broker) {
@@ -206,7 +214,9 @@ class AbstractSubscriptionApiControllerTest {
 		when(subscriptionRepository.deleteDomainSubscriptionByTmForumSubscription(any())).thenReturn(Mono.empty());
 		when(publisher.createWithEvent(any())).thenReturn(Mono.empty());
 		when(publisher.deleteWithEvent(any())).thenReturn(Mono.empty());
-		return new Backend(controller, publisher, subscriptionRepository);
+		when(repository.get(SUBSCRIPTION_ID, TMForumSubscription.class))
+				.thenReturn(Mono.just(new TMForumSubscription(SUBSCRIPTION_ID.toString())));
+		return new Backend(controller, repository, publisher, subscriptionRepository);
 	}
 
 	@ParameterizedTest(name = "{0}")
@@ -248,6 +258,8 @@ class AbstractSubscriptionApiControllerTest {
 
 		verify(backend.subscriptionRepository(), broker ? times(1) : never())
 				.deleteDomainSubscriptionByTmForumSubscription(SUBSCRIPTION_ID);
-		verify(backend.publisher()).deleteWithEvent(SUBSCRIPTION_ID);
+		InOrder order = inOrder(backend.repository(), backend.publisher());
+		order.verify(backend.repository()).get(SUBSCRIPTION_ID, TMForumSubscription.class);
+		order.verify(backend.publisher()).deleteWithEvent(SUBSCRIPTION_ID);
 	}
 }

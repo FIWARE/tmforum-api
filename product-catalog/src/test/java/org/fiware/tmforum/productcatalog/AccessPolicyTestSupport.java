@@ -21,6 +21,13 @@ import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.StubPolicyDecisionPoint;
+import org.fiware.tmforum.common.domain.RelatedParty;
+import org.fiware.tmforum.product.ProductSpecification;
+import org.fiware.tmforum.product.ProductSpecificationCharacteristic;
+import org.fiware.tmforum.service.CharacteristicPolicyValues;
+import org.fiware.tmforum.service.CharacteristicValueSpecification;
+import org.fiware.tmforum.storage.EntityRepository;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -37,6 +44,7 @@ import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.UnaryOperator;
 
@@ -57,6 +65,9 @@ final class AccessPolicyTestSupport implements AutoCloseable {
 	static final String NOT_FOUND_MESSAGE = "The requested object could not be found";
 
 	private static final String UC1_TERM_FIXTURE = "/access-policy/uc1-product-offering-term.json";
+	private static final String OWNER_POLICY_FIXTURE = "/access-policy/owner-exemption-policy.json";
+	private static final String POLICY_CHARACTERISTIC_NAME = "access";
+	private static final String ORGANIZATION = "Organization";
 	private static final String TERM_SCHEMA_LOCATION =
 			"http://localhost:3000/schemas/product-offering-term-policy-schema.json";
 	private static final String SCHEMA_LOCATION = "@schemaLocation";
@@ -175,16 +186,50 @@ final class AccessPolicyTestSupport implements AutoCloseable {
 
 	/** The UC-1 offering term, its {@code @schemaLocation} pointing at the IT schema provider. */
 	static ObjectNode uc1Term() {
-		try (InputStream fixture = AccessPolicyTestSupport.class.getResourceAsStream(UC1_TERM_FIXTURE)) {
+		ObjectNode term = (ObjectNode) fixture(UC1_TERM_FIXTURE);
+		term.put(SCHEMA_LOCATION, TERM_SCHEMA_LOCATION);
+		return term;
+	}
+
+	/** A JSON fixture from the test classpath. */
+	static JsonNode fixture(String path) {
+		try (InputStream fixture = AccessPolicyTestSupport.class.getResourceAsStream(path)) {
 			if (fixture == null) {
-				throw new IllegalStateException("Missing fixture " + UC1_TERM_FIXTURE);
+				throw new IllegalStateException("Missing fixture " + path);
 			}
-			ObjectNode term = (ObjectNode) new ObjectMapper().readTree(fixture);
-			term.put(SCHEMA_LOCATION, TERM_SCHEMA_LOCATION);
-			return term;
+			return new ObjectMapper().readTree(fixture);
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}
+	}
+
+	/** An organization party in {@code role}, as listed on an owned specification. */
+	static RelatedParty party(String id, String role) {
+		RelatedParty party = new RelatedParty(id);
+		party.setRole(role);
+		party.setAtReferredType(ORGANIZATION);
+		return party;
+	}
+
+	/**
+	 * Stores a specification carrying the owner policy and {@code parties}, and returns its id. Goes through the
+	 * repository, so no organization entity has to exist for the related parties on any backend.
+	 */
+	static String createOwnedSpecification(EntityRepository entityRepository, ObjectMapper jsonMapper, String name,
+			List<RelatedParty> parties) {
+		ProductSpecification specification = new ProductSpecification(UUID.randomUUID().toString());
+		specification.setName(name);
+		specification.setRelatedParty(parties);
+		CharacteristicValueSpecification value = new CharacteristicValueSpecification();
+		value.setIsDefault(true);
+		value.setTmfValue(jsonMapper.convertValue(fixture(OWNER_POLICY_FIXTURE), Map.class));
+		ProductSpecificationCharacteristic characteristic = new ProductSpecificationCharacteristic();
+		characteristic.setName(POLICY_CHARACTERISTIC_NAME);
+		characteristic.setAtValueType(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE);
+		characteristic.setProductSpecCharacteristicValue(List.of(value));
+		specification.setProductSpecCharacteristic(List.of(characteristic));
+		entityRepository.createDomainEntity(specification).block();
+		return specification.getId().toString();
 	}
 
 	/** POSTs an unauthenticated offering carrying {@link #uc1Term()} and returns its id. */

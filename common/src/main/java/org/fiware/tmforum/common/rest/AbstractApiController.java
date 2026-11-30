@@ -42,6 +42,8 @@ import static org.fiware.tmforum.common.CommonConstants.DEFAULT_OFFSET;
 @RequiredArgsConstructor
 public abstract class AbstractApiController<T> {
 
+	protected static final String NO_SUCH_ENTITY = "No such entity exists.";
+
 	protected final QueryParser queryParser;
 	protected final ReferenceValidationService validationService;
 	protected final EntityRepository repository;
@@ -77,14 +79,23 @@ public abstract class AbstractApiController<T> {
 				.cast(entityClass);
 	}
 
-	protected Mono<HttpResponse<Object>> delete(String id) {
+	/** Deletes after the gated read, so an entity the subject cannot read answers 404 and stays (AP-23). */
+	protected Mono<HttpResponse<Object>> delete(String id, Class<?> entityClass) {
+		return readForWrite(id, entityClass)
+				.flatMap(entity -> eventPublisher.deleteWithEvent(URI.create(id)))
+				.thenReturn(HttpResponse.noContent());
+	}
+
+	/** Reads the entity a write targets; empty fails with 404, since a subject that cannot read it cannot write it (D6). */
+	protected <E> Mono<E> readForWrite(String id, Class<E> entityClass) {
 		// non-ngsi-ld ids cannot exist.
 		if (!IdHelper.isNgsiLdId(id)) {
-			throw new TmForumException("Did not receive a valid id, such entity cannot exist.",
-					TmForumExceptionReason.NOT_FOUND);
+			return Mono.error(new TmForumException("Did not receive a valid id, such entity cannot exist.",
+					TmForumExceptionReason.NOT_FOUND));
 		}
-		return eventPublisher.deleteWithEvent(URI.create(id))
-				.then(Mono.just(HttpResponse.noContent()));
+		return repository
+				.get(URI.create(id), entityClass)
+				.switchIfEmpty(Mono.error(new TmForumException(NO_SUCH_ENTITY, TmForumExceptionReason.NOT_FOUND)));
 	}
 
 	/**
@@ -228,7 +239,7 @@ public abstract class AbstractApiController<T> {
 		return repository
 				.get(URI.create(id), entityClass)
 				.switchIfEmpty(
-						Mono.error(new TmForumException("No such entity exists.", TmForumExceptionReason.NOT_FOUND)))
+						Mono.error(new TmForumException(NO_SUCH_ENTITY, TmForumExceptionReason.NOT_FOUND)))
 				.flatMap(entity -> checkingMono)
 				.flatMap(checked -> eventPublisher.updateWithEvent(id, updatedObject, entityClass))
 				.onErrorMap(AbstractApiController::isRejectedWrite, t -> rejectedWrite((StorageException) t, "updating"));
@@ -252,6 +263,8 @@ public abstract class AbstractApiController<T> {
 			case INVALID_DATA -> new TmForumException(
 					String.format("Did not receive a valid entity: %s.", e.getMessage()),
 					TmForumExceptionReason.INVALID_DATA);
+			// the entity vanished between the gated read and the write
+			case NOT_FOUND -> new TmForumException(NO_SUCH_ENTITY, TmForumExceptionReason.NOT_FOUND);
 			default -> new TmForumException(
 					String.format("Unspecified downstream error: %s", e.getMessage()),
 					TmForumExceptionReason.UNKNOWN);
