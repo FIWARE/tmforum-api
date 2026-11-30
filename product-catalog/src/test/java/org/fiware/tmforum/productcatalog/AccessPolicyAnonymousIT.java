@@ -25,11 +25,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Base64;
@@ -38,6 +34,9 @@ import java.util.Map;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.PRODUCT_OFFERING_PATH;
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.UC1_ACCESS_POLICY_UID;
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.createOffering;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -50,21 +49,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class AccessPolicyAnonymousIT extends AbstractApiIT implements TestPropertyProvider {
 
-	private static final String PRODUCT_OFFERING_PATH = "/productOffering";
-	private static final String UC1_TERM_FIXTURE = "/access-policy/uc1-product-offering-term.json";
-	private static final String TERM_SCHEMA_LOCATION =
-			"http://localhost:3000/schemas/product-offering-term-policy-schema.json";
-	private static final String SCHEMA_LOCATION = "@schemaLocation";
-	private static final String ACCESS_POLICY_UID = "https://mp-operation.org/policy/offering/k8s-eu/access";
 	private static final String IDENTITY = "did:web:a.example.org";
 	private static final String STUB_DENY_REASON = "stub: anonymous denied by the IT";
 	private static final String BASIC_CREDENTIALS = "user:password";
 	private static final String BASIC_SCHEME = "Basic ";
 
 	private static final String OFFERING_NAME = "AP-09 anonymous offering";
-	private static final String NAME = "name";
-	private static final String ID = "id";
-	private static final String PRODUCT_OFFERING_TERM = "productOfferingTerm";
 	private static final String JSON_INPUT = "jsonInput";
 	private static final String SUBJECT = "subject";
 	private static final String IDENTITY_FIELD = "identity";
@@ -98,9 +88,9 @@ public class AccessPolicyAnonymousIT extends AbstractApiIT implements TestProper
 
 		void apply(StubPolicyDecisionPoint pdp) {
 			if (this == PERMIT) {
-				pdp.permit(ACCESS_POLICY_UID, null);
+				pdp.permit(UC1_ACCESS_POLICY_UID, null);
 			} else {
-				pdp.deny(ACCESS_POLICY_UID, null, STUB_DENY_REASON);
+				pdp.deny(UC1_ACCESS_POLICY_UID, null, STUB_DENY_REASON);
 			}
 		}
 	}
@@ -151,7 +141,7 @@ public class AccessPolicyAnonymousIT extends AbstractApiIT implements TestProper
 	@ParameterizedTest(name = "{0}, {1}")
 	@MethodSource("cases")
 	public void tokenlessReadGoesToThePdpAsAnonymous(RequestKind kind, Verdict verdict) throws Exception {
-		String id = createOffering();
+		String id = createOffering(httpClient, jsonMapper, OFFERING_NAME);
 		// the creation must not leave a request or a verdict behind
 		resetDecisions();
 		verdict.apply(pdp());
@@ -167,15 +157,6 @@ public class AccessPolicyAnonymousIT extends AbstractApiIT implements TestProper
 		assertNull(subject.get(TOKEN_FIELD), "An anonymous subject must carry no token.");
 	}
 
-	private String createOffering() throws Exception {
-		ObjectNode offering = JsonNodeFactory.instance.objectNode().put(NAME, OFFERING_NAME);
-		offering.putArray(PRODUCT_OFFERING_TERM).add(uc1Term());
-		HttpResponse<String> created = callAndCatch(() -> httpClient.toBlocking()
-				.exchange(HttpRequest.POST(PRODUCT_OFFERING_PATH, offering.toString()), String.class));
-		assertEquals(HttpStatus.CREATED, created.getStatus(), "The offering must be created: " + created.body());
-		return jsonMapper.readTree(created.body()).get(ID).asString();
-	}
-
 	private static Map<?, ?> subject(Map<String, Object> request) {
 		if (request.get(JSON_INPUT) instanceof Map<?, ?> input && input.get(SUBJECT) instanceof Map<?, ?> subject) {
 			return subject;
@@ -185,18 +166,5 @@ public class AccessPolicyAnonymousIT extends AbstractApiIT implements TestProper
 
 	private StubPolicyDecisionPoint pdp() {
 		return support.pdp();
-	}
-
-	private static ObjectNode uc1Term() {
-		try (InputStream fixture = AccessPolicyAnonymousIT.class.getResourceAsStream(UC1_TERM_FIXTURE)) {
-			if (fixture == null) {
-				throw new IllegalStateException("Missing fixture " + UC1_TERM_FIXTURE);
-			}
-			ObjectNode term = (ObjectNode) new ObjectMapper().readTree(fixture);
-			term.put(SCHEMA_LOCATION, TERM_SCHEMA_LOCATION);
-			return term;
-		} catch (IOException e) {
-			throw new IllegalStateException(e);
-		}
 	}
 }

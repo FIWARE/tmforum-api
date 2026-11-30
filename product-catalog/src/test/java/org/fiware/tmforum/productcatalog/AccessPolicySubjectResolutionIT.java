@@ -29,14 +29,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
 
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.PRODUCT_OFFERING_PATH;
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.UC1_ACCESS_POLICY_UID;
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.createOffering;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -54,16 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 public class AccessPolicySubjectResolutionIT extends AbstractApiIT implements TestPropertyProvider {
 
-	private static final String PRODUCT_OFFERING_PATH = "/productOffering";
-	private static final String UC1_TERM_FIXTURE = "/access-policy/uc1-product-offering-term.json";
-	private static final String TERM_SCHEMA_LOCATION =
-			"http://localhost:3000/schemas/product-offering-term-policy-schema.json";
-	private static final String SCHEMA_LOCATION = "@schemaLocation";
-	private static final String ACCESS_POLICY_UID = "https://mp-operation.org/policy/offering/k8s-eu/access";
 	private static final String OFFERING_NAME = "UC-9 offering";
-	private static final String NAME = "name";
-	private static final String ID = "id";
-	private static final String PRODUCT_OFFERING_TERM = "productOfferingTerm";
 
 	/**
 	 * The presented tokens. {@link #A} comes first, so it meets the cold JWKS cache.
@@ -173,7 +163,7 @@ public class AccessPolicySubjectResolutionIT extends AbstractApiIT implements Te
 	@ParameterizedTest
 	@EnumSource(value = TokenCase.class, names = {"A", "B", "NONE"})
 	public void observeAsksThePdpAsEnforceButFiltersNothing(TokenCase tokenCase) throws Exception {
-		String id = createOffering();
+		String id = createOffering(httpClient, jsonMapper, OFFERING_NAME);
 
 		resetDecisions();
 		HttpResponse<String> enforced = getOffering(id, tokenCase);
@@ -197,16 +187,7 @@ public class AccessPolicySubjectResolutionIT extends AbstractApiIT implements Te
 	private void resetDecisions() {
 		cacheManager.getCache(DecisionCache.CACHE_NAME).invalidateAll();
 		pdp().reset();
-		pdp().permit(ACCESS_POLICY_UID, TokenCase.A.identity);
-	}
-
-	private String createOffering() throws Exception {
-		ObjectNode offering = JsonNodeFactory.instance.objectNode().put(NAME, OFFERING_NAME);
-		offering.putArray(PRODUCT_OFFERING_TERM).add(uc1Term());
-		HttpResponse<String> created = callAndCatch(() -> httpClient.toBlocking()
-				.exchange(HttpRequest.POST(PRODUCT_OFFERING_PATH, offering.toString()), String.class));
-		assertEquals(HttpStatus.CREATED, created.getStatus(), "The offering must be created: " + created.body());
-		return body(created).get(ID).asString();
+		pdp().permit(UC1_ACCESS_POLICY_UID, TokenCase.A.identity);
 	}
 
 	private HttpResponse<String> getOffering(String id, TokenCase tokenCase) throws Exception {
@@ -220,19 +201,6 @@ public class AccessPolicySubjectResolutionIT extends AbstractApiIT implements Te
 
 	private StubPolicyDecisionPoint pdp() {
 		return support.pdp();
-	}
-
-	private static ObjectNode uc1Term() {
-		try (InputStream fixture = AccessPolicySubjectResolutionIT.class.getResourceAsStream(UC1_TERM_FIXTURE)) {
-			if (fixture == null) {
-				throw new IllegalStateException("Missing fixture " + UC1_TERM_FIXTURE);
-			}
-			ObjectNode term = (ObjectNode) new ObjectMapper().readTree(fixture);
-			term.put(SCHEMA_LOCATION, TERM_SCHEMA_LOCATION);
-			return term;
-		} catch (IOException e) {
-			throw new IllegalStateException(e);
-		}
 	}
 
 	private String fingerprintOf(TokenCase tokenCase) {

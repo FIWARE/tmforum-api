@@ -38,7 +38,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.NOT_FOUND_MESSAGE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * AP-09 criteria 1, 2 and 4: owner exemption is a policy over the forwarded entity's {@code relatedParty}, decided by
@@ -156,8 +158,10 @@ public class AccessPolicyOwnerExemptionIT extends AbstractApiIT implements TestP
 				"The PDP must see the entity as the body GET returns.");
 		if (caller.readStatus == HttpStatus.NOT_FOUND) {
 			HttpResponse<String> missing = get(specificationPath(missingId()), caller);
-			assertEquals(missing.getBody(String.class).orElse(""), read.getBody(String.class).orElse(""),
-					"A denial must answer the body of a miss.");
+			String deniedBody = read.getBody(String.class).orElse("");
+			assertTrue(deniedBody.contains(NOT_FOUND_MESSAGE),
+					"The denial must carry the standard not-found body, or the comparison proves nothing: " + deniedBody);
+			assertEquals(missing.getBody(String.class).orElse(""), deniedBody, "A denial must answer the body of a miss.");
 		}
 	}
 
