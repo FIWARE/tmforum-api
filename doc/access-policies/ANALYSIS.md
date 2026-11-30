@@ -99,9 +99,9 @@ the `all-in-one` application, or the envoy `apiProxy` in front of the per-API de
 |---|---|---|
 | External API consumer, through the gateway | the caller's access token, with the full verified credential inside it | **yes** |
 | Marketplace UI backend (BAE) | holds the user's session; sends **no** token onward today | **yes** |
-| `contract-management` | none | **no** — it activates orders and must read everything; once the feature is on, by a policy the PAP applies to its token ([C2](#constraints-that-shape-any-solution)) |
-| The EDC connector | none | **no** — it needs the whole catalog to build per-consumer catalogs, and filters itself; likewise by policy |
-| `consent-facade` | none | **no** — it projects privacy notices from agreements; likewise by policy |
+| `contract-management` | none | **by policy** — it activates orders and must read everything, so the PAP has to permit its token ([C2](#constraints-that-shape-any-solution)) |
+| The EDC connector | none | **by policy** — it needs the whole catalog to build per-consumer catalogs, and filters itself; likewise C2 |
+| `consent-facade` | none | **by policy** — it projects privacy notices from agreements; likewise C2 |
 | Anything else in the cluster, or anyone reaching the plain Ingress | none | the Ingress is the hole |
 
 Three consequences follow, and they decide the architecture:

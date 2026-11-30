@@ -330,8 +330,9 @@ the token and forwards two things, extracting nothing from either:
   the reference PDP reads them.
 
 **External requirement.** A party reference in the entity is an id, e.g.
-`urn:ngsi-ld:organization:<uuid>`, not a DID. When a policy compares `tmf:relatedParty` with a DID,
-the PAP resolves that id to the party's DID. This project does not, and must not: resolving it here
+`urn:ngsi-ld:organization:<uuid>`, not a DID. `tmf:relatedParty` holds only when a matching entry's
+id resolves to the subject's identity ([POLICY_EXAMPLES.md § Vocabulary](./POLICY_EXAMPLES.md#vocabulary)),
+so the PAP resolves that id to the party's DID. This project does not, and must not: resolving it here
 would be the API deciding which party an entity belongs to.
 
 **Deduplication is what makes this affordable.** A catalog of N offerings typically carries K
@@ -431,7 +432,7 @@ PDP as anonymous.
 
 **Owner exemption is written in the policy.** A provider who should keep seeing a restricted entity
 is permitted by a rule over the forwarded entity's `relatedParty`, e.g. an `odrl:or` of the business
-constraint and `tmf:relatedParty` equal to the provider
+constraint and `tmf:relatedParty` `odrl:eq` `provider`
 ([POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#the-owner-keeps-reading-its-own-entity)). The owner's
 read costs a PDP call like any other. A policy without such a rule locks the owner out, including out
 of fixing it through the API.

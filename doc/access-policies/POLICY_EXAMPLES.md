@@ -22,7 +22,7 @@ asks. Everything here follows the conventions already used in
 |---|---|---|
 | `tmf:resource` | the resource **type** (`productOffering`, `catalog`, …) | exists in the reference PDP |
 | `tmf:resourceId` | the instance id | **new** |
-| `tmf:relatedParty` | the forwarded entity's `relatedParty` entries (`id`, `role`, `@referredType`); the PAP resolves an entry's `id` (e.g. `urn:ngsi-ld:organization:<uuid>`) to a DID where a policy compares it with one | **new** |
+| `tmf:relatedParty` | the caller's role on the entity. The right operand is a `role` string; `odrl:eq` holds when some entry of the forwarded entity's `relatedParty` has that `role` and an `id` the PAP resolves (e.g. `urn:ngsi-ld:organization:<uuid>` to a DID) to the subject's identity | **new** |
 | `tmf:catalog`, `tmf:category` | the containing catalog / category, read by the PAP from the forwarded entity | **new** |
 | `vc:type`, `vc:role` | credential type, role claim | exist in the reference PDP |
 | `vc:<claim>` | any claim of a presented, verified credential — `vc:country`, `vc:legalName`, … | **new** (generic form) |
@@ -281,7 +281,7 @@ that holds when the caller is the entity's provider:
             "rightOperand": [ "DE", "AT", "CH" ] },
           { "leftOperand": "tmf:relatedParty",
             "operator": "odrl:eq",
-            "rightOperand": { "role": "provider", "@referredType": "Organization" } }
+            "rightOperand": "provider" }
         ]
       }
     }
@@ -289,10 +289,14 @@ that holds when the caller is the entity's provider:
 }
 ```
 
-The second clause reads: some entry of the forwarded entity's `relatedParty` with `role` `provider`
-and `@referredType` `Organization` has an `id` that the PAP resolves to the caller's identity. Those
-are exactly the keys on the wire — `relatedParty[].id`, `role` and `@referredType` in the fixture
-below — because the PAP sees the TMF resource as `GET` returns it, not a projection of it. The
+The second clause reads, per [§ Vocabulary](#vocabulary): some entry of the forwarded entity's
+`relatedParty` with `role` `provider` has an `id` that the PAP resolves to the caller's identity. The
+caller is the request's subject, so the constraint does not name it. An entry with the right `id` but
+another `role` does not match. The PAP reads `relatedParty[].id` and `role` from the wire, as in the
+fixture below, because it sees the TMF resource as `GET` returns it, not a projection of it.
+`AccessPolicyOwnerExemptionIT` carries the same clause in
+`product-catalog/src/test/resources/access-policy/owner-exemption-policy.json`; its stub PDP models
+the PAP side, including the id-to-DID resolution. The
 owner's read costs a PDP call like any other, and a policy without the clause locks the owner out.
 
 ## Scoping: which permission is evaluated where
