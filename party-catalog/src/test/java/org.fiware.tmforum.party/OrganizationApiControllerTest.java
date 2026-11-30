@@ -1,5 +1,6 @@
 package org.fiware.tmforum.party;
 
+import io.github.wistefan.mapping.JavaObjectMapper;
 import io.micronaut.core.type.Argument;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
@@ -11,6 +12,7 @@ import io.micronaut.test.annotation.MockBean;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
 import org.fiware.ngsi.api.EntitiesApiClient;
+import org.fiware.ngsi.model.EntityVO;
 import org.fiware.tmforum.common.exception.ErrorDetails;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.party.domain.organization.Organization;
@@ -27,7 +29,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * Pins the error responses of the organization delete, which calls the repository without the call-site mapping.
+ * Pins the error responses of the organization delete when the broker fails the removal after the gated read.
  */
 @MicronautTest(packages = {"org.fiware.tmforum.party"}, environments = "in-memory",
 		contextBuilder = FirstMatchConfigContextBuilder.class)
@@ -40,6 +42,8 @@ class OrganizationApiControllerTest {
 	HttpClient httpClient;
 	@Inject
 	EntitiesApiClient entitiesApiClient;
+	@Inject
+	JavaObjectMapper javaObjectMapper;
 
 	@MockBean(EntitiesApiClient.class)
 	EntitiesApiClient entitiesApiClient() {
@@ -51,9 +55,12 @@ class OrganizationApiControllerTest {
 			"NOT_FOUND, NOT_FOUND, The requested entity doesn't exist.",
 			"INTERNAL_SERVER_ERROR, INTERNAL_SERVER_ERROR, An unexpected error happened."})
 	void deleteFails(HttpStatus brokerStatus, HttpStatus expectedStatus, String expectedMessage) {
+		String id = "urn:ngsi-ld:" + Organization.TYPE_ORGANIZATION + ":" + UUID.randomUUID();
+		EntityVO stored = javaObjectMapper.toEntityVO(new Organization(id));
+		when(entitiesApiClient.retrieveEntityById(any(), any(), any(), any(), any(), any()))
+				.thenReturn(Mono.just(HttpResponse.ok(stored)));
 		when(entitiesApiClient.removeEntityById(any(), any(), any())).thenReturn(Mono.error(
 				new HttpClientResponseException(brokerStatus.getReason(), HttpResponse.status(brokerStatus))));
-		String id = "urn:ngsi-ld:" + Organization.TYPE_ORGANIZATION + ":" + UUID.randomUUID();
 
 		HttpClientResponseException exception = assertThrows(HttpClientResponseException.class,
 				() -> httpClient.toBlocking().exchange(HttpRequest.DELETE(ORGANIZATION_PATH + id),

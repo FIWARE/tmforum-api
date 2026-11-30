@@ -79,16 +79,6 @@ public abstract class AbstractApiController<T> {
 				.cast(entityClass);
 	}
 
-	protected Mono<HttpResponse<Object>> delete(String id) {
-		// non-ngsi-ld ids cannot exist.
-		if (!IdHelper.isNgsiLdId(id)) {
-			throw new TmForumException("Did not receive a valid id, such entity cannot exist.",
-					TmForumExceptionReason.NOT_FOUND);
-		}
-		return eventPublisher.deleteWithEvent(URI.create(id))
-				.then(Mono.just(HttpResponse.noContent()));
-	}
-
 	/** Deletes after the gated read, so an entity the subject cannot read answers 404 and stays (AP-23). */
 	protected Mono<HttpResponse<Object>> delete(String id, Class<?> entityClass) {
 		return readForWrite(id, entityClass)

@@ -275,7 +275,11 @@ public class ResourceApiController extends AbstractApiController<Resource> imple
 
 	@Override
 	public Mono<HttpResponse<Object>> deleteResource(@NonNull String id) {
-		return delete(id);
+		// only an NGSI-LD id carries the sub-type; any other id answers 404 in the gated read
+		Class<? extends Resource> entityClass = IdHelper.isNgsiLdId(id)
+				? ResourceTypeRegistry.getResourceClass(ResourceTypeRegistry.extractTypeFromId(id))
+				: Resource.class;
+		return delete(id, entityClass);
 	}
 
 	@Override

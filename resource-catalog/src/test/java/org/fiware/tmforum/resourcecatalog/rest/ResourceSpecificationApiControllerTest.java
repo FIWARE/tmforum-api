@@ -59,7 +59,7 @@ class ResourceSpecificationApiControllerTest {
 	/** The broker's answer to the update, a status or (null) no answer at all, and the expected response status. */
 	enum Failure {
 		BAD_REQUEST(HttpStatus.BAD_REQUEST, HttpStatus.BAD_REQUEST),
-		NOT_FOUND(HttpStatus.NOT_FOUND, HttpStatus.INTERNAL_SERVER_ERROR),
+		NOT_FOUND(HttpStatus.NOT_FOUND, HttpStatus.NOT_FOUND),
 		CONFLICT(HttpStatus.CONFLICT, HttpStatus.CONFLICT),
 		INTERNAL_SERVER_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, HttpStatus.INTERNAL_SERVER_ERROR),
 		NO_ANSWER(null, HttpStatus.BAD_GATEWAY);
