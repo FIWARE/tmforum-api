@@ -56,15 +56,26 @@ Acceptance: `mvn test -pl common -am` is green, and the existing `updateReadsOld
 still passes.
 
 ### Step 2: Gate `delete` with a read in `AbstractApiController`
-- `common/.../rest/AbstractApiController.java`: add `protected Mono<HttpResponse<Object>> delete(String id, Class<?>
-  entityClass)`. It keeps the non-NGSI-LD-id `404`, then runs `repository.get(URI.create(id), entityClass)`. On empty it
-  fails with `TmForumException(NO_SUCH_ENTITY, NOT_FOUND)`, the constant Step 1 extracted from `patch`. Otherwise it continues with `.then(eventPublisher.deleteWithEvent(...))`. Give it a one-line Javadoc
-  saying why the read is there (D6: a subject that cannot read cannot delete). The one-argument `delete(String id)`
-  stays unchanged until Step 3 removes it.
-- `common/.../rest/AbstractSubscriptionApiController.java`: its `delete(String id)` override calls
-  `super.delete(id, TMForumSubscription.class)` in both branches. Keep the hub method named `delete(String id)` so the
-  13 `EventSubscriptionApiController`s need no change. Drop `@Override` once Step 3 removes the parent method. Here it
-  still overrides.
+- `common/.../rest/AbstractApiController.java`:
+  - add `protected <E> Mono<E> readForWrite(String id, Class<E> entityClass)`. It keeps the non-NGSI-LD-id `404`
+    (as a `Mono.error`, not a `throw`), then runs `repository.get(URI.create(id), entityClass)`, and on empty fails
+    with `TmForumException(NO_SUCH_ENTITY, NOT_FOUND)`, the constant Step 1 extracted from `patch`. One-line Javadoc
+    saying why it exists (D6: a subject that cannot read an entity cannot write it). `patch` keeps its own read: it
+    has no id check today, and adding one is out of scope.
+  - add `protected Mono<HttpResponse<Object>> delete(String id, Class<?> entityClass)`:
+    `readForWrite(id, entityClass).flatMap(entity -> eventPublisher.deleteWithEvent(URI.create(id)))`, then `204`.
+    The write must sit inside the `flatMap` lambda (or a `Mono.defer`), never in `.then(eventPublisher.deleteWithEvent(...))`:
+    `.then(...)` evaluates its argument while the pipeline is assembled, so `deleteWithEvent` would be *called* before
+    the read emits, and only a fully lazy publisher would keep that from writing. The one-argument `delete(String id)`
+    stays unchanged until Step 3 removes it.
+- `common/.../rest/AbstractSubscriptionApiController.java`: its `delete(String id)` override reads first and then
+  deletes both. Without broker notifications it is `super.delete(id, TMForumSubscription.class)`. With them it is
+  `readForWrite(id, TMForumSubscription.class).flatMap(s -> subscriptionRepository.deleteDomainSubscriptionByTmForumSubscription(uri).then(Mono.defer(() -> eventPublisher.deleteWithEvent(uri))))`,
+  then `204`. Do not keep today's `deleteDomainSubscription...().then(super.delete(...))`, because that runs the read
+  *after* the NGSI-LD subscription is gone, so a hub DELETE answering `404` (missing id, or a denial if
+  `TMForumSubscription` is ever governed) would still have removed it. Keep the hub method named `delete(String id)`
+  so the 13 `EventSubscriptionApiController`s need no change. Drop `@Override` once Step 3 removes the parent method.
+  Here it still overrides.
 - `product-catalog/.../rest/{Catalog,Category,ProductOffering,ProductOfferingPrice,ProductSpecification}ApiController`:
   call `delete(id, <Domain>.class)` with the class each controller's `retrieve` uses.
 - `common/src/test/.../rest/CharacterizationTestController` (and `CharacterizationSubscriptionController` if needed):
@@ -74,11 +85,18 @@ still passes.
   writes are gated by the controller's read before the write (AP-23), not by this class's write methods. Adjust
   `PolicyEnforcingEntityRepositoryTest`'s log assertion.
 - Tests, in `AbstractApiControllerTest`, parameterized where the cases share a shape:
-  - entity present: `get` happens before `deleteWithEvent`, and the answer is `204`.
-  - `get` empty: `NOT_FOUND`, and `deleteWithEvent` is never called.
+  - entity present: `get` happens before `deleteWithEvent` (Mockito `InOrder`), and the answer is `204`.
+  - `get` empty: `NOT_FOUND`, and `verify(eventPublisher, never()).deleteWithEvent(any())` holds. This checks that
+    the method is never *called*, not only that its mono is never subscribed, so it catches an eager `.then(...)`.
   - non-NGSI-LD id: `NOT_FOUND`, with no read and no delete.
 
-  `AbstractSubscriptionApiControllerTest`: the hub delete reads `TMForumSubscription` first.
+  `AbstractSubscriptionApiControllerTest`, broker-notifications branch:
+  - subscription present: `InOrder` shows `get(..., TMForumSubscription.class)`, then
+    `deleteDomainSubscriptionByTmForumSubscription`, then `deleteWithEvent`, and the answer is `204`.
+  - `get` empty: `NOT_FOUND`, and neither `deleteDomainSubscriptionByTmForumSubscription` nor `deleteWithEvent` is
+    called.
+
+  Without broker notifications, the hub delete reads `TMForumSubscription` before `deleteWithEvent`.
 - `product-catalog/src/test/.../AccessPolicyProductOfferingIT#deleteOfDeniedEntityIsNotYetBlocked_AP23` asserts the
   D6 gap (B's DELETE of a denied offering answers `204`, the offering is gone), so it fails once
   `ProductOfferingApiController` uses the gated delete. Flip it in this step: rename it to `deleteOfDeniedEntityIsBlocked`,
@@ -122,8 +140,9 @@ product-catalog` is green on the default broker, in particular the generated del
   only if an existing test asserts it. Otherwise use the common path.
 - Remove `AbstractApiController#delete(String id)`, and remove `@Override` from the hub's `delete(String id)`.
 - `all-in-one/src/test/.../architecture/ControllerStorageBoundaryTest`: add a rule that only `AbstractApiController`
-  (including its lambdas) calls `EntityEventPublisher.deleteWithEvent`/`updateWithEvent`, so no controller can skip
-  the gated read again. Use named constants, and add the rule to the existing parameterized `rules()` stream.
+  and `AbstractSubscriptionApiController` (including their lambdas; the hub delete calls `deleteWithEvent` after its
+  own `readForWrite`) call `EntityEventPublisher.deleteWithEvent`/`updateWithEvent`, so no controller can skip the
+  gated read again. Use named constants, and add the rule to the existing parameterized `rules()` stream.
 - `AGENTS.md`: add one Key Conventions line: every API write goes through `AbstractApiController#patch`/`delete(id,
   class)`, which read through the decorated port first (AP-23).
 
