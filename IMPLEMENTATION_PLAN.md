@@ -171,7 +171,8 @@ Update `doc/access-policies/`:
   PAP gets what it needs).
 - `TICKETS.md` AP-09: replace scope, acceptance criteria and tests with the revised ones from the
   ticket comment. In AP-21, replace "decided by `anonymous-decision`" with "decided by the PDP".
-  Check AP-10's owner-exemption bullets (lines ~531–545) and reword them to "by policy".
+  Reword the owner-exemption bullets in AP-23 (writes) and AP-11 ("does not hide its own products
+  from the owner") to "by policy".
 - `USE_CASES.md` UC-7 (preconditions: a policy with `tmf:relatedParty`, no `owner-exempt`), UC-9 and
   UC-10 step 3.
 - `POLICY_EXAMPLES.md`: add an owner-exemption ODRL example (an `odrl:or` of the business constraint
