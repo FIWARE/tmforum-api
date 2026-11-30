@@ -10,26 +10,31 @@ import java.util.Objects;
 
 /**
  * The caller a request is evaluated for. {@code claims} are the token's non-registered claims, i.e. the presented
- * credentials a policy constrains on, deeply immutable. A {@code null} identity and expiry occur only on
- * {@link #ANONYMOUS}; an unresolved subject is never a {@code Subject} but an absent request attribute.
+ * credentials a policy constrains on, deeply immutable. {@code token} is the validated compact JWT, forwarded to the
+ * PDP and never logged. A {@code null} identity, expiry and token occur only on {@link #ANONYMOUS}; an unresolved
+ * subject is never a {@code Subject} but an absent request attribute.
  */
-public record Subject(String identity, Map<String, Object> claims, Instant expiresAt, String credentialFingerprint) {
+public record Subject(String identity, Map<String, Object> claims, Instant expiresAt, String credentialFingerprint,
+		String token) {
 
-	public static final Subject ANONYMOUS = new Subject(null, Map.of(), null, null);
+	public static final Subject ANONYMOUS = new Subject(null, Map.of(), null, null, null);
 
 	/**
-	 * Admits only the {@link #ANONYMOUS} shape and identified subjects with an expiry and the fingerprint of
-	 * {@code claims}; anything else is an {@link IllegalArgumentException}.
+	 * Admits only the {@link #ANONYMOUS} shape and identified subjects with an expiry, a token and the fingerprint
+	 * of {@code claims}; anything else is an {@link IllegalArgumentException}.
 	 */
 	public Subject {
 		claims = immutableMap(Objects.requireNonNull(claims, "claims"));
 		if (identity == null) {
-			if (!claims.isEmpty() || expiresAt != null || credentialFingerprint != null) {
+			if (!claims.isEmpty() || expiresAt != null || credentialFingerprint != null || token != null) {
 				throw new IllegalArgumentException("A subject without identity must carry nothing else.");
 			}
 		} else {
 			if (expiresAt == null) {
 				throw new IllegalArgumentException("An identified subject requires an expiry.");
+			}
+			if (token == null) {
+				throw new IllegalArgumentException("An identified subject requires its token.");
 			}
 			if (!fingerprint(claims).equals(credentialFingerprint)) {
 				throw new IllegalArgumentException("The credential fingerprint does not match the claims.");
@@ -38,13 +43,14 @@ public record Subject(String identity, Map<String, Object> claims, Instant expir
 	}
 
 	/**
-	 * Creates an authenticated subject whose fingerprint covers exactly {@code claims}, so a refreshed token with the
-	 * same credentials keeps it.
+	 * Creates an authenticated subject whose fingerprint covers exactly {@code claims}, not {@code token}, so a
+	 * refreshed token with the same credentials keeps it.
 	 */
-	public static Subject of(String identity, Map<String, Object> claims, Instant expiresAt) {
+	public static Subject of(String identity, Map<String, Object> claims, Instant expiresAt, String token) {
 		Objects.requireNonNull(identity, "identity");
 		Objects.requireNonNull(expiresAt, "expiresAt");
-		return new Subject(identity, claims, expiresAt, fingerprint(claims));
+		Objects.requireNonNull(token, "token");
+		return new Subject(identity, claims, expiresAt, fingerprint(claims), token);
 	}
 
 	/** True only for {@link #ANONYMOUS}. */
@@ -52,7 +58,9 @@ public record Subject(String identity, Map<String, Object> claims, Instant expir
 		return identity == null;
 	}
 
-	/** Leaves out {@code claims}, which may hold PII and embedded credential JWTs, so a subject is safe to log. */
+	/**
+	 * Leaves out {@code claims} and {@code token}, which may hold PII and credential JWTs, so a subject is safe to log.
+	 */
 	@Override
 	public String toString() {
 		return "Subject[identity=" + identity + ", expiresAt=" + expiresAt

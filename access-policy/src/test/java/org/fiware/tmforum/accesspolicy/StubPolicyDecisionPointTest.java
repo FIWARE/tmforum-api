@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * Self-test of the stub's rule lookup, counting and reset, talking plain JDK HTTP so it does not lean on the client
@@ -34,6 +35,11 @@ class StubPolicyDecisionPointTest {
 	private static final String DENY_REASON = "not a marketplace operator";
 	private static final String EXPANDED_UID_KEY = "http://www.w3.org/ns/odrl/2/uid";
 	private static final String ID_KEY = "@id";
+	private static final String PROVIDER = "provider";
+	private static final String CUSTOMER = "customer";
+	private static final String PROVIDER_PARTY = "urn:ngsi-ld:organization:provider-a";
+	private static final String CUSTOMER_PARTY = "urn:ngsi-ld:organization:customer-c";
+	private static final String TOKEN = "eyJhbGciOiJSUzI1NiJ9.e30.c2lnbmF0dXJl";
 	private static final int OK = 200;
 
 	private final HttpClient client = HttpClient.newHttpClient();
@@ -51,12 +57,33 @@ class StubPolicyDecisionPointTest {
 	}
 
 	private static Map<String, Object> request(Map<String, Object> policy, String identity) {
+		return request(policy, identity, null, null);
+	}
+
+	private static Map<String, Object> request(Map<String, Object> policy, String identity, String token,
+			Map<String, Object> entity) {
 		Map<String, Object> subject = new HashMap<>();
 		if (identity != null) {
 			subject.put("identity", identity);
 		}
+		if (token != null) {
+			subject.put("token", token);
+		}
 		subject.put("claims", Map.of("vc", List.of()));
-		return Map.of("policy", policy, "jsonInput", Map.of("subject", subject));
+		Map<String, Object> jsonInput = new HashMap<>();
+		jsonInput.put("subject", subject);
+		if (entity != null) {
+			jsonInput.put("payload", Map.of("resource", Map.of("type", "product-specification", "entity", entity)));
+		}
+		return Map.of("policy", policy, "jsonInput", jsonInput);
+	}
+
+	private static Map<String, Object> ownedRequest(String policyUid, String identity, Object relatedParty) {
+		return request(Map.of("uid", policyUid), identity, null, Map.of("relatedParty", relatedParty));
+	}
+
+	private static Map<String, Object> party(String id, String role) {
+		return Map.of("id", id, "role", role, "@referredType", "Organization");
 	}
 
 	private static Map<String, Object> request(String policyUid, String identity) {
@@ -103,6 +130,66 @@ class StubPolicyDecisionPointTest {
 				.permit(POLICY_UID, null);
 
 		assertEquals(expected, post(request));
+	}
+
+	private static Stream<Arguments> relatedPartyLookups() {
+		List<Map<String, Object>> parties = List.of(party(PROVIDER_PARTY, PROVIDER), party(CUSTOMER_PARTY, CUSTOMER));
+		return Stream.of(
+				Arguments.of("party in role", ownedRequest(POLICY_UID, IDENTITY, parties), permitted()),
+				Arguments.of("party in another role",
+						ownedRequest(POLICY_UID, IDENTITY, List.of(party(PROVIDER_PARTY, CUSTOMER))),
+						denied(StubPolicyDecisionPoint.DEFAULT_DENY_REASON)),
+				Arguments.of("listed party, other caller", ownedRequest(POLICY_UID, OTHER_IDENTITY, parties),
+						denied(StubPolicyDecisionPoint.DEFAULT_DENY_REASON)),
+				Arguments.of("listed party, anonymous caller", ownedRequest(POLICY_UID, null, parties),
+						denied(StubPolicyDecisionPoint.DEFAULT_DENY_REASON)),
+				Arguments.of("listed party, other policy", ownedRequest(OTHER_POLICY_UID, IDENTITY, parties),
+						denied(DENY_REASON)),
+				Arguments.of("no relatedParty", request(Map.of("uid", POLICY_UID), IDENTITY, null, Map.of()),
+						denied(StubPolicyDecisionPoint.DEFAULT_DENY_REASON)),
+				Arguments.of("no entity", request(POLICY_UID, IDENTITY),
+						denied(StubPolicyDecisionPoint.DEFAULT_DENY_REASON)),
+				Arguments.of("malformed relatedParty", ownedRequest(POLICY_UID, IDENTITY, PROVIDER_PARTY),
+						denied(StubPolicyDecisionPoint.DEFAULT_DENY_REASON)));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("relatedPartyLookups")
+	void answersByRelatedParty(String name, Map<String, Object> request, Map<String, Object> expected)
+			throws Exception {
+		stub.permitRelatedParty(POLICY_UID, PROVIDER, PROVIDER_PARTY, IDENTITY)
+				.permitRelatedParty(OTHER_POLICY_UID, PROVIDER, PROVIDER_PARTY, OTHER_IDENTITY)
+				.deny(OTHER_POLICY_UID, IDENTITY, DENY_REASON);
+
+		assertEquals(expected, post(request));
+	}
+
+	@Test
+	void relatedPartyRuleIsCheckedBeforeIdentityRules() throws Exception {
+		stub.deny(POLICY_UID, IDENTITY, DENY_REASON)
+				.permitRelatedParty(POLICY_UID, PROVIDER, PROVIDER_PARTY, IDENTITY);
+
+		assertEquals(permitted(), post(ownedRequest(POLICY_UID, IDENTITY, List.of(party(PROVIDER_PARTY, PROVIDER)))));
+	}
+
+	private static Stream<Arguments> tokens() {
+		return Stream.of(
+				Arguments.of("token", TOKEN),
+				Arguments.of("no token", null));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("tokens")
+	void reportsTheLastRecordedToken(String name, String token) throws Exception {
+		post(request(Map.of("uid", POLICY_UID), IDENTITY, TOKEN, null));
+		post(request(Map.of("uid", POLICY_UID), IDENTITY, token, null));
+
+		assertEquals(token, stub.lastToken());
+	}
+
+	@Test
+	void noRecordedRequestHasNoToken() {
+		assertNull(stub.lastToken());
 	}
 
 	@Test
@@ -160,7 +247,8 @@ class StubPolicyDecisionPointTest {
 
 	@Test
 	void resetDropsRulesAndRequests() throws Exception {
-		stub.permit(POLICY_UID, IDENTITY).defaultAnswer(true);
+		stub.permit(POLICY_UID, IDENTITY).defaultAnswer(true)
+				.permitRelatedParty(OTHER_POLICY_UID, PROVIDER, PROVIDER_PARTY, IDENTITY);
 		post(request(POLICY_UID, IDENTITY));
 
 		stub.reset();
@@ -168,5 +256,7 @@ class StubPolicyDecisionPointTest {
 		assertEquals(0, stub.requestCount());
 		assertEquals(List.of(), stub.requests());
 		assertEquals(denied(StubPolicyDecisionPoint.DEFAULT_DENY_REASON), post(request(POLICY_UID, IDENTITY)));
+		assertEquals(denied(StubPolicyDecisionPoint.DEFAULT_DENY_REASON),
+				post(ownedRequest(OTHER_POLICY_UID, IDENTITY, List.of(party(PROVIDER_PARTY, PROVIDER)))));
 	}
 }

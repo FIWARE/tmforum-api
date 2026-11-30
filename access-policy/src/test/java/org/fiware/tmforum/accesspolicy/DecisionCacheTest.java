@@ -119,12 +119,12 @@ class DecisionCacheTest {
 	}
 
 	private static ValidationRequest.Resource resource(int index) {
-		return new ValidationRequest.Resource("ProductOffering", "urn:ngsi-ld:ProductOffering:" + index, null, null, null);
+		return new ValidationRequest.Resource("ProductOffering", "urn:ngsi-ld:ProductOffering:" + index, null);
 	}
 
 	private static Subject subject(Map<String, Object> credential, Instant expiresAt) {
 		return Subject.of(IDENTITY, Map.of(ValidationRequest.VERIFIABLE_CREDENTIAL_CLAIM, List.of(credential)),
-				expiresAt);
+				expiresAt, TestTokens.UNVALIDATED_TOKEN);
 	}
 
 	private static Subject subject() {

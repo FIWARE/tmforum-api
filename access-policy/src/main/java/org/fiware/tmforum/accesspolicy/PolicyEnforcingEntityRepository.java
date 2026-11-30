@@ -5,7 +5,9 @@ import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.context.ServerRequestContext;
 import jakarta.inject.Singleton;
+import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
 import org.fiware.tmforum.storage.EntityRepository;
 import org.fiware.tmforum.storage.PagedResult;
 import org.fiware.tmforum.storage.StorageAdapter;
@@ -18,10 +20,12 @@ import java.util.Optional;
 import java.util.function.Function;
 
 /**
- * Checks every {@code get} of a governed entity at scope {@code catalog}; a denial is an empty {@code Mono}, so the
- * controller answers the same {@code 404} as for a genuine miss. A read outside a request (migration, notifications,
- * outbox) passes through unfiltered, and so do lists and writes until AP-12 and AP-23.
+ * Has the PDP decide every {@code get} of a governed entity in a request, at scope {@code catalog}; a denial is an empty
+ * {@code Mono}, so the controller answers the same {@code 404} as for a genuine miss, and {@code mode: observe} logs it
+ * instead. A read outside a request (migration, notifications, outbox) passes through unfiltered, and so do lists and
+ * writes until AP-12 and AP-23.
  */
+@Slf4j
 @Singleton
 @Primary
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
@@ -30,18 +34,24 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	static final String ACTION_READ = "read";
 	private static final String NGSI_LD_ID_PREFIX = "urn:ngsi-ld:";
 	private static final char ID_SEPARATOR = ':';
+	private static final String ANONYMOUS_IDENTITY = "anonymous";
+	// never claims, token or entity body: they may hold PII and credentials
+	static final String OBSERVED_DENIAL = "Observe mode admits a read enforce would drop: resource {} {}, subject {}, "
+			+ "source {}, policy {}, reason {}";
 
 	private final EntityRepository delegate;
 	private final PolicyCarriers policyCarriers;
 	private final DecisionCache decisionCache;
 	private final AccessPolicyProperties properties;
+	private final PolicyResourceRenderer renderer;
 
 	public PolicyEnforcingEntityRepository(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
-			DecisionCache decisionCache, AccessPolicyProperties properties) {
+			DecisionCache decisionCache, AccessPolicyProperties properties, PolicyResourceRenderer renderer) {
 		this.delegate = delegate;
 		this.policyCarriers = policyCarriers;
 		this.decisionCache = decisionCache;
 		this.properties = properties;
+		this.renderer = renderer;
 	}
 
 	/** The undecorated adapter, exposed so the wiring can be asserted on a running context. */
@@ -58,15 +68,39 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		}
 		// a request the filter did not run for is anonymous, never unchecked
 		Subject subject = SubjectResolutionFilter.subjectOf(request.get()).orElse(Subject.ANONYMOUS);
-		ValidationRequest.Resource resource = new ValidationRequest.Resource(resourceType(id, entityClass),
-				id.toString(), null, null, null);
-		return delegate.get(id, entityClass).filterWhen(entity -> permits(entity, resource, subject));
+		String type = resourceType(id, entityClass);
+		// the one outcome per entity: AP-18 audits it here
+		return delegate.get(id, entityClass)
+				.filterWhen(entity -> decide(entity, type, id, subject).map(decision -> admits(decision, type, id,
+						subject)));
 	}
 
-	private Mono<Boolean> permits(Object entity, ValidationRequest.Resource resource, Subject subject) {
+	/** Enforces the outcome, or in {@code observe} admits it whatever it is and logs a would-be drop. */
+	private boolean admits(AccessDecision decision, String type, URI id, Subject subject) {
+		if (decision.permitted()) {
+			return true;
+		}
+		// read per call, never cached, so the mode can change at runtime
+		if (properties.getMode() != Mode.OBSERVE) {
+			return false;
+		}
+		log.info(OBSERVED_DENIAL, type, id, subject.isAnonymous() ? ANONYMOUS_IDENTITY : subject.identity(),
+				decision.source(), decision.policyUid(), decision.reason());
+		return true;
+	}
+
+	/** The entity's single outcome: the default, an unrenderable entity, or the first denial, else the last permit. */
+	Mono<AccessDecision> decide(Object entity, String type, URI id, Subject subject) {
 		ResolvedPolicies resolved = policyCarriers.resolve(entity, PolicyScope.CATALOG);
 		if (resolved.isEmpty()) {
-			return Mono.just(properties.getDefaultDecision() == Decision.ALLOW);
+			return Mono.just(AccessDecision.defaultDecision(properties.getDefaultDecision() == Decision.ALLOW));
+		}
+		ValidationRequest.Resource resource;
+		try {
+			// once per entity, shared by every carried policy; may fetch a @schemaLocation schema synchronously (AP-12)
+			resource = new ValidationRequest.Resource(type, id.toString(), renderer.render(entity));
+		} catch (EntityUnrenderableException e) {
+			return Mono.just(AccessDecision.entityUnrenderable(e.getMessage()));
 		}
 		// unreadable first: they cost no PDP call and, failing closed, spare every other one
 		Flux<AccessDecision> unreadable = Flux.fromIterable(resolved.unreadable())
@@ -74,7 +108,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		Flux<AccessDecision> carried = Flux.fromIterable(resolved.policies().entrySet())
 				.concatMap(policy -> decisionCache.decide(policy.getKey(), policy.getValue(),
 						PolicyScope.CATALOG.value(), ACTION_READ, resource, subject));
-		return Flux.concat(unreadable, carried).all(AccessDecision::permitted);
+		// the first denial ends the check, so no further PDP call is made
+		return Flux.concat(unreadable, carried).takeUntil(decision -> !decision.permitted()).last();
 	}
 
 	/** The {@code <type>} of {@code urn:ngsi-ld:<type>:<id>}, else the class's simple name. */

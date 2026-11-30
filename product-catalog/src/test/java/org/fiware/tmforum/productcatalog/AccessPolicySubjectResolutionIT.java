@@ -1,5 +1,6 @@
 package org.fiware.tmforum.productcatalog;
 
+import io.micronaut.cache.CacheManager;
 import io.micronaut.context.annotation.Property;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
@@ -11,11 +12,14 @@ import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import io.micronaut.test.support.TestPropertyProvider;
 import jakarta.inject.Inject;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
+import org.fiware.tmforum.accesspolicy.DecisionCache;
+import org.fiware.tmforum.accesspolicy.StubPolicyDecisionPoint;
 import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.product.ProductOffering;
 import org.fiware.tmforum.productcatalog.SubjectEchoController.SubjectEcho;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -23,9 +27,15 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
 import java.util.Map;
 
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.PRODUCT_OFFERING_PATH;
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.UC1_ACCESS_POLICY_UID;
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.createOffering;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -33,8 +43,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * With access policies enabled, every request gets a subject from its optional bearer token, and no token, valid,
- * invalid or missing, fails the request.
- * The {@code bypass-unauthenticated} and {@code mode} dimensions land with AP-09.
+ * invalid or missing, fails the request. UC-9: in {@code observe} the PDP is asked exactly as in {@code enforce}, but
+ * nothing is filtered.
  */
 @MicronautTest(packages = {"org.fiware.tmforum.productcatalog"}, contextBuilder = FirstMatchConfigContextBuilder.class)
 @Property(name = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
@@ -43,7 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 public class AccessPolicySubjectResolutionIT extends AbstractApiIT implements TestPropertyProvider {
 
-	private static final String PRODUCT_OFFERING_PATH = "/productOffering";
+	private static final String OFFERING_NAME = "UC-9 offering";
 
 	/**
 	 * The presented tokens. {@link #A} comes first, so it meets the cold JWKS cache.
@@ -76,6 +86,12 @@ public class AccessPolicySubjectResolutionIT extends AbstractApiIT implements Te
 	@Inject
 	@Client("/")
 	private HttpClient httpClient;
+	@Inject
+	private AccessPolicyProperties properties;
+	@Inject
+	private CacheManager<Object> cacheManager;
+	@Inject
+	private ObjectMapper jsonMapper;
 
 	public AccessPolicySubjectResolutionIT() {
 		super(null, null, null);
@@ -95,6 +111,11 @@ public class AccessPolicySubjectResolutionIT extends AbstractApiIT implements Te
 	@AfterAll
 	public void stopSupport() {
 		support.close();
+	}
+
+	@AfterEach
+	public void restoreMode() {
+		properties.setMode(AccessPolicyProperties.Mode.ENFORCE);
 	}
 
 	@Order(1)
@@ -136,6 +157,50 @@ public class AccessPolicySubjectResolutionIT extends AbstractApiIT implements Te
 	@Test
 	public void keySetIsFetchedOnce() {
 		assertEquals(1, support.jwksFetches(), "The key set must be fetched once and served from the cache afterwards.");
+	}
+
+	@Order(5)
+	@ParameterizedTest
+	@EnumSource(value = TokenCase.class, names = {"A", "B", "NONE"})
+	public void observeAsksThePdpAsEnforceButFiltersNothing(TokenCase tokenCase) throws Exception {
+		String id = createOffering(httpClient, jsonMapper, OFFERING_NAME);
+
+		resetDecisions();
+		HttpResponse<String> enforced = getOffering(id, tokenCase);
+		List<Map<String, Object>> enforceRequests = pdp().requests();
+		// without this the observe read is served from the cache and records no PDP request
+		resetDecisions();
+		properties.setMode(AccessPolicyProperties.Mode.OBSERVE);
+		HttpResponse<String> observed = getOffering(id, tokenCase);
+		List<Map<String, Object>> observeRequests = pdp().requests();
+
+		assertEquals(tokenCase == TokenCase.A ? HttpStatus.OK : HttpStatus.NOT_FOUND, enforced.getStatus(),
+				"Enforce must follow the PDP's decision.");
+		assertEquals(HttpStatus.OK, observed.getStatus(), "Observe must filter nothing.");
+		assertEquals(1, enforceRequests.size(), "Enforce must ask the PDP once.");
+		assertEquals(enforceRequests, observeRequests, "Observe must ask the PDP exactly as enforce does.");
+		assertEquals(body(getOffering(id, TokenCase.A)), body(observed),
+				"Observe must answer a denied caller the body of a permitted one.");
+	}
+
+	/** A cold decision cache and a stub permitting {@link TokenCase#A} only. */
+	private void resetDecisions() {
+		cacheManager.getCache(DecisionCache.CACHE_NAME).invalidateAll();
+		pdp().reset();
+		pdp().permit(UC1_ACCESS_POLICY_UID, TokenCase.A.identity);
+	}
+
+	private HttpResponse<String> getOffering(String id, TokenCase tokenCase) throws Exception {
+		return callAndCatch(() -> httpClient.toBlocking()
+				.exchange(tokenCase.authorize(HttpRequest.GET(PRODUCT_OFFERING_PATH + "/" + id)), String.class));
+	}
+
+	private JsonNode body(HttpResponse<String> response) {
+		return jsonMapper.readTree(response.body());
+	}
+
+	private StubPolicyDecisionPoint pdp() {
+		return support.pdp();
 	}
 
 	private String fingerprintOf(TokenCase tokenCase) {

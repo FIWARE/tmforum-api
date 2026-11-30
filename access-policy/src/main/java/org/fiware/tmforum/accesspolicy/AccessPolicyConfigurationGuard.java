@@ -20,9 +20,9 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Fails the startup on an access-policy value that does not convert, since Micronaut binds any unknown boolean
- * string as {@code false} and the default would win silently, and on an enabled feature without the token settings,
- * without exactly one PDP endpoint, or with a PDP path or timeout every call would fail on.
+ * Fails the startup on a removed access-policy key, on a value that does not convert, since Micronaut binds any
+ * unknown boolean string as {@code false} and the default would win silently, and on an enabled feature without the
+ * token settings, without exactly one PDP endpoint, or with a PDP path or timeout every call would fail on.
  */
 @Context
 @Requires(property = AccessPolicyProperties.PREFIX)
@@ -48,9 +48,6 @@ public class AccessPolicyConfigurationGuard {
 			typedKey("enabled", Boolean.class),
 			typedKey("mode", Mode.class),
 			typedKey("default-decision", Decision.class),
-			typedKey("anonymous-decision", Decision.class),
-			typedKey("bypass-unauthenticated", Boolean.class),
-			typedKey("owner-exempt", Boolean.class),
 			typedKey("derive-catalog-visibility", Boolean.class),
 			typedKey("total-count", TotalCount.class),
 			typedKey("max-scan", Integer.class),
@@ -60,7 +57,22 @@ public class AccessPolicyConfigurationGuard {
 			Map.entry(PDP_TIMEOUT_KEY, Duration.class),
 			typedKey("audit.enabled", Boolean.class));
 
+	private static final String OWNER_HINT = "write the owner exemption in the policy over the forwarded entity's "
+			+ "relatedParty, see doc/access-policies/POLICY_EXAMPLES.md";
+	private static final String ANONYMOUS_HINT = "a request without a valid token goes to the PDP as anonymous";
+	private static final String INFRASTRUCTURE_HINT = "an infrastructure caller presents a token the PAP permits, "
+			+ "see doc/access-policies/ARCHITECTURE.md § Bypass";
+
+	// AP-09 moved every access decision to the PDP, so a leftover key would otherwise be dropped without notice
+	private static final Map<String, String> REMOVED_KEYS = Map.ofEntries(
+			removedKey("owner-exempt", OWNER_HINT),
+			removedKey("anonymous-decision", ANONYMOUS_HINT),
+			removedKey("bypass-unauthenticated", ANONYMOUS_HINT),
+			removedKey("bypass-roles", INFRASTRUCTURE_HINT),
+			removedKey("bypass-subjects", INFRASTRUCTURE_HINT));
+
 	public AccessPolicyConfigurationGuard(Environment environment) {
+		REMOVED_KEYS.forEach((key, hint) -> checkRemoved(environment, key, hint));
 		Optional<String> enabled = environment.getProperty(AccessPolicyProperties.ENABLED_PROPERTY, String.class);
 		enabled.ifPresent(AccessPolicyConfigurationGuard::checkEnabled);
 		TYPED_KEYS.forEach((key, type) -> environment.getProperty(key, String.class)
@@ -173,6 +185,18 @@ public class AccessPolicyConfigurationGuard {
 
 	private static Map.Entry<String, Class<?>> typedKey(String suffix, Class<?> type) {
 		return Map.entry(AccessPolicyProperties.PREFIX + "." + suffix, type);
+	}
+
+	private static Map.Entry<String, String> removedKey(String suffix, String hint) {
+		return Map.entry(AccessPolicyProperties.PREFIX + "." + suffix, hint);
+	}
+
+	// containsProperties also catches a list key set only through its indexed entries (bypass-roles[0])
+	private static void checkRemoved(Environment environment, String key, String hint) {
+		if (environment.containsProperty(key) || environment.containsProperties(key)) {
+			throw new ConfigurationException(
+					String.format("%s: was removed, the PDP now decides it; %s", key, hint));
+		}
 	}
 
 	private static void check(Environment environment, String key, String raw, Class<?> type) {

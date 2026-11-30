@@ -16,7 +16,7 @@ import java.util.Optional;
 
 /**
  * Publishes the request's {@link Subject} under {@link #SUBJECT_ATTR}: the bearer token's subject, else anonymous.
- * A missing or invalid token never fails the request, and the token itself is kept nowhere.
+ * A missing or invalid token never fails the request; only a validated token is kept, in its subject, for the PDP.
  */
 @Filter(Filter.MATCH_ALL_PATTERN)
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")

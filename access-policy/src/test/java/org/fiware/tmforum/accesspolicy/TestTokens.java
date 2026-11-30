@@ -47,6 +47,9 @@ final class TestTokens {
 			"issuer", VC_ISSUER,
 			"credentialSubject", Map.of("roles", List.of("REPRESENTATIVE")));
 
+	/** A compact JWT for subjects whose token is never validated. */
+	static final String UNVALIDATED_TOKEN = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyLTQyIn0.c2lnbmF0dXJl";
+
 	private static final int RSA_KEY_SIZE = 2048;
 
 	static final RSAKey RSA_KEY = rsaKey(RSA_KID, KeyUse.SIGNATURE);

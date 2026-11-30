@@ -60,14 +60,13 @@ class HttpJwkSetProviderHttpTest {
 
 	private static Stream<Arguments> endpoints() {
 		return Stream.of(
-				Arguments.of(JWKS_PATH, Subject.of(VC_ISSUER, Map.of("verifiableCredential",
-						TestTokens.VERIFIABLE_CREDENTIAL), TestTokens.EXPIRY)),
-				Arguments.of(MISSING_PATH, Subject.ANONYMOUS));
+				Arguments.of(JWKS_PATH, true),
+				Arguments.of(MISSING_PATH, false));
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("endpoints")
-	void resolvesAgainstTheFetchedKeys(String path, Subject expected) {
+	void resolvesAgainstTheFetchedKeys(String path, boolean identified) {
 		String jwksUri = "http://" + server.getAddress().getHostString() + ":" + server.getAddress().getPort() + path;
 		Map<String, Object> config = new HashMap<>(TestCaches.DECISIONS);
 		config.putAll(Map.of(
@@ -80,7 +79,13 @@ class HttpJwkSetProviderHttpTest {
 			BearerTokenValidator validator = new BearerTokenValidator(context.getBean(AccessPolicyProperties.class),
 					context.getBean(JwkSetProvider.class), TestTokens.CLOCK);
 
-			StepVerifier.create(validator.resolve(sign(RSA_KEY, claims().build())))
+			String token = sign(RSA_KEY, claims().build());
+			Subject expected = identified
+					? Subject.of(VC_ISSUER, Map.of("verifiableCredential", TestTokens.VERIFIABLE_CREDENTIAL),
+							TestTokens.EXPIRY, token)
+					: Subject.ANONYMOUS;
+
+			StepVerifier.create(validator.resolve(token))
 					.expectNext(expected)
 					.expectComplete()
 					.verify(VERIFY_TIMEOUT);

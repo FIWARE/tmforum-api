@@ -19,10 +19,10 @@ resolved from the caller's token satisfies the policy's constraints.
 | [UC-4](#uc-4--one-policy-one-answer-on-every-path) | One policy, one answer on every path | both | 3 |
 | [UC-5](#uc-5--a-caller-acting-for-a-user) | A caller acting for a user | `catalog` | 3 |
 | [UC-6](#uc-6--a-restriction-inherited-from-a-shared-service-specification) | Restriction inherited from a composed specification | `catalog` | 3 |
-| [UC-7](#uc-7--a-provider-manages-its-own-restricted-entity) | The owner is not hidden from itself | all | 2 |
+| [UC-7](#uc-7--a-provider-manages-its-own-restricted-entity) | The owner is not hidden from itself, by policy | all | 2 |
 | [UC-8](#uc-8--an-entity-without-a-policy-stays-public) | No policy, no change | all | 2 |
 | [UC-9](#uc-9--a-policy-change-takes-effect) | Policy change takes effect | `catalog` | 3 |
-| [UC-10](#uc-10--callers-without-a-token-are-not-filtered) | Callers without a token are not filtered | all | 2 |
+| [UC-10](#uc-10--infrastructure-callers-read-by-policy) | Infrastructure callers read by policy | all | 2 |
 | [UC-11](#uc-11--a-denied-access-is-auditable) | Denied access is auditable | all | 5 |
 | [UC-12](#uc-12--paging-a-filtered-collection) | Paging a filtered collection | `catalog` | 3 |
 
@@ -165,12 +165,14 @@ arrived.
 
 **Acceptance criteria.**
 * The UI needs no change: it shows what the API returns, and needs no new route or proxy.
-* A caller that forwards **no** token is anonymous. While `bypass-unauthenticated` is `true` it is
-  unfiltered, and `observe` mode plus the audit log records what *would* have been hidden. This is
-  the feature's one hard external dependency, and it is measured rather than assumed.
+* A caller that forwards **no** token, or a token the filter rejects, is anonymous and goes to the
+  PDP like any other caller; no setting exempts it locally. `observe` mode logs at `INFO` what
+  *would* have been hidden. Token forwarding is the feature's one hard external dependency, and it is
+  measured rather than assumed.
 
 **Integration test** — `AccessPolicySubjectResolutionIT`: the same request with A's token, with B's
-token, and with none, against the three settings of `bypass-unauthenticated` and `mode`.
+token, with a rejected one and with none, in `enforce` and in `observe`; `AccessPolicyAnonymousIT`
+for the anonymous verdict.
 
 ---
 
@@ -205,18 +207,26 @@ cases.
 **Goal.** The seller who published a restricted offering keeps seeing and editing it. A naive
 implementation hides the offering from its owner, who then cannot fix the policy that hides it.
 
-**Preconditions.** `owner-exempt: true` (the default). The subject's identity matches a
-`relatedParty` with role `provider` on the entity.
+**Preconditions.** The entity's policy permits the owner: an `odrl:or` of the business constraint
+and `tmf:relatedParty` matching the caller
+([POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#the-owner-keeps-reading-its-own-entity)). There is no
+`owner-exempt` switch; it was removed (AP-09, wistefan on PR #20: all access decisions belong to the
+ODRL-PAP).
 
-**Main flow.** The provider lists, reads, updates and retires its own offerings regardless of
-policy — and does **not** see another provider's restricted offerings.
+**Main flow.** The provider lists, reads, updates and retires its own offerings because the policy
+permits it — and does **not** see another provider's restricted offerings.
 
 **Acceptance criteria.**
-* The exemption is decided from `relatedParty` before any PDP call is made.
-* `owner-exempt: false` is possible and then locks the owner out — documented as the behaviour, not
-  filed as a bug.
+* The API extracts nothing: it forwards the whole entity (its TMF representation, as `GET` returns
+  it) and the validated token, and the PDP decides over `relatedParty`. The owner's read costs a PDP
+  call like any other.
+* Resolving a party reference id (e.g. `urn:ngsi-ld:organization:<uuid>`) to the caller's DID is the
+  PAP's job, not the API's.
+* A policy without the owner clause locks the owner out — documented as the behaviour, not filed as
+  a bug.
+* The caller's `fields` never changes what the policy sees.
 
-**Integration test** — `AccessPolicyOwnerExemptionIT`, parameterized over the setting.
+**Integration test** — `AccessPolicyOwnerExemptionIT`, parameterized over owner and non-owner.
 
 ---
 
@@ -228,8 +238,9 @@ policy — and does **not** see another provider's restricted offerings.
 PDP call is made** for an entity no policy governs.
 
 **Alternative flow.** With `default-decision: deny`, an entity is invisible until a policy permits
-it: a consumer with no qualifying credential gets an empty collection, while the provider still sees
-everything through the owner exemption.
+it: a consumer with no qualifying credential gets an empty collection. Since an entity with no
+policy has no owner clause either, the provider is hidden from it too until it attaches a policy that
+permits itself (UC-7).
 
 **Acceptance criteria.**
 * With `access-policy.enabled` unset, the decorator bean does not exist at all — assert on the
@@ -258,28 +269,37 @@ hides it again on the same terms.
 
 ---
 
-## UC-10 — Callers without a token are not filtered
+## UC-10 — Infrastructure callers read by policy
 
-**Goal.** The components that make the surrounding deployment work — order activation, catalog
-building, consent projection — read unfiltered. None of them sends a token, so the first iteration
-exempts callers that present no identity, and that exemption has to be understood for what it is.
+**Goal.** The components that make the surrounding deployment work — order activation
+(`contract-management`), catalog building (the EDC connector), consent projection
+(`consent-facade`) — keep reading what they need once access policies are enabled. None of them
+sends a token today. Since every access decision belongs to the ODRL-PAP (wistefan on PR #20), no
+caller is exempted locally: they read because the PAP permits them, and enabling the feature
+requires that they present a token it permits (or that the policies permit anonymous reads of what
+they need).
 
-**Preconditions.** `bypass-unauthenticated: true`.
+**Preconditions.** Access policies enabled. `bypass-unauthenticated`, `bypass-roles` and
+`bypass-subjects` no longer exist (removed in AP-09; setting one fails the boot).
 
 **Main flow.**
-1. A request with no `Authorization` header is not filtered and sees restricted entities.
-2. A request with a token is filtered normally.
-3. With `bypass-unauthenticated: false` and no bypass role, the same unauthenticated request is
-   decided by `anonymous-decision`.
+1. A request with no `Authorization` header goes to the PDP as anonymous; a restricted entity
+   answers `404` unless a policy permits anonymous reads.
+2. A request with a token the PAP permits reads the entity; the audit (AP-18) tells it apart from an
+   anonymous read by subject.
+3. Migration: run in `observe`, read the `INFO` would-be-drop lines for those callers, give them
+   tokens and policies, then switch to `enforce`.
 
 **Acceptance criteria.**
-* The bypass is explicit in configuration and in the audit record; a bypassed request is logged as
-  bypassed, not as permitted by policy.
-* The documentation states the deployment obligation plainly: with the bypass on, the API must not
-  be reachable unauthenticated, or dropping a header defeats the feature.
+* No caller is exempted by configuration; a permitted infrastructure read is a PDP permit.
+* The documentation states the deployment obligation plainly: before enabling, the infrastructure
+  callers present a token the PAP permits, otherwise order activation and catalog building get
+  `404`.
+* Reads made outside an HTTP request (migrators, TMF notifications, the outbox) are not caller reads
+  and pass through unfiltered.
 
-**Integration test** — `AccessPolicyBypassIT`, parameterized over
-`bypass-unauthenticated` × `anonymous-decision`.
+**Integration test** — `AccessPolicyAnonymousIT` (anonymous verdict, both ways), and AP-21's IT for
+a permitted infrastructure token.
 
 ---
 
@@ -319,7 +339,8 @@ and a broker profile where `general.countHeader` is configured so a total exists
    `206 Partial Content`.
 4. `offset=20`, `offset=40` return the next twenty and the last twenty. Pages neither overlap nor
    skip. `offset=60` returns an empty array and `200`.
-5. The provider, through the owner exemption, pages the same collection and sees 100 in five pages.
+5. The provider, permitted by the policies' owner clause, pages the same collection and sees 100 in
+   five pages.
 
 **Alternative flows.**
 * **Past the scan bound.** The match set exceeds `max-scan`: `X-Total-Count` and `last` are omitted

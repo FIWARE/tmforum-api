@@ -23,7 +23,7 @@ public record ValidationRequest(Map<String, Object> policy, JsonInput jsonInput)
 			Subject subject) {
 		Objects.requireNonNull(subject, "subject");
 		RequestSubject requestSubject = new RequestSubject(subject.identity(),
-				Map.of(VC_CLAIMS_KEY, presentedCredentials(subject)));
+				Map.of(VC_CLAIMS_KEY, presentedCredentials(subject)), subject.token());
 		return new ValidationRequest(policy,
 				new JsonInput(new Payload(scope, PROTOCOL, action, resource), requestSubject));
 	}
@@ -48,17 +48,16 @@ public record ValidationRequest(Map<String, Object> policy, JsonInput jsonInput)
 	public record Payload(String scope, String protocol, String action, Resource resource) {
 	}
 
+	/** {@code entity} is the governed entity whole, as {@code GET} returns it without {@code fields}. */
 	@JsonInclude(JsonInclude.Include.NON_NULL)
-	public record Resource(String type, String id, String catalog, List<String> category,
-			List<RelatedParty> relatedParty) {
+	public record Resource(String type, String id, Map<String, Object> entity) {
 	}
 
+	/**
+	 * {@code token} is the validated bearer token as presented; it and {@code identity} are absent for an anonymous
+	 * caller.
+	 */
 	@JsonInclude(JsonInclude.Include.NON_NULL)
-	public record RelatedParty(String role, String did) {
-	}
-
-	/** {@code identity} is absent for an anonymous caller. */
-	@JsonInclude(JsonInclude.Include.NON_NULL)
-	public record RequestSubject(String identity, Map<String, Object> claims) {
+	public record RequestSubject(String identity, Map<String, Object> claims, String token) {
 	}
 }
