@@ -109,6 +109,8 @@ Hand the entity's parties to the PDP, so a policy can express the owner exemptio
   `TOKEN_PRESENTED_ATTR` (Boolean, `true` even when the token is then rejected). Add a static
   `tokenPresented(HttpRequest<?>)` returning `Optional<Boolean>` (empty when the filter has not run).
   Extend `SubjectResolutionFilterTest` (parameterized: none, valid, rejected, a `Basic` header).
+  Assert `tokenPresented` per case: `false` for none, `true` for valid and rejected, and `false` for
+  `Basic`, because `bearerToken()` finds no bearer token there, so a `Basic` request is bypassed.
 - `AccessDecision`: add `Source.BYPASS` with factory `bypass(String reason)` (`permitted = true`,
   `policyUid = null`), and `Source.DEFAULT` with factory `defaultDecision(boolean permitted)` for a
   governed entity that carries no policy. Each gets a one-line Javadoc. Update `AccessDecisionTest`
@@ -119,7 +121,7 @@ Hand the entity's parties to the PDP, so a policy can express the owner exemptio
     This keeps today's short-circuit: the first denial is the outcome and stops further PDP calls.
     `get` filters on `AccessDecision::permitted`.
   - Bypass check right after the governed check: `properties.isBypassUnauthenticated()` and
-    `tokenPresented(request) == Optional.of(false)` give `AccessDecision.bypass(...)` with no carrier
+    `tokenPresented(request).equals(Optional.of(false))` give `AccessDecision.bypass(...)` with no carrier
     walk and no PDP call, and the entity is returned unfiltered. Log the bypass at `DEBUG`. AP-18
     hooks the audit at this single outcome point, so leave a one-line comment there.
   - Update the class Javadoc: a tokenless request bypasses while `bypass-unauthenticated` is on.
@@ -177,7 +179,11 @@ Hand the entity's parties to the PDP, so a policy can express the owner exemptio
   (`/access-policy/uc1-product-offering-term.json`): parameterized over `bypass-unauthenticated`
   (`true`/`false`) × the stub's anonymous verdict (`permit(uid, null)` / `deny(uid, null, …)`), with
   requests made without an `Authorization` header. Set the property on the injected
-  `AccessPolicyProperties` and restore it in `@AfterEach`.
+  `AccessPolicyProperties` and restore it in `@AfterEach`. A `@BeforeEach` invalidates the decision
+  cache (`cacheManager.getCache(DecisionCache.CACHE_NAME).invalidateAll()`) and calls `pdp().reset()`,
+  as `AccessPolicyProductOfferingIT` does; each case then applies its own stub rule after the reset.
+  Every bypass-off case has the same DecisionKey (same uid, anonymous subject, same offering), so
+  without this the `deny` case would read the `permit` case's cached verdict.
   - Bypass on: `200` whatever the verdict, and `pdp().requestCount() == 0`.
   - Bypass off: exactly one PDP request with no `identity`, and the status follows the verdict
     (`200`/`404`).
