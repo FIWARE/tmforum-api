@@ -226,6 +226,13 @@ directly**: resolving the `ProductSpecification` behind an offering is an intern
 it through the decorator would make the filter censor its own inputs and hide an offering because
 its specification is restricted from the caller.
 
+The subject is read when `get` is called, on the request thread, through
+`ServerRequestContext.currentRequest()` and `SubjectResolutionFilter.subjectOf(request)`. A request
+without a subject attribute is evaluated as `Subject.ANONYMOUS`. With no current request at all
+(data-migrator, notification handling, the outbox) the read is an infrastructure read and passes
+through unfiltered. A denial is an empty `Mono`, so the controller answers the same `404` as for a
+genuine miss.
+
 Writes pass straight through. The port's write side is untouched; ordering is handled separately
 ([Writes](#writes-ordering-and-quoting)).
 

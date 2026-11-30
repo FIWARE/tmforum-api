@@ -520,11 +520,8 @@ answers `404` on `GET`, can still `DELETE` it. The architecture's own decision m
 among the actions and maps it from the HTTP method, so this is an omission in the build-out, not a
 deliberate non-goal.
 
-`updateWithEvent` has a quieter version of the same shape: it reads the old state through the injected
-`EntityRepository`, which with a decorator in place is the decorator. For a denied entity the old state
-comes back empty, and the code then updates anyway and fires no update event. Today
-`AbstractApiController#patch` 404s before that is reached, so it is latent rather than live — but it is
-one refactor away from being live, and it should be pinned by a test either way.
+The broker publisher reads through `@StorageAdapter` since [AP-08](#ap-08--the-decorator-get-only), so the
+write gate must live in the controller or the decorator's write methods, not in the publisher's reads.
 
 **In scope.**
 * Evaluate the governing policy at scope `catalog` before a `delete` and before an `update`, and
@@ -537,7 +534,6 @@ one refactor away from being live, and it should be pinned by a test either way.
   smallest change and keeps everything in one bean, but it collides with the eventless-write ArchUnit
   rule the same way [AP-08](#ap-08--the-decorator-get-only) does; a read before the write in the
   controller's `delete` is more explicit and matches what `patch` already does. Pick one and record it.
-* A test that `updateWithEvent` cannot write with an empty old state for a denied entity.
 
 **Acceptance criteria.**
 * `DELETE` of a denied entity answers `404` and the entity is still there afterwards.

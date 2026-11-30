@@ -8,6 +8,7 @@ import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.syntax.elements.GivenClassesConjunction;
+import org.fiware.tmforum.accesspolicy.PolicyEnforcingEntityRepository;
 import org.fiware.tmforum.common.notification.EntityEventPublisher;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Named;
@@ -61,6 +62,8 @@ class ControllerStorageBoundaryTest {
 						noClasses().that().resideInAPackage(ALL_PACKAGES)
 								.and().resideOutsideOfPackages(ADAPTER_PACKAGES, POSTGRES_ADAPTER_PACKAGES)
 								.and().doNotImplement(EntityEventPublisher.class)
+								// a pure port decorator: it writes nothing of its own and fires no events
+								.and().doNotHaveFullyQualifiedName(PolicyEnforcingEntityRepository.class.getName())
 								.should().callMethodWhere(eventlessWrites),
 						noModuleClasses().should().dependOnClassesThat().resideInAPackage(NGSI_PACKAGES),
 						// Inert until Step 7 puts storage-postgresql on this module's classpath; product-catalog's

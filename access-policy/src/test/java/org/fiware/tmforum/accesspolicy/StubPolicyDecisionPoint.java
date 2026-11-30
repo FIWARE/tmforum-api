@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -126,6 +127,14 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	/** Counts every request that reached the PDP path, answered or not. */
 	public int requestCount() {
 		return requestCount.get();
+	}
+
+	/** The recorded requests per policy uid and identity; a {@code null} identity is the anonymous subject. */
+	public long requestCount(String policyUid, String identity) {
+		return requests.stream()
+				.filter(request -> Objects.equals(policyUid, policyUid(request))
+						&& Objects.equals(identity, identity(request)))
+				.count();
 	}
 
 	/** The parsed bodies, in arrival order; an unparsable body is not recorded. */

@@ -44,6 +44,14 @@
             <type>test-jar</type>
             <scope>test</scope>
         </dependency>
+        <!-- StubPolicyDecisionPoint for the access-policy ITs -->
+        <dependency>
+            <groupId>org.fiware.tmforum</groupId>
+            <artifactId>access-policy</artifactId>
+            <version>${project.version}</version>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
         <!-- counts the statements GetIssuesOneQueryIT sends to PostgreSQL -->
         <dependency>
             <groupId>io.r2dbc</groupId>

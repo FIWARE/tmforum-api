@@ -1,0 +1,124 @@
+package org.fiware.tmforum.accesspolicy;
+
+import io.micronaut.context.annotation.Primary;
+import io.micronaut.context.annotation.Requires;
+import io.micronaut.http.HttpRequest;
+import io.micronaut.http.context.ServerRequestContext;
+import jakarta.inject.Singleton;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
+import org.fiware.tmforum.storage.EntityRepository;
+import org.fiware.tmforum.storage.PagedResult;
+import org.fiware.tmforum.storage.StorageAdapter;
+import org.fiware.tmforum.storage.query.EntityQuery;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+import java.net.URI;
+import java.util.Optional;
+import java.util.function.Function;
+
+/**
+ * Checks every {@code get} of a governed entity at scope {@code catalog}; a denial is an empty {@code Mono}, so the
+ * controller answers the same {@code 404} as for a genuine miss. A read outside a request (migration, notifications,
+ * outbox) passes through unfiltered, and so do lists and writes until AP-12 and AP-23.
+ */
+@Singleton
+@Primary
+@Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
+public class PolicyEnforcingEntityRepository implements EntityRepository {
+
+	static final String ACTION_READ = "read";
+	private static final String NGSI_LD_ID_PREFIX = "urn:ngsi-ld:";
+	private static final char ID_SEPARATOR = ':';
+
+	private final EntityRepository delegate;
+	private final PolicyCarriers policyCarriers;
+	private final DecisionCache decisionCache;
+	private final AccessPolicyProperties properties;
+
+	public PolicyEnforcingEntityRepository(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
+			DecisionCache decisionCache, AccessPolicyProperties properties) {
+		this.delegate = delegate;
+		this.policyCarriers = policyCarriers;
+		this.decisionCache = decisionCache;
+		this.properties = properties;
+	}
+
+	/** The undecorated adapter, exposed so the wiring can be asserted on a running context. */
+	public EntityRepository getDelegate() {
+		return delegate;
+	}
+
+	@Override
+	public <T> Mono<T> get(URI id, Class<T> entityClass) {
+		// read on the calling thread: the request context is not propagated into the delegate's pipeline
+		Optional<HttpRequest<Object>> request = ServerRequestContext.currentRequest();
+		if (request.isEmpty() || !policyCarriers.isGoverned(entityClass)) {
+			return delegate.get(id, entityClass);
+		}
+		// a request the filter did not run for is anonymous, never unchecked
+		Subject subject = SubjectResolutionFilter.subjectOf(request.get()).orElse(Subject.ANONYMOUS);
+		ValidationRequest.Resource resource = new ValidationRequest.Resource(resourceType(id, entityClass),
+				id.toString(), null, null, null);
+		return delegate.get(id, entityClass).filterWhen(entity -> permits(entity, resource, subject));
+	}
+
+	private Mono<Boolean> permits(Object entity, ValidationRequest.Resource resource, Subject subject) {
+		ResolvedPolicies resolved = policyCarriers.resolve(entity, PolicyScope.CATALOG);
+		if (resolved.isEmpty()) {
+			return Mono.just(properties.getDefaultDecision() == Decision.ALLOW);
+		}
+		// unreadable first: they cost no PDP call and, failing closed, spare every other one
+		Flux<AccessDecision> unreadable = Flux.fromIterable(resolved.unreadable())
+				.map(policy -> policy.decision(properties.isFailOpen()));
+		Flux<AccessDecision> carried = Flux.fromIterable(resolved.policies().entrySet())
+				.concatMap(policy -> decisionCache.decide(policy.getKey(), policy.getValue(),
+						PolicyScope.CATALOG.value(), ACTION_READ, resource, subject));
+		return Flux.concat(unreadable, carried).all(AccessDecision::permitted);
+	}
+
+	/** The {@code <type>} of {@code urn:ngsi-ld:<type>:<id>}, else the class's simple name. */
+	static String resourceType(URI id, Class<?> entityClass) {
+		String value = id.toString();
+		if (value.startsWith(NGSI_LD_ID_PREFIX)) {
+			int end = value.indexOf(ID_SEPARATOR, NGSI_LD_ID_PREFIX.length());
+			if (end > NGSI_LD_ID_PREFIX.length()) {
+				return value.substring(NGSI_LD_ID_PREFIX.length(), end);
+			}
+		}
+		return entityClass.getSimpleName();
+	}
+
+	@Override
+	public <T> Mono<PagedResult<T>> findEntities(Integer offset, Integer limit, Class<T> entityClass,
+			EntityQuery query, String ids, String types) {
+		return delegate.findEntities(offset, limit, entityClass, query, ids, types);
+	}
+
+	@Override
+	public <T> Mono<PagedResult<T>> findEntities(Integer offset, Integer limit, String entityType,
+			Class<T> entityClass, EntityQuery query) {
+		return delegate.findEntities(offset, limit, entityType, entityClass, query);
+	}
+
+	@Override
+	public <T> Mono<PagedResult<T>> findEntitiesPolymorphic(Integer offset, Integer limit, String types,
+			EntityQuery query, String ids, Function<String, Class<? extends T>> typeToClass) {
+		return delegate.findEntitiesPolymorphic(offset, limit, types, query, ids, typeToClass);
+	}
+
+	@Override
+	public <T> Mono<Void> createDomainEntity(T domainEntity) {
+		return delegate.createDomainEntity(domainEntity);
+	}
+
+	@Override
+	public <T> Mono<Void> updateDomainEntity(String id, T domainEntity) {
+		return delegate.updateDomainEntity(id, domainEntity);
+	}
+
+	@Override
+	public Mono<Void> deleteDomainEntity(URI id) {
+		return delegate.deleteDomainEntity(id);
+	}
+}

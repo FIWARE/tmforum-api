@@ -10,7 +10,6 @@ import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.http.uri.UriBuilder;
 import io.micronaut.json.JsonMapper;
-import io.micronaut.json.tree.JsonNode;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
@@ -19,6 +18,7 @@ import reactor.core.publisher.Mono;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.TimeoutException;
 
 /**
@@ -81,21 +81,19 @@ public class PolicyDecisionPoint {
 		return AccessDecision.policy(answer.permitted(), answer.reason(), policyUid);
 	}
 
-	// read as a tree, since binding would coerce a "true" string and default a missing permitted to a policy denial
+	// a map, since binding would coerce a "true" string and default a missing permitted to a policy denial;
+	// not Micronaut's JsonNode, which the application's mapper cannot bind
 	private PdpResponse parse(String body) {
-		JsonNode tree;
+		Map<?, ?> answer;
 		try {
-			tree = jsonMapper.readValue(body, JsonNode.class);
+			answer = jsonMapper.readValue(body, Map.class);
 		} catch (IOException | RuntimeException e) {
 			throw new UnusableAnswer(UNPARSABLE);
 		}
-		JsonNode permitted = tree != null && tree.isObject() ? tree.get(PERMITTED_FIELD) : null;
-		if (permitted == null || !permitted.isBoolean()) {
+		if (answer == null || !(answer.get(PERMITTED_FIELD) instanceof Boolean permitted)) {
 			throw new UnusableAnswer(UNPARSABLE);
 		}
-		JsonNode reason = tree.get(REASON_FIELD);
-		return new PdpResponse(permitted.getBooleanValue(),
-				reason != null && reason.isString() ? reason.getStringValue() : null);
+		return new PdpResponse(permitted, answer.get(REASON_FIELD) instanceof String reason ? reason : null);
 	}
 
 	private AccessDecision failure(String policyUid, String reason) {
