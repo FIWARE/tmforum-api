@@ -8,9 +8,11 @@ import io.micronaut.http.MediaType;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.exceptions.HttpClientException;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.jackson.databind.JacksonDatabindMapper;
 import io.micronaut.json.JsonMapper;
 import org.fiware.tmforum.accesspolicy.AccessDecision.Source;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -19,6 +21,7 @@ import org.mockito.ArgumentCaptor;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.Map;
@@ -46,6 +49,8 @@ class PolicyDecisionPointTest {
 	private static final Duration PDP_TIMEOUT = Duration.ofMillis(250);
 	private static final ValidationRequest REQUEST = new ValidationRequest(Map.of("uid", POLICY_UID), null);
 	private static final JsonMapper JSON_MAPPER = JsonMapper.createDefault();
+	/** Like the application's mapper, it has no binding for Micronaut's own JSON tree. */
+	private static final JsonMapper BARE_MAPPER = new JacksonDatabindMapper(new ObjectMapper());
 
 	private final HttpClient httpClient = mock(HttpClient.class);
 
@@ -54,12 +59,16 @@ class PolicyDecisionPointTest {
 	}
 
 	private PolicyDecisionPoint pdp(String url, String path, boolean failOpen) {
+		return pdp(url, path, failOpen, JSON_MAPPER);
+	}
+
+	private PolicyDecisionPoint pdp(String url, String path, boolean failOpen, JsonMapper jsonMapper) {
 		AccessPolicyProperties properties = new AccessPolicyProperties();
 		properties.setFailOpen(failOpen);
 		properties.getPdp().setUrl(url);
 		properties.getPdp().setPath(path);
 		properties.getPdp().setTimeout(PDP_TIMEOUT);
-		return new PolicyDecisionPoint(properties, httpClient, JSON_MAPPER);
+		return new PolicyDecisionPoint(properties, httpClient, jsonMapper);
 	}
 
 	private void answer(Supplier<Publisher<HttpResponse<String>>> answer) {
@@ -125,22 +134,27 @@ class PolicyDecisionPointTest {
 	}
 
 	private static Stream<Arguments> verdicts() {
-		return Stream.of(
+		Stream<Arguments> verdicts = Stream.of(
 				Arguments.of("{\"permitted\":true,\"reason\":\"member of the catalog's party\"}", true,
 						"member of the catalog's party"),
 				Arguments.of("{\"permitted\":false,\"reason\":\"no matching credential\"}", false,
 						"no matching credential"),
 				Arguments.of("{\"permitted\":false}", false, null),
 				Arguments.of("{\"permitted\":true,\"reason\":42}", true, null));
+		return verdicts.flatMap(verdict -> Stream.of(Named.of("default mapper", JSON_MAPPER),
+				Named.of("bare mapper", BARE_MAPPER)).map(mapper -> {
+			Object[] values = verdict.get();
+			return Arguments.of(values[0], values[1], values[2], mapper);
+		}));
 	}
 
 	@DisplayName("A 200 answer with a boolean permitted is the policy's verdict, whatever fail-open says.")
-	@ParameterizedTest(name = "{0}")
+	@ParameterizedTest(name = "{0}, {3}")
 	@MethodSource("verdicts")
-	void verdictIsPassedOn(String body, boolean permitted, String reason) {
+	void verdictIsPassedOn(String body, boolean permitted, String reason, JsonMapper jsonMapper) {
 		answer(status(HttpStatus.OK, body));
 
-		StepVerifier.create(pdp(PDP_URL, !permitted).decide(POLICY_UID, REQUEST))
+		StepVerifier.create(pdp(PDP_URL, PDP_PATH, !permitted, jsonMapper).decide(POLICY_UID, REQUEST))
 				.expectNext(new AccessDecision(permitted, reason, POLICY_UID, Source.POLICY))
 				.verifyComplete();
 	}
