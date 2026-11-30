@@ -11,10 +11,8 @@ import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mockito.ArgumentCaptor;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
@@ -25,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -114,17 +113,16 @@ class PolicyEnforcingEntityRepositoryTest {
 				subject), call);
 	}
 
-	private static <T> T withoutSubject(Supplier<T> call) {
-		return ServerRequestContext.with(HttpRequest.GET(PATH), call);
-	}
-
 	private Mono<Offering> getAsConsumer() {
 		return asSubject(CONSUMER, () -> repository.get(ID, Offering.class));
 	}
 
 	private void carries(String uid, Map<String, Object> policy) {
-		when(policyCarriers.resolve(ENTITY, PolicyScope.CATALOG))
-				.thenReturn(new ResolvedPolicies(Map.of(uid, policy), List.of()));
+		resolves(new ResolvedPolicies(Map.of(uid, policy), List.of()));
+	}
+
+	private void resolves(ResolvedPolicies policies) {
+		when(policyCarriers.resolve(ENTITY, PolicyScope.CATALOG)).thenReturn(policies);
 	}
 
 	private void decides(String uid, boolean permitted) {
@@ -175,10 +173,16 @@ class PolicyEnforcingEntityRepositoryTest {
 		verifyNoInteractions(decisionCache);
 	}
 
-	@ParameterizedTest
-	@EnumSource(Decision.class)
-	void noPoliciesAppliesDefaultDecision(Decision defaultDecision) {
+	static Stream<Arguments> defaultDecisions() {
+		return Stream.of(Decision.values()).flatMap(decision -> Stream.of(true, false)
+				.map(failOpen -> Arguments.of(decision, failOpen)));
+	}
+
+	@ParameterizedTest(name = "default {0}, fail-open {1}")
+	@MethodSource("defaultDecisions")
+	void noPoliciesAppliesDefaultDecision(Decision defaultDecision, boolean failOpen) {
 		properties.setDefaultDecision(defaultDecision);
+		properties.setFailOpen(failOpen);
 		when(policyCarriers.resolve(ENTITY, PolicyScope.CATALOG)).thenReturn(ResolvedPolicies.NONE);
 
 		expect(getAsConsumer(), defaultDecision == Decision.ALLOW);
@@ -193,21 +197,6 @@ class PolicyEnforcingEntityRepositoryTest {
 		decides(FIRST_UID, permitted);
 
 		expect(getAsConsumer(), permitted);
-	}
-
-	@Test
-	void firstDenialSkipsRemainingPolicies() {
-		Map<String, Map<String, Object>> policies = new LinkedHashMap<>();
-		policies.put(FIRST_UID, FIRST_POLICY);
-		policies.put(SECOND_UID, SECOND_POLICY);
-		when(policyCarriers.resolve(ENTITY, PolicyScope.CATALOG))
-				.thenReturn(new ResolvedPolicies(policies, List.of()));
-		decides(FIRST_UID, false);
-		decides(SECOND_UID, true);
-
-		expect(getAsConsumer(), false);
-
-		verify(decisionCache, never()).decide(eq(SECOND_UID), any(), any(), any(), any(), any());
 	}
 
 	static Stream<Arguments> unreadableOnly() {
@@ -244,30 +233,119 @@ class PolicyEnforcingEntityRepositoryTest {
 		verify(decisionCache, times(failOpen ? 1 : 0)).decide(any(), any(), any(), any(), any(), any());
 	}
 
-	static Stream<Arguments> subjects() {
+	/** How the request reached the repository; every kind but a valid token is anonymous. */
+	static Stream<Arguments> requestKinds() {
 		return Stream.of(
-				Arguments.of(Named.of("resolved subject",
-						(Function<Supplier<Mono<Offering>>, Mono<Offering>>) call -> asSubject(CONSUMER, call)),
-						CONSUMER),
-				Arguments.of(Named.of("no subject attribute",
-						(Function<Supplier<Mono<Offering>>, Mono<Offering>>) PolicyEnforcingEntityRepositoryTest::withoutSubject),
+				Arguments.of(Named.of("no token", HttpRequest.GET(PATH)
+						.setAttribute(SubjectResolutionFilter.SUBJECT_ATTR, Subject.ANONYMOUS)), Subject.ANONYMOUS),
+				Arguments.of(Named.of("rejected token", HttpRequest.GET(PATH).bearerAuth(TestTokens.UNVALIDATED_TOKEN)
+						.setAttribute(SubjectResolutionFilter.SUBJECT_ATTR, Subject.ANONYMOUS)), Subject.ANONYMOUS),
+				Arguments.of(Named.of("valid token", HttpRequest.GET(PATH).bearerAuth(TestTokens.UNVALIDATED_TOKEN)
+						.setAttribute(SubjectResolutionFilter.SUBJECT_ATTR, CONSUMER)), CONSUMER),
+				Arguments.of(Named.of("filter not run", HttpRequest.GET(PATH).bearerAuth(TestTokens.UNVALIDATED_TOKEN)),
 						Subject.ANONYMOUS));
 	}
 
+	/** Verdicts of the three carried policies, in carrying order. */
+	static Stream<List<Boolean>> verdicts() {
+		return Stream.of(List.of(true, true, true), List.of(true, false, true), List.of(false, true, true));
+	}
+
+	static Stream<Arguments> requestKindsAndVerdicts() {
+		return requestKinds().flatMap(kind -> verdicts().map(verdicts -> Arguments.of(kind.get()[0], kind.get()[1],
+				verdicts)));
+	}
+
+	@ParameterizedTest(name = "{0}, verdicts {2}")
+	@MethodSource("requestKindsAndVerdicts")
+	void asksPdpPerPolicyUntilFirstDenial(HttpRequest<?> request, Subject expectedSubject, List<Boolean> verdicts)
+			throws IOException {
+		Map<String, Map<String, Object>> policies = new LinkedHashMap<>();
+		for (int i = 0; i < verdicts.size(); i++) {
+			policies.put(uid(i), Map.of("odrl:uid", uid(i)));
+			decides(uid(i), verdicts.get(i));
+		}
+		when(policyCarriers.resolve(ENTITY, PolicyScope.CATALOG))
+				.thenReturn(new ResolvedPolicies(policies, List.of()));
+		int firstDenial = verdicts.indexOf(false);
+		int asked = firstDenial < 0 ? verdicts.size() : firstDenial + 1;
+
+		expect(ServerRequestContext.with(request, (Supplier<Mono<Offering>>) () -> repository.get(ID, Offering.class)),
+				firstDenial < 0);
+
+		ValidationRequest.Resource resource = new ValidationRequest.Resource(TYPE, ID.toString(),
+				JSON_MAPPER.readValue(JSON_MAPPER.writeValueAsBytes(VIEW), Map.class));
+		for (int i = 0; i < verdicts.size(); i++) {
+			verify(decisionCache, times(i < asked ? 1 : 0)).decide(eq(uid(i)), eq(policies.get(uid(i))),
+					eq(PolicyScope.CATALOG.value()), eq(PolicyEnforcingEntityRepository.ACTION_READ), eq(resource),
+					eq(expectedSubject));
+		}
+		verify(decisionCache, times(asked)).decide(any(), any(), any(), any(), any(), any());
+	}
+
+	private static String uid(int index) {
+		return "urn:policy:" + index;
+	}
+
+	/** One entity setup each, named after the outcome {@code decide} should report. */
+	static Stream<Arguments> outcomes() {
+		return Stream.of(
+				Arguments.of(Named.of("no policy, default allow", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
+					t.properties.setDefaultDecision(Decision.ALLOW);
+					t.resolves(ResolvedPolicies.NONE);
+				}), AccessDecision.Source.DEFAULT, true, null),
+				Arguments.of(Named.of("no policy, default deny", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
+					t.properties.setDefaultDecision(Decision.DENY);
+					t.resolves(ResolvedPolicies.NONE);
+				}), AccessDecision.Source.DEFAULT, false, null),
+				Arguments.of(Named.of("no view", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
+					when(t.views.find(Offering.class)).thenReturn(Optional.empty());
+					t.carries(FIRST_UID, FIRST_POLICY);
+				}), AccessDecision.Source.ENTITY_UNRENDERABLE, false, null),
+				Arguments.of(Named.of("unreadable, fail-closed", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
+					t.resolves(new ResolvedPolicies(Map.of(FIRST_UID, FIRST_POLICY), List.of(UNREADABLE)));
+					t.decides(FIRST_UID, true);
+				}), AccessDecision.Source.UNREADABLE_POLICY, false, null),
+				Arguments.of(Named.of("unreadable, fail-open", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
+					t.properties.setFailOpen(true);
+					t.resolves(new ResolvedPolicies(Map.of(), List.of(UNREADABLE)));
+				}), AccessDecision.Source.UNREADABLE_POLICY, true, null),
+				Arguments.of(Named.of("PDP failure", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
+					t.carries(FIRST_UID, FIRST_POLICY);
+					when(t.decisionCache.decide(eq(FIRST_UID), any(), anyString(), anyString(), any(), any()))
+							.thenReturn(Mono.just(AccessDecision.failure(FIRST_UID, "timeout", false)));
+				}), AccessDecision.Source.PDP_FAILURE, false, FIRST_UID),
+				Arguments.of(Named.of("first denial", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
+					Map<String, Map<String, Object>> policies = new LinkedHashMap<>();
+					policies.put(FIRST_UID, FIRST_POLICY);
+					policies.put(SECOND_UID, SECOND_POLICY);
+					t.resolves(new ResolvedPolicies(policies, List.of()));
+					t.decides(FIRST_UID, false);
+					t.decides(SECOND_UID, true);
+				}), AccessDecision.Source.POLICY, false, FIRST_UID),
+				Arguments.of(Named.of("all permit", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
+					Map<String, Map<String, Object>> policies = new LinkedHashMap<>();
+					policies.put(FIRST_UID, FIRST_POLICY);
+					policies.put(SECOND_UID, SECOND_POLICY);
+					t.resolves(new ResolvedPolicies(policies, List.of()));
+					t.decides(FIRST_UID, true);
+					t.decides(SECOND_UID, true);
+				}), AccessDecision.Source.POLICY, true, SECOND_UID));
+	}
+
 	@ParameterizedTest(name = "{0}")
-	@MethodSource("subjects")
-	void decidesAtCatalogReadForRequestSubject(Function<Supplier<Mono<Offering>>, Mono<Offering>> request,
-			Subject expected) throws IOException {
-		carries(FIRST_UID, FIRST_POLICY);
-		decides(FIRST_UID, true);
+	@MethodSource("outcomes")
+	void decideReportsOneOutcome(Consumer<PolicyEnforcingEntityRepositoryTest> setup, AccessDecision.Source source,
+			boolean permitted, String policyUid) {
+		setup.accept(this);
 
-		expect(request.apply(() -> repository.get(ID, Offering.class)), true);
-
-		ArgumentCaptor<ValidationRequest.Resource> resource = ArgumentCaptor.forClass(ValidationRequest.Resource.class);
-		verify(decisionCache).decide(eq(FIRST_UID), eq(FIRST_POLICY), eq(PolicyScope.CATALOG.value()),
-				eq(PolicyEnforcingEntityRepository.ACTION_READ), resource.capture(), eq(expected));
-		assertEquals(new ValidationRequest.Resource(TYPE, ID.toString(),
-				JSON_MAPPER.readValue(JSON_MAPPER.writeValueAsBytes(VIEW), Map.class)), resource.getValue());
+		StepVerifier.create(repository.decide(ENTITY, TYPE, ID, CONSUMER))
+				.assertNext(decision -> {
+					assertEquals(source, decision.source());
+					assertEquals(permitted, decision.permitted());
+					assertEquals(policyUid, decision.policyUid());
+				})
+				.verifyComplete();
 	}
 
 	/** A broken renderer setup: no view, a throwing view, or a throwing mapper. */

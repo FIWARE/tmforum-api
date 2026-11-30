@@ -27,6 +27,11 @@ public record AccessDecision(boolean permitted, String reason, String policyUid,
 		return new AccessDecision(failOpen, reason, policyUid, Source.UNREADABLE_POLICY);
 	}
 
+	/** A governed entity that carries no policy, so {@code default-decision} applies and the PDP is never asked. */
+	public static AccessDecision defaultDecision(boolean permitted) {
+		return new AccessDecision(permitted, null, null, Source.DEFAULT);
+	}
+
 	/** A governed entity that could not be rendered for the PDP: a code defect, so it never permits. */
 	public static AccessDecision entityUnrenderable(String reason) {
 		return new AccessDecision(false, reason, null, Source.ENTITY_UNRENDERABLE);
@@ -36,6 +41,7 @@ public record AccessDecision(boolean permitted, String reason, String policyUid,
 		POLICY,
 		PDP_FAILURE,
 		UNREADABLE_POLICY,
-		ENTITY_UNRENDERABLE
+		ENTITY_UNRENDERABLE,
+		DEFAULT
 	}
 }
