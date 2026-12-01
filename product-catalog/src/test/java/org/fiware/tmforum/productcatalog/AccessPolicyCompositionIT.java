@@ -55,6 +55,7 @@ import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.UC1_ACCE
 import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.fixture;
 import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.party;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -222,10 +223,16 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 		String offeringId = createOffering(specificationId, false);
 		pdp().permitEntity(OWNER_POLICY_UID, offeringId, IDENTITY_A);
 
-		assertEquals(HttpStatus.NOT_FOUND, get(specificationPath(specificationId), Caller.A).getStatus(),
-				"A must not find B's specification.");
 		assertEquals(HttpStatus.OK, get(offeringPath(offeringId), Caller.A).getStatus(),
 				"The inherited policy, evaluated against A's offering, must admit A.");
+		// the default decision admits a read with no policy, so only the forwarded request shows the walk kept P
+		List<String> forwarded = pdp().forwardedEntityIds(OWNER_POLICY_UID, IDENTITY_A);
+		assertTrue(forwarded.contains(offeringId),
+				"The inherited policy must reach the PDP with the offering as the entity: " + forwarded);
+		assertFalse(forwarded.contains(specificationId),
+				"The offering read must not forward the specification that carries the policy: " + forwarded);
+		assertEquals(HttpStatus.NOT_FOUND, get(specificationPath(specificationId), Caller.A).getStatus(),
+				"A must not find B's specification.");
 		assertEquals(HttpStatus.OK, get(specificationPath(specificationId), Caller.B).getStatus(),
 				"B must read its own specification.");
 		// B, the spec's owner, on the offering needs the spec's relatedParty resolved, which is the PAP's job, not

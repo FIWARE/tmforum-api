@@ -261,6 +261,8 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
      `ProductOffering` has no `relatedParty`, so the stub's `permitEntity(P, offeringId, identityA)` (added to the
      access-policy test-jar) stands in for "the offering is A's". `identityA` reading the spec itself gets `404`, but
      reading the offering gets `200` (the inherited P is evaluated against the offering), and `identityB` reads the spec.
+     Since the default decision admits a read with no policy, the `200` alone would also pass if the walk lost P, so
+     the case also asserts the stub's `forwardedEntityIds(P, identityA)` holds the offering's id and not the spec's.
      What `identityB` reads on the offering depends on the PAP resolving the spec's related party (case 3) and is
      not asserted.
      This is a behaviour check

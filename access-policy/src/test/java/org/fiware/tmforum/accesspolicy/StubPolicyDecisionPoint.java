@@ -168,6 +168,15 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 				.count();
 	}
 
+	/** The {@code id}s of the entities forwarded with {@code policyUid} for {@code identity}, in arrival order. */
+	public List<String> forwardedEntityIds(String policyUid, String identity) {
+		return requests.stream()
+				.filter(request -> Objects.equals(policyUid, policyUid(request))
+						&& Objects.equals(identity, identity(request)))
+				.map(StubPolicyDecisionPoint::entityId)
+				.toList();
+	}
+
 	/** The parsed bodies, in arrival order; an unparsable body is not recorded. */
 	public List<Map<String, Object>> requests() {
 		return List.copyOf(requests);
@@ -226,6 +235,10 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		return stringAt(request, JSON_INPUT_FIELD, SUBJECT_FIELD, IDENTITY_FIELD);
 	}
 
+	private static String entityId(Map<String, Object> request) {
+		return stringAt(request, JSON_INPUT_FIELD, PAYLOAD_FIELD, RESOURCE_FIELD, ENTITY_FIELD, ENTITY_ID_FIELD);
+	}
+
 	private static List<?> relatedParties(Map<String, Object> request) {
 		return valueAt(request, JSON_INPUT_FIELD, PAYLOAD_FIELD, RESOURCE_FIELD, ENTITY_FIELD, RELATED_PARTY_FIELD)
 				instanceof List<?> parties ? parties : List.of();
@@ -282,9 +295,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		if (relatedPartyRules.stream().anyMatch(rule -> rule.matches(policyUid, identity, parties))) {
 			return new Answer(true, null);
 		}
-		String entityId = stringAt(request, JSON_INPUT_FIELD, PAYLOAD_FIELD, RESOURCE_FIELD, ENTITY_FIELD,
-				ENTITY_ID_FIELD);
-		if (entityRules.contains(new EntityRule(policyUid, entityId, identity))) {
+		if (entityRules.contains(new EntityRule(policyUid, entityId(request), identity))) {
 			return new Answer(true, null);
 		}
 		return rules.getOrDefault(new RuleKey(policyUid, identity), defaultAnswer.get());

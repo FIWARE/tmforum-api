@@ -283,6 +283,17 @@ class StubPolicyDecisionPointTest {
 	}
 
 	@Test
+	void reportsTheForwardedEntitiesPerPolicyAndIdentity() throws Exception {
+		post(entityRequest(POLICY_UID, IDENTITY, ENTITY_ID));
+		post(entityRequest(POLICY_UID, OTHER_IDENTITY, OTHER_ENTITY_ID));
+		post(entityRequest(OTHER_POLICY_UID, IDENTITY, OTHER_ENTITY_ID));
+		post(entityRequest(POLICY_UID, IDENTITY, OTHER_ENTITY_ID));
+
+		assertEquals(List.of(ENTITY_ID, OTHER_ENTITY_ID), stub.forwardedEntityIds(POLICY_UID, IDENTITY));
+		assertEquals(List.of(), stub.forwardedEntityIds(OTHER_POLICY_UID, OTHER_IDENTITY));
+	}
+
+	@Test
 	void resetDropsRulesAndRequests() throws Exception {
 		stub.permit(POLICY_UID, IDENTITY).defaultAnswer(true)
 				.permitRelatedParty(OTHER_POLICY_UID, PROVIDER, PROVIDER_PARTY, IDENTITY);
