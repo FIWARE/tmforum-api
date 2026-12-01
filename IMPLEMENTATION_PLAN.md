@@ -129,7 +129,11 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
     carries a policy P. Make the decorator deny the child by putting a denying decision for P into the context's
     `decisions` cache (or a stub PDP that denies everything). Then resolve the context's `PolicyResolver` bean for
     the root inside a `ServerRequestContext` holding a subject, and assert that P comes back. Through the decorator,
-    the child read would be empty and P would be missing. Also assert
+    the child read would be empty and P would be missing. This test is **the** regression guard for the wiring, so
+    pin two things that make a misrouted read observable: subscribe (`block()`) inside the
+    `ServerRequestContext.with(...)` scope, and have `StubAdapter#get` emit synchronously (`Mono.just`, no
+    `subscribeOn`/delay). The decorator reads `ServerRequestContext.currentRequest()` when its `get` runs, so only a
+    same-thread emission lets a misrouted `decorator.get(child)` see the request and filter. Also assert
     `assertSame(context.getBean(EntityRepository.class, Qualifiers.byStereotype(StorageAdapter.class)),
     resolver.getDelegate())` and `assertNotSame(context.getBean(EntityRepository.class), resolver.getDelegate())`.
   - `ProductOfferingPolicyCarrierTest`, `ProductSpecificationPolicyCarrierTest`: parameterized `composedOf` cases
@@ -161,6 +165,13 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
   `all-in-one` and `data-migrator` if listed). TTL `expire-after-write: ${access-policy.decision-ttl:60s}`, so a policy
   change and its decision age out together and no new property is added. In-memory gets the same `maximumSize` as
   `decisions`, and redis gets the same `value-serializer` as `decisions`.
+- `access-policy/src/test/java/org/fiware/tmforum/accesspolicy/TestCaches.java`: `CompositionCache` is `@Context`
+  and fails startup without its cache, and the programmatic contexts of `access-policy`'s own tests are not reached
+  by the YAML sweep. Replace `DECISIONS` with one map holding both caches (e.g. `ENABLED_CACHES`, same
+  `maximum-size` for `policy-compositions`) and switch every user to it: `PolicyEnforcingEntityRepositoryContextTest`,
+  `SubjectResolutionFilterContextTest`, `PolicyDecisionPointHttpTest`, `HttpJwkSetProviderHttpTest`,
+  `PolicyCarriersTest`, `AccessPolicyPropertiesTest`, `DecisionCacheTest` (and every context `GateProbes` builds).
+  Update its class Javadoc to name both caches. Contexts in other modules read YAML only, so the sweep covers them.
 - Docs: in `doc/access-policies/ARCHITECTURE.md`, replace the Caching table row. Its current text ("an entity write
   passes through the same process, so a direct eviction is available") is only true for `all-in-one`. New row: key
   "composed entity id (one node per entry)". Invalidation: "TTL `decision-ttl`; evicted at once by a write through
@@ -196,12 +207,15 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
   3. **Criterion 4, owner:** the service spec's policy is permitted by the stub for the owner identity
      (`permit(uid, ownerIdentity)` or `permitRelatedParty` over the offering's `relatedParty`). The owner reads the
      offering (`200`), and another identity gets `404`.
-  4. **The walk reads through the delegate** (name the test after the bug, e.g.
+  4. **A restricted spec still passes its policy on** (e.g.
      `restrictedSpecificationStaysResolvableToTheWalk`). A relatedParty-constrained policy P sits on the product spec,
      and the stub uses `permitRelatedParty(P, role, partyA, identityA)`. The spec's `relatedParty` is party B and the
      offering's is party A. `identityA` reading the spec itself gets `404` (the forwarded spec is B's), but reading the
-     offering gets `200` (the forwarded offering is A's, and the inherited P permits it). Had the walk gone through the
-     decorator, the spec read would have been denied and the offering would answer `404`.
+     offering gets `200` (the forwarded offering is A's, and the inherited P permits it). This is a behaviour check
+     (the inherited P is evaluated against the offering), **not** the wiring guard: the resolver runs on whatever
+     thread the delegate emits on, where a misrouted decorator read usually sees no request and passes through, so
+     this IT cannot reliably catch a walk through the decorator. The regression guard is step 2's
+     `compositionWalkReadsThroughTheDelegateNotTheDecorator`.
   5. **Union:** the offering's own permitted policy plus the inherited denied one is `404`. With both permitted it is
      `200`, and the stub saw both uids.
   6. **Eviction:** updating the service spec's policy (through `EntityRepository#updateDomainEntity`) changes the
