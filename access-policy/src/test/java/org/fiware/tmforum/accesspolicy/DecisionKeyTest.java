@@ -150,6 +150,46 @@ class DecisionKeyTest {
 		assertNotEquals(base.key(), base.withResource(other).key());
 	}
 
+	private static Map<String, Object> policyWith(Map<String, Object> constraintExtras, Map<String, Object> topExtras) {
+		Map<String, Object> constraint = new LinkedHashMap<>(Map.of("leftOperand", "vc:country", "rightOperand", "DE"));
+		constraint.putAll(constraintExtras);
+		Map<String, Object> policy = new LinkedHashMap<>(Map.of("permission",
+				List.of(Map.of("action", "read", "constraint", constraint))));
+		policy.putAll(topExtras);
+		return policy;
+	}
+
+	private static Map<String, Object> nullValued(String key) {
+		Map<String, Object> entry = new LinkedHashMap<>();
+		entry.put(key, null);
+		return entry;
+	}
+
+	private static Stream<Arguments> policyVariants() {
+		Map<String, Object> plain = policyWith(Map.of(), Map.of());
+		return Stream.of(
+				Arguments.of("a top-level null entry and its absence", policyWith(Map.of(), nullValued("profile")),
+						plain, true),
+				Arguments.of("a nested null entry and its absence", policyWith(nullValued("unit"), Map.of()), plain,
+						true),
+				Arguments.of("an Integer and a Long", policyWith(Map.of("unit", 5), Map.of()),
+						policyWith(Map.of("unit", 5L), Map.of()), true),
+				Arguments.of("an array and a list", policyWith(Map.of("unit", new String[]{"a", "b"}), Map.of()),
+						policyWith(Map.of("unit", List.of("a", "b")), Map.of()), true),
+				Arguments.of("an empty list and its absence", policyWith(Map.of("unit", List.of()), Map.of()), plain,
+						false),
+				Arguments.of("a null list element and a missing one",
+						policyWith(Map.of("unit", Arrays.asList("a", null)), Map.of()),
+						policyWith(Map.of("unit", List.of("a")), Map.of()), false));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("policyVariants")
+	void onlyACanonicallyDifferentPolicyChangesTheKey(String description, Map<String, Object> policy,
+			Map<String, Object> other, boolean sameKey) {
+		assertEquals(sameKey, base(policy).key().equals(base(other).key()));
+	}
+
 	private static Stream<Arguments> sparseInputs() {
 		return Stream.of(
 				Arguments.of("anonymous subject", new Input(UID, RESOURCE_POLICY, SCOPE, ACTION, RESOURCE,
