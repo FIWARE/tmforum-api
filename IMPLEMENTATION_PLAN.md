@@ -9,6 +9,12 @@ each walked node by id. `PolicyEnforcingEntityRepository` switches from `policyC
 the resolver. Lists still pass through until AP-12, so everything here is observable on `get` (read by id).
 
 ## Design decisions (apply to every step)
+- **HARD RULE (wistefan, PR #14): policy evaluation belongs to the ODRL-PAP.** tmforum-api forwards only the
+  caller's token (subject) and the entity being read to the PAP, for every policy, own and inherited alike. It never
+  evaluates a policy itself, never resolves a `relatedParty` (or anything else) on a policy's behalf, and never adds
+  the carrier of an inherited policy to the request. If a policy needs a related party of a composed entity (e.g. the
+  `ProductSpecification`'s provider for an offering's read), the PAP resolves it. No step may move evaluation, or
+  any part of it, into tmforum-api.
 - **No domain types in `access-policy`.** The carrier SPI says what an entity is composed of:
   `PolicyCarrier#composedOf(T)` returns `List<ComposedReference>`, default `List.of()`.
   `ComposedReference(String id, Class<?> type)` is a new public record in `access-policy`.
@@ -243,14 +249,23 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
      `odrl:uid` with different bodies. The read is `404` (fail closed), the stub receives no request for that uid, and
      one `ERROR` line names both sources (offering term location and `<serviceSpecId>#…`), captured with logback
      `ListAppender` as `AccessPolicyWriteDenialIT` does.
-  3. **Criterion 4, owner:** the service spec's policy is permitted by the stub for the owner identity
-     (`permit(uid, ownerIdentity)` or `permitRelatedParty` over the offering's `relatedParty`). The owner reads the
-     offering (`200`), and another identity gets `404`.
+  3. **Criterion 4, owner: the PAP's responsibility (hard rule above).** tmforum-api forwards the token and the
+     offering for the inherited policy, as for any other. Admitting the spec's owner to the spec's offerings means
+     resolving the spec's `relatedParty` from the offering, and that is the PAP's job, not tmforum-api's. There is no
+     owner case in this IT: the stub PDP does not resolve related parties, so any assertion on B's offering read would
+     test the stub, not tmforum-api. Case 4 pins what tmforum-api owns: the inherited policy reaches the PDP with
+     the offering as the forwarded entity.
   4. **A restricted spec still passes its policy on** (e.g.
      `restrictedSpecificationStaysResolvableToTheWalk`). A relatedParty-constrained policy P sits on the product spec,
-     and the stub uses `permitRelatedParty(P, role, partyA, identityA)`. The spec's `relatedParty` is party B and the
-     offering's is party A. `identityA` reading the spec itself gets `404` (the forwarded spec is B's), but reading the
-     offering gets `200` (the forwarded offering is A's, and the inherited P permits it). This is a behaviour check
+     whose `relatedParty` is party B, and the stub uses `permitRelatedParty(P, role, partyB, identityB)`. A
+     `ProductOffering` has no `relatedParty`, so the stub's `permitEntity(P, offeringId, identityA)` (added to the
+     access-policy test-jar) stands in for "the offering is A's". `identityA` reading the spec itself gets `404`, but
+     reading the offering gets `200` (the inherited P is evaluated against the offering), and `identityB` reads the spec.
+     Since the default decision admits a read with no policy, the `200` alone would also pass if the walk lost P, so
+     the case also asserts the stub's `forwardedEntityIds(P, identityA)` holds the offering's id and not the spec's.
+     What `identityB` reads on the offering depends on the PAP resolving the spec's related party (case 3) and is
+     not asserted.
+     This is a behaviour check
      (the inherited P is evaluated against the offering), **not** the wiring guard: the resolver runs on whatever
      thread the delegate emits on, where a misrouted decorator read usually sees no request and passes through, so
      this IT cannot reliably catch a walk through the decorator. The regression guard is step 2's
@@ -260,6 +275,9 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
   6. **Eviction:** updating the service spec's policy (through `EntityRepository#updateDomainEntity`) changes the
      offering's outcome on the next read, without waiting for the TTL. This writes through product-catalog's own
      decorator, so it exercises the same-process (`all-in-one`) path only. The test Javadoc says so in one line.
+     The TMForum API path is covered too: an HTTP `PATCH` adding a policy to, or `DELETE` of a policy-carrying,
+     product spec changes the offering's next read (parameterized over both), through the `EntityChangeListener`
+     eviction step 3's review added.
   7. **Dangling reference** (`deletedServiceSpecificationLeavesNoLockout`): the product spec references a
      `ServiceSpecification` that is then deleted through `EntityRepository#deleteDomainEntity`, and nothing else in
      the chain carries a policy. With `fail-open: false`, both the owner and another identity get `200` on the
@@ -278,7 +296,10 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
 - `doc/access-policies/USE_CASES.md` UC-6: change the integration-test line so `AccessPolicyCompositionIT` covers the
   uid-collision case, and say that the depth limit is covered by `PolicyResolverTest`, because production carriers
   cannot build a chain deep enough to reach it.
-- `doc/access-policies/TICKETS.md` AP-11: no scope change. Only note the decision that bundles are not walked.
+- `doc/access-policies/TICKETS.md` AP-11: no scope change. Note the decision that bundles are not walked, and under
+  criterion 4 that an inherited policy is forwarded with the entity being read (the offering), so admitting a spec's
+  owner to its offerings is the PAP's job (the hard rule in "Design decisions"; ARCHITECTURE.md's "The API forwards,
+  the PAP decides"). ARCHITECTURE.md's PDP contract section gets one line saying the same for composed policies.
 - `AGENTS.md`: one line under the `access-policy` entry naming `PolicyResolver` (walk over the `@StorageAdapter`
   delegate), `ComposedReference`/`composedOf`, and the `policy-compositions` cache, which must be configured wherever
   `decisions` is.

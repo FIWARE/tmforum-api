@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -24,8 +25,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * A loopback HTTP PDP answering by {@code (policy uid, subject identity)} rules, and by related-party rules over the
- * forwarded entity, for tests that exercise the real {@link PolicyDecisionPoint}. Exported in the module's test-jar;
+ * A loopback HTTP PDP answering by {@code (policy uid, subject identity)} rules, and by related-party and entity-id
+ * rules over the forwarded entity, for tests that exercise the real {@link PolicyDecisionPoint}. Exported in the module's test-jar;
  * thread-safe.
  */
 public final class StubPolicyDecisionPoint implements AutoCloseable {
@@ -47,6 +48,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	private static final String RELATED_PARTY_FIELD = "relatedParty";
 	private static final String PARTY_ID_FIELD = "id";
 	private static final String ROLE_FIELD = "role";
+	private static final String ENTITY_ID_FIELD = "id";
 	private static final String ID_FIELD = "@id";
 	private static final String PERMITTED_FIELD = "permitted";
 	private static final String REASON_FIELD = "reason";
@@ -65,6 +67,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 	private final Map<RuleKey, Answer> rules = new ConcurrentHashMap<>();
 	private final List<RelatedPartyRule> relatedPartyRules = new CopyOnWriteArrayList<>();
+	private final Set<EntityRule> entityRules = ConcurrentHashMap.newKeySet();
 	private final List<Map<String, Object>> requests = new CopyOnWriteArrayList<>();
 	private final AtomicInteger requestCount = new AtomicInteger();
 	private final AtomicReference<Answer> defaultAnswer = new AtomicReference<>(denyByDefault());
@@ -125,6 +128,15 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		return this;
 	}
 
+	/**
+	 * Permits {@code identity} when the forwarded entity's {@code id} is {@code entityId}; checked before the
+	 * {@code (uid, identity)} rules. Tells apart the entities one inherited policy is evaluated against.
+	 */
+	public StubPolicyDecisionPoint permitEntity(String policyUid, String entityId, String identity) {
+		entityRules.add(new EntityRule(policyUid, entityId, identity));
+		return this;
+	}
+
 	/** The answer to a request no rule matches; denies with {@link #DEFAULT_DENY_REASON} until set. */
 	public StubPolicyDecisionPoint defaultAnswer(boolean permitted) {
 		defaultAnswer.set(permitted ? new Answer(true, null) : denyByDefault());
@@ -156,6 +168,15 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 				.count();
 	}
 
+	/** The {@code id}s of the entities forwarded with {@code policyUid} for {@code identity}, in arrival order. */
+	public List<String> forwardedEntityIds(String policyUid, String identity) {
+		return requests.stream()
+				.filter(request -> Objects.equals(policyUid, policyUid(request))
+						&& Objects.equals(identity, identity(request)))
+				.map(StubPolicyDecisionPoint::entityId)
+				.toList();
+	}
+
 	/** The parsed bodies, in arrival order; an unparsable body is not recorded. */
 	public List<Map<String, Object>> requests() {
 		return List.copyOf(requests);
@@ -170,6 +191,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	public void reset() {
 		rules.clear();
 		relatedPartyRules.clear();
+		entityRules.clear();
 		requests.clear();
 		requestCount.set(0);
 		defaultAnswer.set(denyByDefault());
@@ -211,6 +233,10 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 
 	private static String identity(Map<String, Object> request) {
 		return stringAt(request, JSON_INPUT_FIELD, SUBJECT_FIELD, IDENTITY_FIELD);
+	}
+
+	private static String entityId(Map<String, Object> request) {
+		return stringAt(request, JSON_INPUT_FIELD, PAYLOAD_FIELD, RESOURCE_FIELD, ENTITY_FIELD, ENTITY_ID_FIELD);
 	}
 
 	private static List<?> relatedParties(Map<String, Object> request) {
@@ -269,6 +295,9 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		if (relatedPartyRules.stream().anyMatch(rule -> rule.matches(policyUid, identity, parties))) {
 			return new Answer(true, null);
 		}
+		if (entityRules.contains(new EntityRule(policyUid, entityId(request), identity))) {
+			return new Answer(true, null);
+		}
 		return rules.getOrDefault(new RuleKey(policyUid, identity), defaultAnswer.get());
 	}
 
@@ -302,6 +331,9 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	}
 
 	private record Answer(boolean permitted, String reason) {
+	}
+
+	private record EntityRule(String policyUid, String entityId, String identity) {
 	}
 
 	private record RelatedPartyRule(String policyUid, String role, String partyId, String identity) {

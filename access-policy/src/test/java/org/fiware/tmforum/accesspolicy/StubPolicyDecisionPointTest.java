@@ -39,6 +39,8 @@ class StubPolicyDecisionPointTest {
 	private static final String CUSTOMER = "customer";
 	private static final String PROVIDER_PARTY = "urn:ngsi-ld:organization:provider-a";
 	private static final String CUSTOMER_PARTY = "urn:ngsi-ld:organization:customer-c";
+	private static final String ENTITY_ID = "urn:ngsi-ld:product-offering:a";
+	private static final String OTHER_ENTITY_ID = "urn:ngsi-ld:product-specification:b";
 	private static final String TOKEN = "eyJhbGciOiJSUzI1NiJ9.e30.c2lnbmF0dXJl";
 	private static final int OK = 200;
 
@@ -80,6 +82,10 @@ class StubPolicyDecisionPointTest {
 
 	private static Map<String, Object> ownedRequest(String policyUid, String identity, Object relatedParty) {
 		return request(Map.of("uid", policyUid), identity, null, Map.of("relatedParty", relatedParty));
+	}
+
+	private static Map<String, Object> entityRequest(String policyUid, String identity, String entityId) {
+		return request(Map.of("uid", policyUid), identity, null, Map.of("id", entityId));
 	}
 
 	private static Map<String, Object> party(String id, String role) {
@@ -172,6 +178,37 @@ class StubPolicyDecisionPointTest {
 		assertEquals(permitted(), post(ownedRequest(POLICY_UID, IDENTITY, List.of(party(PROVIDER_PARTY, PROVIDER)))));
 	}
 
+	private static Stream<Arguments> entityLookups() {
+		return Stream.of(
+				Arguments.of("listed entity", entityRequest(POLICY_UID, IDENTITY, ENTITY_ID), permitted()),
+				Arguments.of("other entity", entityRequest(POLICY_UID, IDENTITY, OTHER_ENTITY_ID),
+						denied(StubPolicyDecisionPoint.DEFAULT_DENY_REASON)),
+				Arguments.of("listed entity, other caller", entityRequest(POLICY_UID, OTHER_IDENTITY, ENTITY_ID),
+						denied(StubPolicyDecisionPoint.DEFAULT_DENY_REASON)),
+				Arguments.of("listed entity, other policy", entityRequest(OTHER_POLICY_UID, IDENTITY, ENTITY_ID),
+						denied(DENY_REASON)),
+				Arguments.of("no entity", request(POLICY_UID, IDENTITY),
+						denied(StubPolicyDecisionPoint.DEFAULT_DENY_REASON)));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("entityLookups")
+	void answersByEntityId(String name, Map<String, Object> request, Map<String, Object> expected) throws Exception {
+		stub.permitEntity(POLICY_UID, ENTITY_ID, IDENTITY)
+				.deny(OTHER_POLICY_UID, IDENTITY, DENY_REASON);
+
+		assertEquals(expected, post(request));
+	}
+
+	@Test
+	void resetDropsEntityRules() throws Exception {
+		stub.permitEntity(POLICY_UID, ENTITY_ID, IDENTITY);
+		stub.reset();
+
+		assertEquals(denied(StubPolicyDecisionPoint.DEFAULT_DENY_REASON),
+				post(entityRequest(POLICY_UID, IDENTITY, ENTITY_ID)));
+	}
+
 	private static Stream<Arguments> tokens() {
 		return Stream.of(
 				Arguments.of("token", TOKEN),
@@ -243,6 +280,17 @@ class StubPolicyDecisionPointTest {
 		assertEquals(1, stub.requestCount(POLICY_UID, OTHER_IDENTITY));
 		assertEquals(1, stub.requestCount(POLICY_UID, null));
 		assertEquals(0, stub.requestCount(OTHER_POLICY_UID, IDENTITY));
+	}
+
+	@Test
+	void reportsTheForwardedEntitiesPerPolicyAndIdentity() throws Exception {
+		post(entityRequest(POLICY_UID, IDENTITY, ENTITY_ID));
+		post(entityRequest(POLICY_UID, OTHER_IDENTITY, OTHER_ENTITY_ID));
+		post(entityRequest(OTHER_POLICY_UID, IDENTITY, OTHER_ENTITY_ID));
+		post(entityRequest(POLICY_UID, IDENTITY, OTHER_ENTITY_ID));
+
+		assertEquals(List.of(ENTITY_ID, OTHER_ENTITY_ID), stub.forwardedEntityIds(POLICY_UID, IDENTITY));
+		assertEquals(List.of(), stub.forwardedEntityIds(OTHER_POLICY_UID, OTHER_IDENTITY));
 	}
 
 	@Test
