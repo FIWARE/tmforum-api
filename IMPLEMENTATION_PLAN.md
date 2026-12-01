@@ -149,10 +149,17 @@ is green on the default profile (orion-ld, in-memory), for both parameter values
   where observed, which ticket fixes it). Add the matching branch in the affected base case, so that it asserts
   today's behaviour, and include the constant in the decorator IT's `knownDeviations()` only when `enabled`. Never use
   `@Disabled`/`assumeTrue` to skip it. None is expected: every list and write call passes straight through today.
-- `AGENTS.md`: under Important Files, add one line naming `PolicyEnforcingEntityRepositoryContractIT` (runs the port
-  contract through the decorator, off and on, every storage; ITs must call it inside a request for the decorator to
-  act) and `StorageContractDeviations`. Update the IT count in Key Conventions.
+- `AGENTS.md` (handed to a plan-mode agent, since step agents must not edit it): under Important Files, add one line
+  naming `PolicyEnforcingEntityRepositoryContractIT` (runs the port contract through the decorator, off and on, every
+  storage; ITs must call it inside a request for the decorator to act) and `StorageContractDeviations`. Update the IT
+  count in Key Conventions from 73 to 124 (`git ls-files '*IT.java' | wc -l`).
 - `doc/access-policies/TICKETS.md` AP-10: change it only if a deviation was declared (name it there).
 
 Acceptance: the decorator IT is green on all three storages for both flag values. Any deviation is declared in
 `KnownDeviation`, not skipped. `mvn test -pl product-catalog,storage-api` is green.
+
+Result (2026-12-01): no deviation. The decorator IT ran 200 tests per storage (100 per flag value), 0 failures, on
+`orion-ld`, `scorpio` and `postgresql`; the NGSI-LD (94) and Postgres (95) adapter baselines were green as well.
+`KnownDeviation` and TICKETS.md AP-10 stay unchanged. IT runs in this container need
+`-Dk3s.serviceCidr=10.200.0.0/16 -Dk3s.clusterDns=10.200.0.10 -Dk3s.clusterCidr=10.201.0.0/16`, and the build
+`-Dk3s.skip=true`, because `install` applies the storage-postgresql test cluster even with `-DskipITs`.
