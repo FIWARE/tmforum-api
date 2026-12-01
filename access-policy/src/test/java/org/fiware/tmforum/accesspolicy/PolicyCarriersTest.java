@@ -149,7 +149,7 @@ class PolicyCarriersTest {
 
 	@Test
 	void anEnabledContextWithoutCarriersGovernsNothing() {
-		Map<String, Object> configuration = new HashMap<>(TestCaches.DECISIONS);
+		Map<String, Object> configuration = new HashMap<>(TestCaches.ENABLED_CACHES);
 		configuration.put(AccessPolicyProperties.ENABLED_PROPERTY, "true");
 		configuration.put(AccessPolicyProperties.PREFIX + ".jwt.jwks-uri",
 				"https://keycloak.example.org/realms/test/protocol/openid-connect/certs");

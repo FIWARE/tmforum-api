@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class CachedDecisionSerializationTest {
 
-	private static final Map<String, Object> DEPLOYED_JACKSON_CONFIGURATION = Map.of(
+	static final Map<String, Object> DEPLOYED_JACKSON_CONFIGURATION = Map.of(
 			"jackson.serialization-inclusion", "non_null",
 			"jackson.mapper-features.sort-properties-alphabetically", false,
 			"jackson.deserialization-features.fail-on-null-for-primitives", false,

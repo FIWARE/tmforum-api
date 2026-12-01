@@ -68,7 +68,7 @@ class HttpJwkSetProviderHttpTest {
 	@MethodSource("endpoints")
 	void resolvesAgainstTheFetchedKeys(String path, boolean identified) {
 		String jwksUri = "http://" + server.getAddress().getHostString() + ":" + server.getAddress().getPort() + path;
-		Map<String, Object> config = new HashMap<>(TestCaches.DECISIONS);
+		Map<String, Object> config = new HashMap<>(TestCaches.ENABLED_CACHES);
 		config.putAll(Map.of(
 				AccessPolicyProperties.ENABLED_PROPERTY, "true",
 				AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", jwksUri,

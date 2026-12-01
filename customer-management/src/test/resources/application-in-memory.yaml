@@ -14,3 +14,7 @@ micronaut:
     decisions:
       maximumSize: 10000
       expire-after-write: ${access-policy.decision-ttl:60s}
+    # access-policy composition walk, one node per composed entity id (CompositionCache)
+    policy-compositions:
+      maximumSize: 10000
+      expire-after-write: ${access-policy.decision-ttl:60s}

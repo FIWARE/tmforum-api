@@ -44,16 +44,18 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private final PolicyCarriers policyCarriers;
 	private final PolicyResolver policyResolver;
 	private final DecisionCache decisionCache;
+	private final CompositionCache compositionCache;
 	private final AccessPolicyProperties properties;
 	private final PolicyResourceRenderer renderer;
 
 	public PolicyEnforcingEntityRepository(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
-			PolicyResolver policyResolver, DecisionCache decisionCache, AccessPolicyProperties properties,
-			PolicyResourceRenderer renderer) {
+			PolicyResolver policyResolver, DecisionCache decisionCache, CompositionCache compositionCache,
+			AccessPolicyProperties properties, PolicyResourceRenderer renderer) {
 		this.delegate = delegate;
 		this.policyCarriers = policyCarriers;
 		this.policyResolver = policyResolver;
 		this.decisionCache = decisionCache;
+		this.compositionCache = compositionCache;
 		this.properties = properties;
 		this.renderer = renderer;
 	}
@@ -158,13 +160,16 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		return delegate.createDomainEntity(domainEntity);
 	}
 
+	// For direct EntityRepository writers only: API writes go through an EntityEventPublisher straight to the adapter
+	// and evict through CompositionCache's EntityChangeListener instead. Evicted after the write succeeded, and
+	// awaited; evict never errors, so a committed write never reports a failure.
 	@Override
 	public <T> Mono<Void> updateDomainEntity(String id, T domainEntity) {
-		return delegate.updateDomainEntity(id, domainEntity);
+		return delegate.updateDomainEntity(id, domainEntity).then(compositionCache.evict(id));
 	}
 
 	@Override
 	public Mono<Void> deleteDomainEntity(URI id) {
-		return delegate.deleteDomainEntity(id);
+		return delegate.deleteDomainEntity(id).then(compositionCache.evict(id.toString()));
 	}
 }

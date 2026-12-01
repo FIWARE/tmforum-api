@@ -25,10 +25,13 @@ public class DirectEntityEventPublisher implements EntityEventPublisher {
 
 	private final EntityRepository repository;
 	private final TMForumEventHandler eventHandler;
+	private final EntityChangeNotifier changeNotifier;
 
-	public DirectEntityEventPublisher(@StorageAdapter EntityRepository repository, TMForumEventHandler eventHandler) {
+	public DirectEntityEventPublisher(@StorageAdapter EntityRepository repository, TMForumEventHandler eventHandler,
+			EntityChangeNotifier changeNotifier) {
 		this.repository = repository;
 		this.eventHandler = eventHandler;
+		this.changeNotifier = changeNotifier;
 	}
 
 	@Override
@@ -45,14 +48,15 @@ public class DirectEntityEventPublisher implements EntityEventPublisher {
 						StorageErrorReason.NOT_FOUND,
 						String.format("Was not able to update %s, since it does not exist.", id))))
 				.flatMap(oldState -> repository.updateDomainEntity(id, patch)
-						.then(repository.get(idUri, entityClass))
+						.then(changeNotifier.changed(idUri))
+						.then(Mono.defer(() -> repository.get(idUri, entityClass)))
 						.doOnNext(newState ->
 								fireAndForget(eventHandler.handleUpdateEvent(newState, oldState), "update")));
 	}
 
 	@Override
 	public Mono<Void> deleteWithEvent(URI id) {
-		return repository.deleteDomainEntity(id);
+		return repository.deleteDomainEntity(id).then(changeNotifier.changed(id));
 	}
 
 	private static void fireAndForget(Mono<Void> event, String kind) {
