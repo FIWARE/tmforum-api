@@ -262,6 +262,9 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
   6. **Eviction:** updating the service spec's policy (through `EntityRepository#updateDomainEntity`) changes the
      offering's outcome on the next read, without waiting for the TTL. This writes through product-catalog's own
      decorator, so it exercises the same-process (`all-in-one`) path only. The test Javadoc says so in one line.
+     The TMForum API path is covered too: an HTTP `PATCH` adding a policy to, or `DELETE` of a policy-carrying,
+     product spec changes the offering's next read (parameterized over both), through the `EntityChangeListener`
+     eviction step 3's review added.
   7. **Dangling reference** (`deletedServiceSpecificationLeavesNoLockout`): the product spec references a
      `ServiceSpecification` that is then deleted through `EntityRepository#deleteDomainEntity`, and nothing else in
      the chain carries a policy. With `fail-open: false`, both the owner and another identity get `200` on the

@@ -9,6 +9,7 @@ import io.micronaut.context.annotation.Property;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
+import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.annotation.Client;
 import io.micronaut.http.client.exceptions.HttpClientResponseException;
@@ -38,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.ObjectMapper;
@@ -74,6 +76,7 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 	private static final String SERVICE_POLICY_UID = "https://mp-operation.org/policy/service/k8s-eu/visibility";
 	private static final String CHANGED_SERVICE_POLICY_UID = "https://mp-operation.org/policy/service/k8s-eu/changed";
 	private static final String OWNER_POLICY_UID = "https://mp-operation.org/policy/specification/compute/owner";
+	private static final String SPECIFICATION_POLICY_UID = "https://mp-operation.org/policy/specification/compute/visibility";
 	private static final String POLICY_ID = "@id";
 	private static final String POLICY_UID = "odrl:uid";
 	private static final String POLICY_CHARACTERISTIC_NAME = "access";
@@ -87,6 +90,11 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 	private static final String NAME = "name";
 	private static final String ID = "id";
 	private static final String PRODUCT_SPECIFICATION = "productSpecification";
+	private static final String PRODUCT_SPEC_CHARACTERISTIC = "productSpecCharacteristic";
+	private static final String PRODUCT_SPEC_CHARACTERISTIC_VALUE = "productSpecCharacteristicValue";
+	private static final String VALUE_TYPE = "valueType";
+	private static final String IS_DEFAULT = "isDefault";
+	private static final String VALUE = "value";
 	private static final String ENTITY_TYPES = String.join(",", ProductOffering.TYPE_PRODUCT_OFFERING,
 			ProductSpecification.TYPE_PRODUCT_SPECIFICATION, ServiceSpecification.TYPE_SERVICE_SPECIFICATION);
 
@@ -101,6 +109,24 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 		Caller(String identity) {
 			this.identity = identity;
 			this.token = AccessPolicyTestSupport.token(identity);
+		}
+	}
+
+	/** An HTTP write on the composed product specification, with what A reads on the offering around it. */
+	enum SpecificationWrite {
+		// the patch adds a policy A is not admitted by
+		PATCH(HttpStatus.OK, HttpStatus.OK, HttpStatus.NOT_FOUND),
+		// the deleted specification carried that policy
+		DELETE(HttpStatus.NO_CONTENT, HttpStatus.NOT_FOUND, HttpStatus.OK);
+
+		private final HttpStatus writeStatus;
+		private final HttpStatus readBefore;
+		private final HttpStatus readAfter;
+
+		SpecificationWrite(HttpStatus writeStatus, HttpStatus readBefore, HttpStatus readAfter) {
+			this.writeStatus = writeStatus;
+			this.readBefore = readBefore;
+			this.readAfter = readAfter;
 		}
 	}
 
@@ -237,7 +263,7 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 		}
 	}
 
-	/** Writes through product-catalog's own decorator, so this covers the same-process ({@code all-in-one}) path only. */
+	/** A direct repository write evicts through the decorator, which covers the same-process ({@code all-in-one}) path only. */
 	@Test
 	public void changedServicePolicyIsSeenWithoutWaitingForTheTtl() throws Exception {
 		pdp().permit(CHANGED_SERVICE_POLICY_UID, IDENTITY_A);
@@ -251,6 +277,32 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 
 		assertEquals(HttpStatus.OK, getOffering(chain, Caller.A).getStatus(),
 				"The changed service policy must decide the next read.");
+	}
+
+	/** The TMForum API write path: the committed write evicts the specification's node through the change listener. */
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(SpecificationWrite.class)
+	public void apiWriteOnAComposedSpecificationIsSeenWithoutWaitingForTheTtl(SpecificationWrite write)
+			throws Exception {
+		pdp().permit(SPECIFICATION_POLICY_UID, IDENTITY_B);
+		Map<String, Object> policy = servicePolicy(SPECIFICATION_POLICY_UID);
+		ServiceSpecification service = createServiceSpecification(null);
+		String specificationId = createProductSpecification(service,
+				write == SpecificationWrite.DELETE ? policy : null, List.of());
+		String offeringId = createOffering(specificationId, false);
+		assertEquals(write.readBefore, get(offeringPath(offeringId), Caller.A).getStatus(),
+				"A's read before the write must reflect the specification's policy.");
+
+		MutableHttpRequest<?> request = switch (write) {
+			case PATCH -> HttpRequest.PATCH(specificationPath(specificationId), policyPatch(policy).toString());
+			case DELETE -> HttpRequest.DELETE(specificationPath(specificationId));
+		};
+		HttpResponse<String> written = callAndCatch(() -> httpClient.toBlocking()
+				.exchange(request.bearerAuth(Caller.B.token), String.class));
+		assertEquals(write.writeStatus, written.getStatus(), "B's write must succeed: " + written.body());
+
+		assertEquals(write.readAfter, get(offeringPath(offeringId), Caller.A).getStatus(),
+				"The write must decide A's next read of the offering.");
 	}
 
 	@Test
@@ -321,6 +373,19 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 			throw new AssertionError("The offering must be created: " + e.getResponse().getBody(String.class)
 					.orElse(""), e);
 		}
+	}
+
+	/** A PATCH body putting {@code policy} on a product specification. */
+	private ObjectNode policyPatch(Map<String, Object> policy) {
+		ObjectNode value = JsonNodeFactory.instance.objectNode().put(IS_DEFAULT, true);
+		value.set(VALUE, jsonMapper.valueToTree(policy));
+		ObjectNode characteristic = JsonNodeFactory.instance.objectNode()
+				.put(NAME, POLICY_CHARACTERISTIC_NAME)
+				.put(VALUE_TYPE, CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE);
+		characteristic.putArray(PRODUCT_SPEC_CHARACTERISTIC_VALUE).add(value);
+		ObjectNode patch = JsonNodeFactory.instance.objectNode();
+		patch.putArray(PRODUCT_SPEC_CHARACTERISTIC).add(characteristic);
+		return patch;
 	}
 
 	private static CharacteristicSpecification serviceCharacteristic(Map<String, Object> policy) {
