@@ -243,15 +243,18 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
      `odrl:uid` with different bodies. The read is `404` (fail closed), the stub receives no request for that uid, and
      one `ERROR` line names both sources (offering term location and `<serviceSpecId>#…`), captured with logback
      `ListAppender` as `AccessPolicyWriteDenialIT` does.
-  3. **Criterion 4, owner:** the service spec's policy is permitted by the stub for the owner identity
-     (`permit(uid, ownerIdentity)` or `permitRelatedParty` over the offering's `relatedParty`). The owner reads the
-     offering (`200`), and another identity gets `404`.
+  3. **Criterion 4, owner: open, waiting for a decision.** Owner exemption is a `tmf:relatedParty` rule over the
+     forwarded entity, an inherited policy is evaluated against the offering, and a `ProductOffering` has no
+     `relatedParty`. So with the current design the spec's owner cannot be admitted to its offerings by the owner
+     policy. Whether to evaluate an inherited policy against its carrier, or to document the limitation, is asked on
+     PR #14. Until then there is no owner case. Case 1 covers an identity admitted by the inherited policy.
   4. **A restricted spec still passes its policy on** (e.g.
      `restrictedSpecificationStaysResolvableToTheWalk`). A relatedParty-constrained policy P sits on the product spec,
      whose `relatedParty` is party B, and the stub uses `permitRelatedParty(P, role, partyB, identityB)`. A
      `ProductOffering` has no `relatedParty`, so the stub's `permitEntity(P, offeringId, identityA)` (added to the
      access-policy test-jar) stands in for "the offering is A's". `identityA` reading the spec itself gets `404`, but
-     reading the offering gets `200` (the inherited P is evaluated against the offering); `identityB` gets the reverse.
+     reading the offering gets `200` (the inherited P is evaluated against the offering), and `identityB` reads the spec.
+     What `identityB` reads on the offering is criterion 4 (case 3) and is not asserted.
      This is a behaviour check
      (the inherited P is evaluated against the offering), **not** the wiring guard: the resolver runs on whatever
      thread the delegate emits on, where a misrouted decorator read usually sees no request and passes through, so

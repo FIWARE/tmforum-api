@@ -26,6 +26,7 @@ import org.fiware.tmforum.product.ProductSpecification;
 import org.fiware.tmforum.product.ProductSpecificationCharacteristic;
 import org.fiware.tmforum.service.CharacteristicPolicyValues;
 import org.fiware.tmforum.service.CharacteristicValueSpecification;
+import org.fiware.tmforum.service.ServiceSpecificationRef;
 import org.fiware.tmforum.storage.EntityRepository;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -217,19 +218,45 @@ final class AccessPolicyTestSupport implements AutoCloseable {
 	 */
 	static String createOwnedSpecification(EntityRepository entityRepository, ObjectMapper jsonMapper, String name,
 			List<RelatedParty> parties) {
+		return createSpecification(entityRepository, name, ownerPolicy(jsonMapper), parties, List.of());
+	}
+
+	/**
+	 * Stores a specification through the repository and returns its id. A null {@code policy} adds no policy
+	 * characteristic; empty {@code parties} or {@code services} leave that field unset.
+	 */
+	static String createSpecification(EntityRepository entityRepository, String name, Map<String, Object> policy,
+			List<RelatedParty> parties, List<ServiceSpecificationRef> services) {
 		ProductSpecification specification = new ProductSpecification(UUID.randomUUID().toString());
 		specification.setName(name);
-		specification.setRelatedParty(parties);
-		CharacteristicValueSpecification value = new CharacteristicValueSpecification();
-		value.setIsDefault(true);
-		value.setTmfValue(jsonMapper.convertValue(fixture(OWNER_POLICY_FIXTURE), Map.class));
-		ProductSpecificationCharacteristic characteristic = new ProductSpecificationCharacteristic();
-		characteristic.setName(POLICY_CHARACTERISTIC_NAME);
-		characteristic.setAtValueType(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE);
-		characteristic.setProductSpecCharacteristicValue(List.of(value));
-		specification.setProductSpecCharacteristic(List.of(characteristic));
+		if (!parties.isEmpty()) {
+			specification.setRelatedParty(parties);
+		}
+		if (!services.isEmpty()) {
+			specification.setServiceSpecification(services);
+		}
+		if (policy != null) {
+			ProductSpecificationCharacteristic characteristic = new ProductSpecificationCharacteristic();
+			characteristic.setName(POLICY_CHARACTERISTIC_NAME);
+			characteristic.setAtValueType(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE);
+			characteristic.setProductSpecCharacteristicValue(List.of(policyValue(policy)));
+			specification.setProductSpecCharacteristic(List.of(characteristic));
+		}
 		entityRepository.createDomainEntity(specification).block();
 		return specification.getId().toString();
+	}
+
+	/** The default characteristic value carrying {@code policy}. */
+	static CharacteristicValueSpecification policyValue(Map<String, Object> policy) {
+		CharacteristicValueSpecification value = new CharacteristicValueSpecification();
+		value.setIsDefault(true);
+		value.setTmfValue(policy);
+		return value;
+	}
+
+	/** The owner-exemption policy fixture as a map. */
+	static Map<String, Object> ownerPolicy(ObjectMapper jsonMapper) {
+		return jsonMapper.convertValue(fixture(OWNER_POLICY_FIXTURE), Map.class);
 	}
 
 	/** POSTs an unauthenticated offering carrying {@link #uc1Term()} and returns its id. */
@@ -240,8 +267,13 @@ final class AccessPolicyTestSupport implements AutoCloseable {
 	/** POSTs an offering carrying {@link #uc1Term()}, after {@code authorization} has shaped the request. */
 	static String createOffering(HttpClient httpClient, ObjectMapper jsonMapper, String name,
 			UnaryOperator<MutableHttpRequest<?>> authorization) {
-		ObjectNode offering = JsonNodeFactory.instance.objectNode().put(NAME, name);
-		offering.putArray(PRODUCT_OFFERING_TERM).add(uc1Term());
+		return createOffering(httpClient, jsonMapper, name, authorization, AccessPolicyTestSupport::withUc1Term);
+	}
+
+	/** POSTs an offering named {@code name} after {@code body} shaped it and {@code authorization} the request. */
+	static String createOffering(HttpClient httpClient, ObjectMapper jsonMapper, String name,
+			UnaryOperator<MutableHttpRequest<?>> authorization, UnaryOperator<ObjectNode> body) {
+		ObjectNode offering = body.apply(JsonNodeFactory.instance.objectNode().put(NAME, name));
 		HttpResponse<String> created;
 		try {
 			created = httpClient.toBlocking().exchange(
@@ -252,6 +284,12 @@ final class AccessPolicyTestSupport implements AutoCloseable {
 		}
 		assertEquals(HttpStatus.CREATED, created.getStatus(), "The offering must be created: " + created.body());
 		return jsonMapper.readTree(created.body()).get(ID).asString();
+	}
+
+	/** Adds {@link #uc1Term()} to an offering body. */
+	static ObjectNode withUc1Term(ObjectNode offering) {
+		offering.putArray(PRODUCT_OFFERING_TERM).add(uc1Term());
+		return offering;
 	}
 
 	private static RSAKey rsaKey() {

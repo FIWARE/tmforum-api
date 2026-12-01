@@ -12,7 +12,6 @@ import io.micronaut.http.HttpStatus;
 import io.micronaut.http.MutableHttpRequest;
 import io.micronaut.http.client.HttpClient;
 import io.micronaut.http.client.annotation.Client;
-import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import io.micronaut.test.support.TestPropertyProvider;
 import jakarta.inject.Inject;
@@ -26,10 +25,8 @@ import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.product.ProductOffering;
 import org.fiware.tmforum.product.ProductSpecification;
-import org.fiware.tmforum.product.ProductSpecificationCharacteristic;
 import org.fiware.tmforum.service.CharacteristicPolicyValues;
 import org.fiware.tmforum.service.CharacteristicSpecification;
-import org.fiware.tmforum.service.CharacteristicValueSpecification;
 import org.fiware.tmforum.service.ServiceSpecificationRef;
 import org.fiware.tmforum.servicecatalog.domain.ServiceSpecification;
 import org.fiware.tmforum.storage.EntityRepository;
@@ -51,9 +48,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 
 import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.PRODUCT_OFFERING_PATH;
-import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.PRODUCT_OFFERING_TERM;
 import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.UC1_ACCESS_POLICY_UID;
 import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.fixture;
 import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.party;
@@ -72,7 +69,6 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 
 	private static final String PRODUCT_SPECIFICATION_PATH = "/productSpecification";
 	private static final String UC6_POLICY_FIXTURE = "/access-policy/uc6-policy.json";
-	private static final String OWNER_POLICY_FIXTURE = "/access-policy/owner-exemption-policy.json";
 	private static final String SERVICE_POLICY_UID = "https://mp-operation.org/policy/service/k8s-eu/visibility";
 	private static final String CHANGED_SERVICE_POLICY_UID = "https://mp-operation.org/policy/service/k8s-eu/changed";
 	private static final String OWNER_POLICY_UID = "https://mp-operation.org/policy/specification/compute/owner";
@@ -88,6 +84,8 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 	private static final String IDENTITY_A = "did:web:a.example.org";
 	private static final String IDENTITY_B = "did:web:b.example.org";
 	private static final String NAME = "name";
+	private static final String SPECIFICATION_NAME = "AP-11 specification";
+	private static final String OFFERING_NAME = "AP-11 offering";
 	private static final String ID = "id";
 	private static final String PRODUCT_SPECIFICATION = "productSpecification";
 	private static final String PRODUCT_SPEC_CHARACTERISTIC = "productSpecCharacteristic";
@@ -181,8 +179,12 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 
 		assertEquals(HttpStatus.NOT_FOUND, getOffering(chain, Caller.B).getStatus(),
 				"An identity the service policy does not admit must not find the offering.");
+		assertEquals(HttpStatus.NOT_FOUND, get(specificationPath(chain.specificationId()), Caller.B).getStatus(),
+				"An identity the service policy does not admit must not find the specification.");
 		assertEquals(HttpStatus.OK, getOffering(chain, Caller.A).getStatus(),
 				"An identity the service policy admits must read the offering.");
+		assertEquals(HttpStatus.OK, get(specificationPath(chain.specificationId()), Caller.A).getStatus(),
+				"An identity the service policy admits must read the specification.");
 
 		// the service node is cached by now, so this proves a new chain sees it as well
 		String specificationId = createProductSpecification(chain.service(), null, List.of());
@@ -211,26 +213,12 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 	}
 
 	@Test
-	public void ownerAdmittedByTheInheritedPolicyReadsTheChain() throws Exception {
-		pdp().permit(SERVICE_POLICY_UID, IDENTITY_A);
-		Chain chain = chain(servicePolicy(SERVICE_POLICY_UID), false);
-
-		assertEquals(HttpStatus.OK, get(specificationPath(chain.specificationId()), Caller.A).getStatus(),
-				"The owner must read the specification.");
-		assertEquals(HttpStatus.OK, getOffering(chain, Caller.A).getStatus(), "The owner must read the offering.");
-		assertEquals(HttpStatus.NOT_FOUND, get(specificationPath(chain.specificationId()), Caller.B).getStatus(),
-				"Another identity must not find the specification.");
-		assertEquals(HttpStatus.NOT_FOUND, getOffering(chain, Caller.B).getStatus(),
-				"Another identity must not find the offering.");
-	}
-
-	@Test
 	public void restrictedSpecificationStaysResolvableToTheWalk() throws Exception {
 		// the offering carries no relatedParty, so the entity rule stands in for "the forwarded offering is A's"
 		pdp().permitRelatedParty(OWNER_POLICY_UID, PROVIDER_ROLE, PARTY_B, IDENTITY_B);
 		ServiceSpecification service = createServiceSpecification(null);
-		String specificationId = createProductSpecification(service, ownerPolicy(), List.of(party(PARTY_B,
-				PROVIDER_ROLE)));
+		String specificationId = createProductSpecification(service, AccessPolicyTestSupport.ownerPolicy(jsonMapper),
+				List.of(party(PARTY_B, PROVIDER_ROLE)));
 		String offeringId = createOffering(specificationId, false);
 		pdp().permitEntity(OWNER_POLICY_UID, offeringId, IDENTITY_A);
 
@@ -240,8 +228,8 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 				"The inherited policy, evaluated against A's offering, must admit A.");
 		assertEquals(HttpStatus.OK, get(specificationPath(specificationId), Caller.B).getStatus(),
 				"B must read its own specification.");
-		assertEquals(HttpStatus.NOT_FOUND, get(offeringPath(offeringId), Caller.B).getStatus(),
-				"The inherited policy, evaluated against the offering, must not admit B.");
+		// B, the spec's owner, on the offering is AP-11 criterion 4, open until it is decided which entity an
+		// inherited policy is evaluated against
 	}
 
 	@ParameterizedTest(name = "inherited policy permitted: {0}")
@@ -340,39 +328,17 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 
 	private String createProductSpecification(ServiceSpecification service, Map<String, Object> policy,
 			List<RelatedParty> parties) {
-		ProductSpecification specification = new ProductSpecification(UUID.randomUUID().toString());
-		specification.setName("AP-11 specification");
-		specification.setServiceSpecification(List.of(new ServiceSpecificationRef(service.getId().toString())));
-		if (!parties.isEmpty()) {
-			specification.setRelatedParty(parties);
-		}
-		if (policy != null) {
-			ProductSpecificationCharacteristic characteristic = new ProductSpecificationCharacteristic();
-			characteristic.setName(POLICY_CHARACTERISTIC_NAME);
-			characteristic.setAtValueType(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE);
-			characteristic.setProductSpecCharacteristicValue(List.of(policyValue(policy)));
-			specification.setProductSpecCharacteristic(List.of(characteristic));
-		}
-		entityRepository.createDomainEntity(specification).block();
-		return specification.getId().toString();
+		return AccessPolicyTestSupport.createSpecification(entityRepository, SPECIFICATION_NAME, policy, parties,
+				List.of(new ServiceSpecificationRef(service.getId().toString())));
 	}
 
 	/** POSTs an offering on {@code specificationId}, with the UC-1 term when {@code withTerm}; returns its id. */
 	private String createOffering(String specificationId, boolean withTerm) {
-		ObjectNode offering = JsonNodeFactory.instance.objectNode().put(NAME, "AP-11 offering");
-		offering.putObject(PRODUCT_SPECIFICATION).put(ID, specificationId);
-		if (withTerm) {
-			offering.putArray(PRODUCT_OFFERING_TERM).add(AccessPolicyTestSupport.uc1Term());
-		}
-		try {
-			HttpResponse<String> created = httpClient.toBlocking()
-					.exchange(HttpRequest.POST(PRODUCT_OFFERING_PATH, offering.toString()), String.class);
-			assertEquals(HttpStatus.CREATED, created.getStatus(), "The offering must be created: " + created.body());
-			return jsonMapper.readTree(created.body()).get(ID).asString();
-		} catch (HttpClientResponseException e) {
-			throw new AssertionError("The offering must be created: " + e.getResponse().getBody(String.class)
-					.orElse(""), e);
-		}
+		return AccessPolicyTestSupport.createOffering(httpClient, jsonMapper, OFFERING_NAME, UnaryOperator.identity(),
+				offering -> {
+					offering.putObject(PRODUCT_SPECIFICATION).put(ID, specificationId);
+					return withTerm ? AccessPolicyTestSupport.withUc1Term(offering) : offering;
+				});
 	}
 
 	/** A PATCH body putting {@code policy} on a product specification. */
@@ -392,15 +358,8 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 		CharacteristicSpecification characteristic = new CharacteristicSpecification();
 		characteristic.setName(POLICY_CHARACTERISTIC_NAME);
 		characteristic.setValueType(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE);
-		characteristic.setCharacteristicValueSpecification(List.of(policyValue(policy)));
+		characteristic.setCharacteristicValueSpecification(List.of(AccessPolicyTestSupport.policyValue(policy)));
 		return characteristic;
-	}
-
-	private static CharacteristicValueSpecification policyValue(Map<String, Object> policy) {
-		CharacteristicValueSpecification value = new CharacteristicValueSpecification();
-		value.setIsDefault(true);
-		value.setTmfValue(policy);
-		return value;
 	}
 
 	/** The UC-6 service policy under {@code uid}. */
@@ -408,10 +367,6 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 		ObjectNode policy = (ObjectNode) fixture(UC6_POLICY_FIXTURE);
 		policy.put(POLICY_ID, uid).put(POLICY_UID, uid);
 		return jsonMapper.convertValue(policy, Map.class);
-	}
-
-	private Map<String, Object> ownerPolicy() {
-		return jsonMapper.convertValue(fixture(OWNER_POLICY_FIXTURE), Map.class);
 	}
 
 	private HttpResponse<String> getOffering(Chain chain, Caller caller) throws Exception {
