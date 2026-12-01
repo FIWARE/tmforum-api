@@ -5,17 +5,20 @@ import io.micronaut.context.annotation.Requires;
 import jakarta.inject.Singleton;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.CarriedPolicy;
+import org.fiware.tmforum.accesspolicy.ComposedReference;
 import org.fiware.tmforum.accesspolicy.PolicyCarrier;
 import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /**
- * Reads the policies a {@link ProductOffering} carries as {@code accessPolicy}/{@code contractPolicy} on its terms.
- * {@code ProductOfferingPrice.productOfferingTerm} is not read (AP-01).
+ * Reads the policies a {@link ProductOffering} carries as {@code accessPolicy}/{@code contractPolicy} on its terms, and
+ * its {@code productSpecification} as its composition. {@code ProductOfferingPrice.productOfferingTerm} is not read
+ * (AP-01).
  */
 @Singleton
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
@@ -61,5 +64,15 @@ public class ProductOfferingPolicyCarrier implements PolicyCarrier<ProductOfferi
 			}
 		}
 		return carried;
+	}
+
+	@Override
+	public List<ComposedReference> composedOf(ProductOffering entity) {
+		ProductSpecificationRef specification = entity.getProductSpecification();
+		if (specification == null) {
+			return List.of();
+		}
+		return List.of(new ComposedReference(Objects.toString(specification.getId(), null),
+				ProductSpecification.class));
 	}
 }

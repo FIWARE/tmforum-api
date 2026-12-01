@@ -1,10 +1,13 @@
 package org.fiware.tmforum.product;
 
+import org.fiware.tmforum.accesspolicy.ComposedReference;
 import org.fiware.tmforum.accesspolicy.PolicyScope;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
 import org.fiware.tmforum.accesspolicy.UnreadablePolicy;
 import org.fiware.tmforum.service.CharacteristicPolicyValues;
 import org.fiware.tmforum.service.CharacteristicValueSpecification;
+import org.fiware.tmforum.service.ServiceSpecificationRef;
+import org.fiware.tmforum.servicecatalog.domain.ServiceSpecification;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -29,6 +32,8 @@ class ProductSpecificationPolicyCarrierTest {
 			new ProductSpecificationPolicyCarrier(OBJECT_MAPPER);
 
 	private static final String SPECIFICATION_ID = "urn:ngsi-ld:product-specification:s";
+	private static final String FIRST_SERVICE_ID = "urn:ngsi-ld:service-specification:first";
+	private static final String SECOND_SERVICE_ID = "urn:ngsi-ld:service-specification:second";
 	private static final String UC6_POLICY_RESOURCE = "/access-policy/uc6-policy.json";
 	private static final String UC6_UID = "https://mp-operation.org/policy/service/k8s-eu/visibility";
 	private static final String OTHER_VALUE_TYPE = "string";
@@ -93,6 +98,32 @@ class ProductSpecificationPolicyCarrierTest {
 		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()), description);
 		assertEquals(expectedUnreadableLocations,
 				resolved.unreadable().stream().map(UnreadablePolicy::location).toList(), description);
+	}
+
+	static Stream<Arguments> compositions() {
+		ComposedReference first = new ComposedReference(FIRST_SERVICE_ID, ServiceSpecification.class);
+		ComposedReference second = new ComposedReference(SECOND_SERVICE_ID, ServiceSpecification.class);
+		return Stream.of(
+				Arguments.of("no service specifications", null, List.of()),
+				Arguments.of("one service specification", Arrays.asList(service(FIRST_SERVICE_ID)), List.of(first)),
+				Arguments.of("several service specifications",
+						Arrays.asList(service(FIRST_SERVICE_ID), service(SECOND_SERVICE_ID)), List.of(first, second)),
+				Arguments.of("null entries skipped", Arrays.asList(null, service(FIRST_SERVICE_ID), null),
+						List.of(first)));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("compositions")
+	void composedOfItsServiceSpecifications(String description, List<ServiceSpecificationRef> services,
+			List<ComposedReference> expected) {
+		ProductSpecification specification = new ProductSpecification(SPECIFICATION_ID);
+		specification.setServiceSpecification(services);
+
+		assertEquals(expected, CARRIER.composedOf(specification), description);
+	}
+
+	private static ServiceSpecificationRef service(String id) {
+		return new ServiceSpecificationRef(id);
 	}
 
 	private static ProductSpecification spec(ProductSpecificationCharacteristic... characteristics) {
