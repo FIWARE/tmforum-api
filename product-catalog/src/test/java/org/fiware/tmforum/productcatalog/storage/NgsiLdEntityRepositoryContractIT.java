@@ -16,7 +16,6 @@ import org.fiware.tmforum.storage.contract.QueryFixture;
 import org.fiware.tmforum.storage.contract.ReferenceFixture;
 import org.fiware.tmforum.storage.contract.UpdateFixture;
 
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -27,8 +26,6 @@ import java.util.Set;
 @BrokerOnly
 @MicronautTest(packages = {"org.fiware.tmforum.productcatalog"}, contextBuilder = FirstMatchConfigContextBuilder.class)
 public class NgsiLdEntityRepositoryContractIT extends AbstractEntityRepositoryContractTest<Catalog, Category> {
-
-	private static final String ORION_LD_ENVIRONMENT = "orion-ld";
 
 	private final EntityRepository repository;
 	private final GeneralProperties generalProperties;
@@ -41,27 +38,9 @@ public class NgsiLdEntityRepositoryContractIT extends AbstractEntityRepositoryCo
 		this.environment = environment;
 	}
 
-	// the NGSI-LD defects recorded on the port Javadoc; the broker is chosen by the IT environment
 	@Override
 	protected Set<KnownDeviation> knownDeviations() {
-		Set<KnownDeviation> deviations = EnumSet.of(KnownDeviation.EXTENSION_OVERRIDES_DECLARED_PROPERTY,
-				KnownDeviation.SORT_IS_IGNORED,
-				KnownDeviation.REGEX_HOLDING_QUERY_SYNTAX_IS_REJECTED);
-		if (!environment.getActiveNames().contains(ORION_LD_ENVIRONMENT)) {
-			deviations.add(KnownDeviation.SEPARATOR_IN_LITERAL_NEVER_MATCHES);
-			deviations.add(KnownDeviation.ANCHORED_REGEX_NEVER_MATCHES);
-			deviations.add(KnownDeviation.STRING_COMPARISON_IS_LINGUISTIC);
-			deviations.add(KnownDeviation.NUMBER_AND_BOOLEAN_FILTER_FAILS);
-			return deviations;
-		}
-		deviations.add(KnownDeviation.SEVERAL_IDS_WITH_SEVERAL_TYPES_FAIL);
-		deviations.add(KnownDeviation.MULTI_ELEMENT_LIST_NEVER_MATCHES);
-		if (!generalProperties.isReplaceOnUpdate()) {
-			deviations.add(KnownDeviation.EMPTIED_LIST_BREAKS_READS);
-			deviations.add(KnownDeviation.REFERENCE_LIST_UPDATE_MERGES);
-			deviations.add(KnownDeviation.EMPTIED_EXTENSION_LIST_READS_BACK_EXPANDED);
-		}
-		return deviations;
+		return StorageContractDeviations.of(environment.getActiveNames(), generalProperties.isReplaceOnUpdate());
 	}
 
 	@Override
