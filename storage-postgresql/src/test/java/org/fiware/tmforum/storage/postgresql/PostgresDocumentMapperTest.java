@@ -132,8 +132,8 @@ class PostgresDocumentMapperTest {
                 Arguments.of(Named.of("reference with only a URI constructor", catalogWithParent()),
                         Set.of("id", "type", "parent")),
                 Arguments.of(Named.of("subscription without the broker-escaped queries", subscription()),
-                        Set.of("id", "type", "callback", "query", "rawQuery", "eventTypes", "entities",
-                                "fields")));
+                        Set.of("id", "type", "callback", "query", "rawQuery", "registrationKey", "eventTypes",
+                                "entities", "fields")));
     }
 
     @Test
