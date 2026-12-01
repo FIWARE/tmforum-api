@@ -46,8 +46,8 @@ import java.util.UUID;
 
 @Slf4j
 public abstract class AbstractSubscriptionApiController extends AbstractApiController<TMForumSubscription> {
-	private static final String CALLBACK_ATTRIBUTE = "callback";
-	static final int SAME_CALLBACK_PAGE_SIZE = 100;
+	private static final String REGISTRATION_KEY_ATTRIBUTE = "registrationKey";
+	static final int SAME_KEY_PAGE_SIZE = 100;
 	// false on PostgreSQL, where the NGSI-LD path is not wired, so the router answers its normal 404
 	private static final String BROKER_NOTIFICATIONS_CONDITION =
 			"#{ !ctx[T(io.micronaut.context.env.Environment)].getActiveNames().contains('"
@@ -112,30 +112,52 @@ public abstract class AbstractSubscriptionApiController extends AbstractApiContr
 				.then(create(Mono.just(tmForumSubscription), TMForumSubscription.class));
 	}
 
-	// rawQuery is compared in Java: its stored form differs per backend (escaped on NGSI-LD), and hubs sharing one
-	// callback are few. The pages are unsorted, since Orion-LD 1.9.0 rejects orderBy (501) and Scorpio 5.0.3 ignores
-	// it, so the check is exact only while the matches fit one page of SAME_CALLBACK_PAGE_SIZE.
+	/**
+	 * Fails with a CONFLICT when the callback is already registered with the same query.
+	 * <p>
+	 * The filter is on the hub's {@link org.fiware.tmforum.common.domain.subscription.RegistrationKey}, never on the
+	 * callback itself: a callback is a client-supplied URL and may hold any of {@code & ( ) ; , ' + %}, which an
+	 * NGSI-LD broker's {@code q} reads as syntax - Scorpio then answers an empty result (the stored hub is
+	 * registered a second time), a 400 or a 500 (it cannot be registered at all). 5.0.3 and 6.0.2 are both
+	 * affected, each for a different set of characters. The key is hex and survives every query language unchanged.
+	 * </p>
+	 * <p>
+	 * The matches are still confirmed on callback and raw query, so that a hash collision cannot reject a
+	 * registration that is not a duplicate. The pages are unsorted, since Orion-LD 1.9.0 rejects orderBy (501) and
+	 * Scorpio 5.0.3 ignores it, so the check is exact only while the matches fit one page of
+	 * {@link #SAME_KEY_PAGE_SIZE} - which holds unless a collision ever happens.
+	 * </p>
+	 * <p>
+	 * A hub registered before the key was introduced carries none, so the filter does not find it and re-registering
+	 * it creates a second hub, until the old one is deleted or re-registered.
+	 * </p>
+	 */
 	private Mono<Void> assureNotExistingTMForumSubscription(TMForumSubscription subscription) {
 		// built directly, since parsing would split a callback's query string on its separators
-		EntityQuery sameCallback = new EntityQuery(TMForumSubscription.class,
-				new QueryFilter.Comparison(new AttributePath(List.of(CALLBACK_ATTRIBUTE), true),
-						ComparisonOperator.EQUALS, ValueType.STRING, List.of(subscription.getCallback().toString())),
+		EntityQuery sameKey = new EntityQuery(TMForumSubscription.class,
+				new QueryFilter.Comparison(new AttributePath(List.of(REGISTRATION_KEY_ATTRIBUTE), true),
+						ComparisonOperator.EQUALS, ValueType.STRING, List.of(subscription.getRegistrationKey())),
 				List.of());
 
-		return findSameCallback(sameCallback, CommonConstants.DEFAULT_OFFSET)
-				.expand(page -> page.items().size() < SAME_CALLBACK_PAGE_SIZE ? Mono.empty() :
-						findSameCallback(sameCallback, page.offset() + SAME_CALLBACK_PAGE_SIZE))
+		return findSameKey(sameKey, CommonConstants.DEFAULT_OFFSET)
+				.expand(page -> page.items().size() < SAME_KEY_PAGE_SIZE ? Mono.empty() :
+						findSameKey(sameKey, page.offset() + SAME_KEY_PAGE_SIZE))
 				.flatMapIterable(PagedResult::items)
-				.any(existing -> Objects.equals(existing.getRawQuery(), subscription.getRawQuery()))
+				.any(existing -> isSameRegistration(existing, subscription))
 				.flatMap(exists -> exists ?
 						Mono.<Void>error(new TmForumException("Such subscription already exists.",
 								TmForumExceptionReason.CONFLICT)) :
 						Mono.<Void>empty());
 	}
 
-	private Mono<PagedResult<TMForumSubscription>> findSameCallback(EntityQuery sameCallback, int offset) {
-		return repository.findEntities(offset, SAME_CALLBACK_PAGE_SIZE, TMForumSubscription.TYPE_TM_FORUM_SUBSCRIPTION,
-				TMForumSubscription.class, sameCallback);
+	private static boolean isSameRegistration(TMForumSubscription existing, TMForumSubscription registered) {
+		return Objects.equals(existing.getCallback(), registered.getCallback())
+				&& Objects.equals(existing.getRawQuery(), registered.getRawQuery());
+	}
+
+	private Mono<PagedResult<TMForumSubscription>> findSameKey(EntityQuery sameKey, int offset) {
+		return repository.findEntities(offset, SAME_KEY_PAGE_SIZE, TMForumSubscription.TYPE_TM_FORUM_SUBSCRIPTION,
+				TMForumSubscription.class, sameKey);
 	}
 
 	protected TMForumSubscription buildSubscription(String callback, String query, List<String> eventGroups) {

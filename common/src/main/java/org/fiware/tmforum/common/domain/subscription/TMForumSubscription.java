@@ -94,4 +94,26 @@ public class TMForumSubscription extends EntityWithId {
 	public void setEscapedRawQuery(String escapedRawQuery) {
 		this.rawQuery = ForbiddenCharacterEscaper.unescape(escapedRawQuery);
 	}
+
+	// The stored key the duplicate check of POST /hub filters on, see RegistrationKey. It is derived on every
+	// read instead of being held in a field, so it can never describe other values than the ones stored next to it.
+
+	/**
+	 * The {@link RegistrationKey} of this hub, or null while it has no callback and therefore identifies no
+	 * registration.
+	 */
+	@AttributeGetter(value = AttributeType.PROPERTY, targetName = "registrationKey")
+	public String getRegistrationKey() {
+		return callback == null ? null : RegistrationKey.of(callback, rawQuery);
+	}
+
+	/**
+	 * Takes the stored key and discards it: {@link #getRegistrationKey()} derives the value from the callback and
+	 * the raw query that were read with it. Declared so that the read mapping consumes the attribute instead of
+	 * keeping it as an unmapped property, which would then be written back next to the derived one.
+	 */
+	@AttributeSetter(value = AttributeType.PROPERTY, targetName = "registrationKey")
+	public void setRegistrationKey(String registrationKey) {
+		// derived, see getRegistrationKey()
+	}
 }
