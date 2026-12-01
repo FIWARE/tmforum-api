@@ -30,18 +30,36 @@ the resolver. Lists still pass through until AP-12, so everything here is observ
   than 4 levels")`, so it fails closed through `fail-open`.
 - **Cycles / diamonds.** A per-walk visited set of ids: an id already walked is skipped, without error. The union is
   idempotent, so two specs sharing one service read it once, and `A → B → A` terminates.
-- **Unresolvable reference fails closed.** A delegate miss (empty) or a delegate error on a composed read becomes an
-  `UnreadablePolicy` naming the referring entity and the reference ("composed entity not found" / "composed entity
-  unreadable: <exception>"). This matches the analysis and the `fail-open: false` default: an unknown composition is an
-  unknown restriction. A composed type no carrier governs is not read at all (`policyCarriers.isGoverned`).
+- **A missing composed entity carries no restriction; an unreadable one fails closed.** The design docs say nothing
+  about this, so the reasoning is: `EntityReadRepository#get` completes **empty** only when the id is unknown (or its
+  type segment does not match), so an empty read is a confirmed absence, and an absent entity carries no policy.
+  The resolver logs it once at `WARN` (referring id and reference id) and contributes nothing for it. Failing closed
+  here instead would lock everyone out, the owner included, of every spec and offering built on a deleted
+  `ServiceSpecification`, even with no policy anywhere in the chain (service-catalog's `DELETE` has no referential
+  guard). Because AP-23 gates `PATCH`/`DELETE` with the same read, nobody could repair the dangling reference through
+  the API either. A delegate **error** is different: the entity may exist and carry a restriction, so it becomes an
+  `UnreadablePolicy` naming the referring entity and the reference ("composed entity unreadable: <exception>") and
+  fails closed through `fail-open`. Deleting a restricted specification therefore lifts the restriction it passed on.
+  That is the same outcome as removing its policy, and AP-23 gates both writes on the specification itself. A miss is
+  not cached (see "Walk cache"), so re-creating the id restores the restriction on the next read. A composed type no
+  carrier governs is not read at all (`policyCarriers.isGoverned`).
 - **The resolver never errors and never completes empty.** Failures become unreadables, just like
   `PolicyCarrier#resolve`.
 - **Walk cache.** It caches one entry per walked node, keyed by the node's id. The value is
-  `CompositionNode(List<CarriedPolicy> carried, List<UnreadablePolicy> unreadable, List<ComposedReference> composedOf)`
-  holding that node's own carried policies and its direct references, never the whole subtree. Evicting one changed
+  `CompositionNode(List<CarriedPolicy> carried, List<UnreadablePolicy> unreadable, List<Reference> composedOf)`
+  with the nested record `CompositionNode.Reference(String id, String typeName)`. It holds that node's own carried
+  policies and its direct references, never the whole subtree. The type is stored by **name** because `Class<?>`
+  does not round-trip through the redis JSON serializer, so the SPI's `ComposedReference(String id, Class<?> type)`
+  is converted on store and mapped back through a `PolicyCarriers` lookup of governed types on read. An unknown name
+  is treated as ungoverned. Evicting one changed
   id is then exact: a changed `ServiceSpecification` does not leave a stale `ProductSpecification` entry behind. The
   root entity (already loaded by `get`) is never cached. Only a successful read is cached. A miss or a delegate error
-  is not, so a transient failure is not pinned for a TTL.
+  is not, so a transient failure is not pinned for a TTL, and a re-created id is seen at once.
+- **Eviction is immediate only where the write passes through.** The decorator evicts on `update`/`delete`, but only
+  in the process that performs the write. In the split per-module deployment a `ServiceSpecification` is written
+  through `service-catalog`, never through product-catalog's decorator, so product-catalog's node for it stays stale
+  for up to `decision-ttl`. Eviction is immediate only in `all-in-one`, or when the modules share one Redis (same cache
+  name, same key). The TTL is the bound everywhere else.
 
 ## Steps
 
@@ -78,14 +96,15 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
     `ERROR` log (capture it with logback `ListAppender`, as `PolicyEnforcingEntityRepositoryTest` does).
   - depth: a chain of exactly `MAX_COMPOSITION_DEPTH` resolves fully. A chain of `MAX_COMPOSITION_DEPTH + 1` yields the
     depth unreadable, and `delegate.get` is **never** called for the over-limit id.
-  - failures: delegate empty, delegate error, a carrier throwing in `carriedPolicies` or `composedOf`, and an
-    ungoverned reference type (not read, no unreadable).
-  - A test named `compositionWalkReadsThroughTheDelegateNotTheDecorator`. It builds a real
-    `PolicyEnforcingEntityRepository` over the same mock delegate inside an active `ServerRequestContext` with a
-    denying decision cache, then asserts that the resolver still returns the child's policies (the child is read via
-    the delegate mock, and the decorator's `get` is never involved). Add an ArchUnit rule in
+  - failures: delegate error (one unreadable naming both ids), a carrier throwing in `carriedPolicies` or
+    `composedOf`, and an ungoverned reference type (not read, no unreadable).
+  - missing reference: delegate empty for a composed id gives **no** unreadable, keeps the root's and siblings'
+    policies, and logs one `WARN` naming the referring and the missing id. Pinned on purpose (see "Design decisions").
+  - The delegate-vs-decorator guard is a wiring property, so a unit test that hands the resolver its delegate cannot
+    catch it. It lives on a running context in step 2. Here, only add an ArchUnit rule in
     `access-policy/src/test/java/org/fiware/tmforum/accesspolicy/architecture/` saying that every `EntityRepository`
-    constructor parameter of `PolicyResolver` carries `@StorageAdapter`.
+    constructor parameter of `PolicyResolver` carries `@StorageAdapter`. Give `PolicyResolver` a package-private
+    `getDelegate()`, mirroring `PolicyEnforcingEntityRepository#getDelegate()`, for step 2's identity assertion.
 - Acceptance: `mvn test -pl access-policy -am` is green. No production behaviour changes yet.
 
 ### Step 2: Wire the resolver into the decorator and declare the composition in the carriers
@@ -104,8 +123,15 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
     cases: an entity with no own policy but a restricted composed entity is denied; an entity whose composed entity
     is permitted is admitted; a uid collision gives an unreadable decision (denied with `fail-open: false`, admitted
     with `true`). The existing cases must stay green unchanged, since the root locations are unprefixed.
-  - `PolicyEnforcingEntityRepositoryContextTest`: the context still starts and wires `PolicyResolver` with the
-    `@StorageAdapter` delegate.
+  - `PolicyEnforcingEntityRepositoryContextTest`: add `compositionWalkReadsThroughTheDelegateNotTheDecorator`, run on
+    the real context with the feature on. Extend `StubAdapter` so that `get` returns governed test nodes (root → child)
+    by id. Register a gated test `PolicyCarrier` for the node type (same `STUB_ADAPTER_PROPERTY` gate) where the child
+    carries a policy P. Make the decorator deny the child by putting a denying decision for P into the context's
+    `decisions` cache (or a stub PDP that denies everything). Then resolve the context's `PolicyResolver` bean for
+    the root inside a `ServerRequestContext` holding a subject, and assert that P comes back. Through the decorator,
+    the child read would be empty and P would be missing. Also assert
+    `assertSame(context.getBean(EntityRepository.class, Qualifiers.byStereotype(StorageAdapter.class)),
+    resolver.getDelegate())` and `assertNotSame(context.getBean(EntityRepository.class), resolver.getDelegate())`.
   - `ProductOfferingPolicyCarrierTest`, `ProductSpecificationPolicyCarrierTest`: parameterized `composedOf` cases
     (null ref, single ref, several service specs, null entries skipped).
 - Acceptance: `mvn test -pl access-policy,product-shared-models,service-shared-models -am` is green, and the existing
@@ -113,10 +139,10 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
   (`mvn integration-test -pl product-catalog -Dit.test='AccessPolicy*IT' -DskipTests`).
 
 ### Step 3: The composition walk cache keyed by entity id, with eviction on write
-- `access-policy/.../CompositionNode.java`: the cached value record (see "Design decisions"). It must round-trip
-  through the redis `value-serializer` (`io.micronaut.jackson.serialize.JacksonObjectSerializer`). `Class<?>` in
-  `ComposedReference` does not round-trip reliably, so the node stores the type **name**, and the resolver maps it back
-  through a new `PolicyCarriers` lookup of governed types. An unknown name is treated as ungoverned.
+- `access-policy/.../CompositionNode.java`: the cached value record with its nested `Reference(String id, String
+  typeName)`, exactly as in "Design decisions". It must round-trip through the redis `value-serializer`
+  (`io.micronaut.jackson.serialize.JacksonObjectSerializer`). Add the `PolicyCarriers` lookup from type name to
+  governed class here.
 - `access-policy/.../CompositionCache.java` (`@Context`, `@Requires` enabled), modelled on `DecisionCache`:
   `public static final String CACHE_NAME = "policy-compositions"`. It fails at startup with `ConfigurationException`
   when the cache is not configured (same check and message style as `DecisionCache`). It offers a
@@ -126,15 +152,20 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
 - `PolicyResolver`: read each composed node through `CompositionCache`.
 - `PolicyEnforcingEntityRepository`: `updateDomainEntity` and `deleteDomainEntity` evict the id after the delegate
   completes successfully (`then(Mono.fromRunnable(...))` or `doOnSuccess`), so a policy change on a specification
-  takes effect in this process at once. Other replicas get it after the TTL, or at once when they share Redis.
+  takes effect in this process at once. This covers `all-in-one` and a shared Redis only. In the split deployment a
+  `ServiceSpecification` change goes through `service-catalog`, so product-catalog's in-memory node stays stale for
+  up to `decision-ttl` (see "Design decisions"). Say so in the eviction code comment.
 - Configuration: add a `policy-compositions` block next to every existing `decisions` block, in every
   `application-in-memory.yaml` and `application-redis.yaml` under `*/src/main/resources` and `*/src/test/resources`
   (`grep -rl "decisions:" --include='application*.yaml' . | grep -v target`, 72 files today, including
   `all-in-one` and `data-migrator` if listed). TTL `expire-after-write: ${access-policy.decision-ttl:60s}`, so a policy
   change and its decision age out together and no new property is added. In-memory gets the same `maximumSize` as
   `decisions`, and redis gets the same `value-serializer` as `decisions`.
-- Docs: in `doc/access-policies/ARCHITECTURE.md`, update the Caching table row: key "composed entity id (one node per
-  entry)", eviction on write through the decorator, TTL `decision-ttl`.
+- Docs: in `doc/access-policies/ARCHITECTURE.md`, replace the Caching table row. Its current text ("an entity write
+  passes through the same process, so a direct eviction is available") is only true for `all-in-one`. New row: key
+  "composed entity id (one node per entry)". Invalidation: "TTL `decision-ttl`; evicted at once by a write through
+  the same process (`all-in-one`) or a shared Redis. In the split deployment a `ServiceSpecification` written through
+  `service-catalog` stays stale in product-catalog for up to the TTL."
 - Tests:
   - `CompositionCacheTest` (parameterized like `DecisionCacheTest`, using `TestCaches`): hit, miss-then-store,
     unsuccessful read not stored, evict, cache error treated as a miss, missing cache fails construction.
@@ -174,7 +205,12 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
   5. **Union:** the offering's own permitted policy plus the inherited denied one is `404`. With both permitted it is
      `200`, and the stub saw both uids.
   6. **Eviction:** updating the service spec's policy (through `EntityRepository#updateDomainEntity`) changes the
-     offering's outcome on the next read, without waiting for the TTL.
+     offering's outcome on the next read, without waiting for the TTL. This writes through product-catalog's own
+     decorator, so it exercises the same-process (`all-in-one`) path only. The test Javadoc says so in one line.
+  7. **Dangling reference** (`deletedServiceSpecificationLeavesNoLockout`): the product spec references a
+     `ServiceSpecification` that is then deleted through `EntityRepository#deleteDomainEntity`, and nothing else in
+     the chain carries a policy. With `fail-open: false`, both the owner and another identity get `200` on the
+     offering, and the stub receives no request.
 - The depth limit is not reachable with production carriers (the chain is 2 deep, below the limit). It is covered by
   `PolicyResolverTest`, and the IT class Javadoc says so in one line.
 - Acceptance: `mvn integration-test -pl product-catalog -Dit.test=AccessPolicyCompositionIT -DskipTests` is green
@@ -183,7 +219,12 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
 ### Step 5: Documentation and context
 - `doc/access-policies/ARCHITECTURE.md`: in the Components/Policy sources section, describe in a few lines how the
   walk is actually built (`composedOf` SPI, one-pass union via `ScopedPolicyResolution`, `MAX_COMPOSITION_DEPTH`,
-  fail-closed on a missing reference, prefix format of composed locations).
+  prefix format of composed locations). Add a short paragraph to "Defaults and failure modes" on composed reads: a
+  missing composed entity carries no restriction (WARN), and an unreadable one fails closed. Give the lockout
+  reasoning from "Design decisions" in two sentences.
+- `doc/access-policies/USE_CASES.md` UC-6: change the integration-test line so `AccessPolicyCompositionIT` covers the
+  uid-collision case, and say that the depth limit is covered by `PolicyResolverTest`, because production carriers
+  cannot build a chain deep enough to reach it.
 - `doc/access-policies/TICKETS.md` AP-11: no scope change. Only note the decision that bundles are not walked.
 - `AGENTS.md`: one line under the `access-policy` entry naming `PolicyResolver` (walk over the `@StorageAdapter`
   delegate), `ComposedReference`/`composedOf`, and the `policy-compositions` cache, which must be configured wherever
