@@ -302,5 +302,6 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
   the PAP decides"). ARCHITECTURE.md's PDP contract section gets one line saying the same for composed policies.
 - `AGENTS.md`: one line under the `access-policy` entry naming `PolicyResolver` (walk over the `@StorageAdapter`
   delegate), `ComposedReference`/`composedOf`, and the `policy-compositions` cache, which must be configured wherever
-  `decisions` is.
+  `decisions` is. **Deferred to plan mode:** step agents may not edit `AGENTS.md`, so this line goes in on the plan
+  branch (see the step-5 `[plan-update]` comment).
 - Acceptance: the docs match the merged code. `mvn test -pl access-policy -am` is green.

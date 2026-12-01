@@ -197,8 +197,9 @@ product composed of the restricted service hides it immediately, with nothing au
 * The composition walk reads through the **delegate**: a restricted specification does not make
   itself unresolvable to the resolver that is trying to read it.
 
-**Integration test** — `AccessPolicyCompositionIT`, including the uid-collision and depth-limit
-cases.
+**Integration test** — `AccessPolicyCompositionIT`, including the uid-collision case. The depth
+limit is covered by `PolicyResolverTest`: the production carriers cannot build a chain deep enough
+to reach it.
 
 ---
 
