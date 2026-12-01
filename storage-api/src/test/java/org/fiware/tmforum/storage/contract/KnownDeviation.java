@@ -94,7 +94,8 @@ public enum KnownDeviation {
     NUMBER_AND_BOOLEAN_FILTER_FAILS,
 
     /**
-     * {@code findEntitiesPolymorphic} with several ids and several types fails with (LIST, UNKNOWN).
+     * {@code findEntitiesPolymorphic} with several ids and several types fails: the broker answers 400, which the
+     * adapter reports as (LIST, INVALID_DATA). Observed on Orion-LD 1.9.0.
      */
     SEVERAL_IDS_WITH_SEVERAL_TYPES_FAIL
 }

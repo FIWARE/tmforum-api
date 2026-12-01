@@ -522,7 +522,7 @@ public abstract class AbstractEntityRepositoryContractTest<T, O> {
         URI other = create(otherFixture());
 
         if (knownDeviations().contains(KnownDeviation.SEVERAL_IDS_WITH_SEVERAL_TYPES_FAIL)) {
-            assertFailure(StorageOperation.LIST, StorageErrorReason.UNKNOWN,
+            assertFailure(StorageOperation.LIST, StorageErrorReason.INVALID_DATA,
                     () -> findPolymorphic(List.of(own, other)));
             return;
         }
