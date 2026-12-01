@@ -228,8 +228,8 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 				"The inherited policy, evaluated against A's offering, must admit A.");
 		assertEquals(HttpStatus.OK, get(specificationPath(specificationId), Caller.B).getStatus(),
 				"B must read its own specification.");
-		// B, the spec's owner, on the offering is AP-11 criterion 4, open until it is decided which entity an
-		// inherited policy is evaluated against
+		// B, the spec's owner, on the offering needs the spec's relatedParty resolved, which is the PAP's job, not
+		// this API's (AP-11 criterion 4), so the stub cannot answer it here
 	}
 
 	@ParameterizedTest(name = "inherited policy permitted: {0}")
