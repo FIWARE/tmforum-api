@@ -27,6 +27,13 @@ the resolver. Lists still pass through until AP-12, so everything here is observ
   `DecisionKey` (key order ignored, list order kept, numbers rendered as JSON). Expose that text as a package-private
   `CanonicalJson.canonicalString(Map)` (which `digest` then hashes), and also turn arrays into lists in
   `canonicalValue`. Matching `DecisionKey` this way also means a canonically equal cached copy hits the same decision.
+  `canonicalMap` also **drops map entries whose value is `null`**, at every depth. The redis serializer runs with the
+  deployed `jackson.serialization-inclusion: non_null`, which may omit them, while the root's body keeps them
+  (PostgreSQL `jsonb` does). JSON-LD treats a `null` value as absent, so the two bodies mean the same policy. Dropping
+  them unconditionally, rather than only when a round-trip does, keeps the collision check and `DecisionKey` in
+  agreement whatever Jackson does. `null` list elements and empty lists or maps are kept: `non_null` leaves them alone,
+  and a list position or an empty value can carry meaning. Like the array change, this changes the digest of a
+  policy that holds a `null`, which invalidates its decision-cache keys once.
 - **Collision is an error.** For every resulting unreadable whose reason is `CONFLICTING_UID`, the resolver logs once
   at `ERROR` (uid and locations, never the policy body). Make that reason constant package-visible in
   `ScopedPolicyResolution` instead of duplicating the string.
@@ -93,7 +100,10 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
 - `ScopedPolicyResolution`: compare the bodies sharing a uid by `CanonicalJson.canonicalString` (see "Design
   decisions"). `ScopedPolicyResolutionTest` gets parameterized cases where one body under one uid differs only in Java
   number type (`Integer` vs `Long` vs `BigDecimal`) or list vs array and collapses to one policy, while a different
-  value still gives `CONFLICTING_UID`. `DecisionKeyTest` (the only `CanonicalJson` coverage) stays green.
+  value still gives `CONFLICTING_UID`. Further cases: a body with a `null`-valued key (top level and nested) equals the
+  same body without that key; an empty list or map is **not** equal to an absent key, and a `null` list element is not
+  equal to a missing one (both still `CONFLICTING_UID`). `DecisionKeyTest` (the only `CanonicalJson` coverage) stays
+  green and gains the matching cases: a `null`-valued entry and its absence give the same key.
 - `ResolvedPolicies`: add a package-private helper for appending unreadables, if that is cleaner than building the
   record twice.
 - Tests in `access-policy/src/test/java/org/fiware/tmforum/accesspolicy/PolicyResolverTest.java`. Use test-only
@@ -198,8 +208,11 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
   - `CompositionCacheTest` (parameterized like `DecisionCacheTest`, using `TestCaches`): hit, miss-then-store,
     unsuccessful read not stored, evict, cache error treated as a miss, missing cache fails construction.
   - `CompositionNodeSerializationTest`, mirroring `CachedDecisionSerializationTest`. Its fixture policy carries an
-    integer, a long, a decimal, a boolean, a nested list and a nested map (e.g. in a `rightOperand` and a refinement).
-    Assert that every round-tripped `CarriedPolicy.value()` is canonically equal to the original (see step 1), and
+    integer, a long, a decimal, a boolean, a nested list and a nested map (e.g. in a `rightOperand` and a refinement),
+    plus a `null`-valued key (top level and nested), an empty list and an empty map. The serializer is built with
+    `DEPLOYED_JACKSON_CONFIGURATION` (`non_null`), as in `CachedDecisionSerializationTest`. Do not assert whether the
+    `null` key survives (that is Jackson's choice); assert that the empty list and map do, since dropping those would
+    change the canonical text. Assert that every round-tripped `CarriedPolicy.value()` is canonically equal to the original (see step 1), and
     that `ScopedPolicyResolution.resolve` over the original (as the root's) plus the round-tripped copy (as a composed
     node's) gives one policy and no `CONFLICTING_UID` unreadable. That is the redis-only false collision this guards.
   - `PolicyResolverTest`: a second resolve does not call the delegate again, and after `evict(id)` it does.
