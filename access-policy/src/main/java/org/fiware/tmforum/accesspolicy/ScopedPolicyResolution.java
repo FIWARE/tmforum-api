@@ -95,7 +95,7 @@ final class ScopedPolicyResolution {
 	private static final String MISPLACED_SCOPE = "scope key '%s' outside a top-level rule";
 	private static final String UNREADABLE_LEFT_OPERAND = "a leftOperand is not a single IRI";
 	private static final String SCOPE_LEFT_OPERAND = "scope used as a leftOperand";
-	private static final String CONFLICTING_UID = "conflicting policies share odrl:uid";
+	static final String CONFLICTING_UID = "conflicting policies share odrl:uid";
 	private static final String UNEXPECTED = "unexpected failure: ";
 
 	private ScopedPolicyResolution() {
@@ -120,7 +120,8 @@ final class ScopedPolicyResolution {
 				continue;
 			}
 			List<Reading> sharing = byUid.get(reading.uid());
-			if (sharing.stream().map(Reading::raw).distinct().count() > 1) {
+			// canonically, so a cached copy whose numbers came back as another Java type is still the same policy
+			if (sharing.stream().map(Reading::canonical).distinct().count() > 1) {
 				String locations = sharing.stream().map(Reading::location)
 						.collect(Collectors.joining(LOCATION_SEPARATOR));
 				unreadable.add(new UnreadablePolicy(locations, reading.uid(), CONFLICTING_UID));
@@ -358,6 +359,10 @@ final class ScopedPolicyResolution {
 
 		UnreadablePolicy unreadable() {
 			return new UnreadablePolicy(location, uid, reason);
+		}
+
+		Object canonical() {
+			return raw instanceof Map<?, ?> map ? CanonicalJson.canonicalPolicy(map) : raw;
 		}
 	}
 

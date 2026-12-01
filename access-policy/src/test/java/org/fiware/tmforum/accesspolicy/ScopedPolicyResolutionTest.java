@@ -7,9 +7,12 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.math.BigDecimal;
 import java.text.ParseException;
 import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -307,6 +310,76 @@ class ScopedPolicyResolutionTest {
 				new CarriedPolicy(OTHER_LOCATION, json(uc1Permissions(CONTRACT_RULE))));
 
 		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(carried, scope);
+
+		assertEquals(Map.of(), resolved.policies());
+		assertEquals(List.of(new UnreadablePolicy(LOCATION + ", " + OTHER_LOCATION, UID, CONFLICT_REASON)),
+				resolved.unreadable());
+	}
+
+	/** The UC-1 catalog policy with another {@code rightOperand} and extra top-level and constraint keys. */
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> withOperand(Object rightOperand, Map<String, Object> topLevel,
+			Map<String, Object> constraintLevel) {
+		Map<String, Object> policy = json(uc1Permissions(CATALOG_RULE));
+		Map<String, Object> rule = (Map<String, Object>) ((List<Object>) policy.get("permission")).getFirst();
+		Map<String, Object> constraint = (Map<String, Object>) rule.get("constraint");
+		constraint.put("rightOperand", rightOperand);
+		policy.putAll(topLevel);
+		constraint.putAll(constraintLevel);
+		return policy;
+	}
+
+	private static Map<String, Object> withOperand(Object rightOperand) {
+		return withOperand(rightOperand, Map.of(), Map.of());
+	}
+
+	private static Map<String, Object> nullValued(String key) {
+		Map<String, Object> entry = new HashMap<>();
+		entry.put(key, null);
+		return entry;
+	}
+
+	private static Stream<Arguments> canonicallyEqualBodies() {
+		return Stream.of(
+				Arguments.of("Integer and Long", withOperand(5), withOperand(5L)),
+				Arguments.of("Integer and BigDecimal", withOperand(5), withOperand(BigDecimal.valueOf(5))),
+				Arguments.of("Long and BigDecimal", withOperand(5L), withOperand(new BigDecimal("5"))),
+				Arguments.of("list and array", withOperand(List.of("DE", "AT")),
+						withOperand(new String[]{"DE", "AT"})),
+				Arguments.of("a top-level null key and its absence",
+						withOperand("DE", nullValued("target"), Map.of()), withOperand("DE")),
+				Arguments.of("a nested null key and its absence",
+						withOperand("DE", Map.of(), nullValued("unit")), withOperand("DE")));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("canonicallyEqualBodies")
+	void canonicallyEqualBodiesCollapse(String name, Map<String, Object> body, Map<String, Object> other) {
+		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(
+				List.of(new CarriedPolicy(LOCATION, body), new CarriedPolicy(OTHER_LOCATION, other)), CATALOG);
+
+		assertEquals(List.of(), resolved.unreadable());
+		assertEquals(Set.of(UID), resolved.policies().keySet());
+	}
+
+	private static Stream<Arguments> differentBodies() {
+		return Stream.of(
+				Arguments.of("a different value", withOperand(5), withOperand(6)),
+				Arguments.of("a different list order", withOperand(List.of("DE", "AT")),
+						withOperand(List.of("AT", "DE"))),
+				Arguments.of("an empty list and an absent key", withOperand("DE", Map.of(), Map.of("unit", List.of())),
+						withOperand("DE")),
+				Arguments.of("an empty map and an absent key", withOperand("DE", Map.of(), Map.of("unit", Map.of())),
+						withOperand("DE")),
+				Arguments.of("a null list element and a missing one", withOperand(Arrays.asList("DE", null)),
+						withOperand(List.of("DE"))));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("differentBodies")
+	void differentBodiesStillConflict(String name, Map<String, Object> body, Map<String, Object> other) {
+		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(
+				List.of(new CarriedPolicy(LOCATION, body), new CarriedPolicy(OTHER_LOCATION, other)), CATALOG);
 
 		assertEquals(Map.of(), resolved.policies());
 		assertEquals(List.of(new UnreadablePolicy(LOCATION + ", " + OTHER_LOCATION, UID, CONFLICT_REASON)),

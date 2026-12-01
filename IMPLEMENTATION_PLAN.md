@@ -25,9 +25,10 @@ the resolver. Lists still pass through until AP-12, so everything here is observ
   different Java type (`Integer`/`Long`/`BigDecimal`) and the same policy would be a false `CONFLICTING_UID`, on the
   redis profile only. The check therefore compares the canonical JSON text `CanonicalJson` already builds for
   `DecisionKey` (key order ignored, list order kept, numbers rendered as JSON). Expose that text as a package-private
-  `CanonicalJson.canonicalString(Map)` (which `digest` then hashes), and also turn arrays into lists in
-  `canonicalValue`. Matching `DecisionKey` this way also means a canonically equal cached copy hits the same decision.
-  `canonicalMap` also **drops map entries whose value is `null`**, at every depth. The redis serializer runs with the
+  `CanonicalJson.canonicalPolicy(Map)` (which `policyDigest` hashes for `DecisionKey`'s policy part), and also turn
+  arrays into lists in `canonicalValue`. Matching `DecisionKey` this way also means a canonically equal cached copy hits the same decision.
+  For policy bodies only, `canonicalMap` also **drops map entries whose value is `null`**, at every depth (claims
+  and resource maps keep going through `digest`, which keeps them, since a PDP may tell `null` from absent). The redis serializer runs with the
   deployed `jackson.serialization-inclusion: non_null`, which may omit them, while the root's body keeps them
   (PostgreSQL `jsonb` does). JSON-LD treats a `null` value as absent, so the two bodies mean the same policy. Dropping
   them unconditionally, rather than only when a round-trip does, keeps the collision check and `DecisionKey` in
@@ -97,7 +98,7 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
   the union, prefixing, collision logging, depth limit and unreadable rules from "Design decisions". The final value is
   `ScopedPolicyResolution.resolve(allCarried, scope)` with the walk's unreadables appended (keep carried order: root
   first, then depth-first in reference order).
-- `ScopedPolicyResolution`: compare the bodies sharing a uid by `CanonicalJson.canonicalString` (see "Design
+- `ScopedPolicyResolution`: compare the bodies sharing a uid by `CanonicalJson.canonicalPolicy` (see "Design
   decisions"). `ScopedPolicyResolutionTest` gets parameterized cases where one body under one uid differs only in Java
   number type (`Integer` vs `Long` vs `BigDecimal`) or list vs array and collapses to one policy, while a different
   value still gives `CONFLICTING_UID`. Further cases: a body with a `null`-valued key (top level and nested) equals the

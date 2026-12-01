@@ -4,6 +4,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * The policies an entity carries at one scope, keyed by {@code odrl:uid} in carried order, plus the ones that could
@@ -20,6 +21,11 @@ public record ResolvedPolicies(Map<String, Map<String, Object>> policies, List<U
 
 	static ResolvedPolicies unreadable(UnreadablePolicy policy) {
 		return new ResolvedPolicies(Map.of(), List.of(policy));
+	}
+
+	ResolvedPolicies withUnreadable(List<UnreadablePolicy> more) {
+		return more.isEmpty() ? this
+				: new ResolvedPolicies(policies, Stream.concat(unreadable.stream(), more.stream()).toList());
 	}
 
 	public boolean isEmpty() {
