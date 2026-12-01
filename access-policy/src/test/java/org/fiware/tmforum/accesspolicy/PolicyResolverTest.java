@@ -147,7 +147,7 @@ class PolicyResolverTest {
 	}
 
 	/** A readable catalog policy; {@code body} tells two bodies under one uid apart. */
-	private static Map<String, Object> policy(String uid, String body) {
+	static Map<String, Object> policy(String uid, String body) {
 		return Map.of(
 				"@context", "http://www.w3.org/ns/odrl.jsonld",
 				"odrl:uid", uid,
@@ -155,7 +155,7 @@ class PolicyResolverTest {
 						"constraint", Map.of("leftOperand", "vc:country", "operator", "eq", "rightOperand", body))));
 	}
 
-	private static Map<String, Object> policy(String uid) {
+	static Map<String, Object> policy(String uid) {
 		return policy(uid, BODY);
 	}
 

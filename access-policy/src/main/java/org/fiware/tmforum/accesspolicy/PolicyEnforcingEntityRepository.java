@@ -20,7 +20,8 @@ import java.util.Optional;
 import java.util.function.Function;
 
 /**
- * Has the PDP decide every {@code get} of a governed entity in a request, at scope {@code catalog}; a denial is an empty
+ * Has the PDP decide every {@code get} of a governed entity in a request, at scope {@code catalog}, over its own and its
+ * composed entities' policies, which {@link PolicyResolver} reads from the adapter; a denial is an empty
  * {@code Mono}, so the controller answers the same {@code 404} as for a genuine miss, and {@code mode: observe} logs it
  * instead. A read outside a request (migration, notifications, outbox) passes through unfiltered, and so do lists
  * until AP-12. Writes pass through too: the controller gates them with this read before writing (AP-23).
@@ -41,14 +42,17 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	private final EntityRepository delegate;
 	private final PolicyCarriers policyCarriers;
+	private final PolicyResolver policyResolver;
 	private final DecisionCache decisionCache;
 	private final AccessPolicyProperties properties;
 	private final PolicyResourceRenderer renderer;
 
 	public PolicyEnforcingEntityRepository(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
-			DecisionCache decisionCache, AccessPolicyProperties properties, PolicyResourceRenderer renderer) {
+			PolicyResolver policyResolver, DecisionCache decisionCache, AccessPolicyProperties properties,
+			PolicyResourceRenderer renderer) {
 		this.delegate = delegate;
 		this.policyCarriers = policyCarriers;
+		this.policyResolver = policyResolver;
 		this.decisionCache = decisionCache;
 		this.properties = properties;
 		this.renderer = renderer;
@@ -93,7 +97,12 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	/** The entity's single outcome: the default, an unrenderable entity, or the first denial, else the last permit. */
 	Mono<AccessDecision> decide(Object entity, String type, URI id, Subject subject) {
-		ResolvedPolicies resolved = policyCarriers.resolve(entity, PolicyScope.CATALOG);
+		return policyResolver.resolve(entity, id, PolicyScope.CATALOG)
+				.flatMap(resolved -> decide(resolved, entity, type, id, subject));
+	}
+
+	private Mono<AccessDecision> decide(ResolvedPolicies resolved, Object entity, String type, URI id,
+			Subject subject) {
 		if (resolved.isEmpty()) {
 			return Mono.just(AccessDecision.defaultDecision(properties.getDefaultDecision() == Decision.ALLOW));
 		}
