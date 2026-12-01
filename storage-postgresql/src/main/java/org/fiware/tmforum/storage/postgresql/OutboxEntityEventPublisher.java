@@ -2,6 +2,7 @@ package org.fiware.tmforum.storage.postgresql;
 
 import io.micronaut.context.annotation.Requires;
 import jakarta.inject.Singleton;
+import org.fiware.tmforum.common.notification.EntityChangeNotifier;
 import org.fiware.tmforum.common.notification.EntityEventPublisher;
 import org.fiware.tmforum.common.notification.EventTypes;
 import reactor.core.publisher.Mono;
@@ -18,10 +19,13 @@ public class OutboxEntityEventPublisher implements EntityEventPublisher {
 
     private final PostgresEntityRepository repository;
     private final EventTypes eventTypes;
+    private final EntityChangeNotifier changeNotifier;
 
-    public OutboxEntityEventPublisher(PostgresEntityRepository repository, EventTypes eventTypes) {
+    public OutboxEntityEventPublisher(PostgresEntityRepository repository, EventTypes eventTypes,
+                                      EntityChangeNotifier changeNotifier) {
         this.repository = repository;
         this.eventTypes = eventTypes;
+        this.changeNotifier = changeNotifier;
     }
 
     @Override
@@ -31,11 +35,12 @@ public class OutboxEntityEventPublisher implements EntityEventPublisher {
 
     @Override
     public <T> Mono<T> updateWithEvent(String id, T patch, Class<T> entityClass) {
-        return repository.updateWithEvent(id, patch, entityClass, eventTypes::contains);
+        return repository.updateWithEvent(id, patch, entityClass, eventTypes::contains)
+                .flatMap(updated -> changeNotifier.changed(URI.create(id)).thenReturn(updated));
     }
 
     @Override
     public Mono<Void> deleteWithEvent(URI id) {
-        return repository.deleteWithEvent(id, eventTypes::contains);
+        return repository.deleteWithEvent(id, eventTypes::contains).then(changeNotifier.changed(id));
     }
 }

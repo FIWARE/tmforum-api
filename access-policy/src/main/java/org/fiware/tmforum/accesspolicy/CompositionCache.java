@@ -7,17 +7,21 @@ import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.exceptions.ConfigurationException;
 import jakarta.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
+import org.fiware.tmforum.storage.EntityChangeListener;
 import reactor.core.publisher.Mono;
+
+import java.net.URI;
 
 /**
  * The {@value #CACHE_NAME} cache of {@link PolicyResolver}'s walk, one {@link CompositionNode} per composed entity id,
  * bounded by {@code decision-ttl}. Eager, so a deployment without the cache fails at startup. Every cache failure is
- * logged and treated as a miss, never as an error.
+ * logged and treated as a miss, never as an error. As an {@link EntityChangeListener} it evicts on every API write
+ * this process commits; a write in another process is only seen through a shared Redis, else after the TTL.
  */
 @Slf4j
 @Context
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
-public class CompositionCache {
+public class CompositionCache implements EntityChangeListener {
 
 	public static final String CACHE_NAME = "policy-compositions";
 	private static final String NO_CACHE_CONFIGURED = "No cache configured for name: ";
@@ -56,6 +60,11 @@ public class CompositionCache {
 					return Mono.empty();
 				})
 				.then();
+	}
+
+	@Override
+	public Mono<Void> entityChanged(URI id) {
+		return evict(id.toString());
 	}
 
 	private Mono<CompositionNode> cached(String id) {

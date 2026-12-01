@@ -4,6 +4,7 @@ import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import io.r2dbc.spi.ConnectionFactory;
 import io.r2dbc.spi.Readable;
 import jakarta.inject.Inject;
+import org.fiware.tmforum.common.notification.EntityChangeNotifier;
 import org.fiware.tmforum.common.notification.EventTypes;
 import org.fiware.tmforum.storage.StorageErrorReason;
 import org.fiware.tmforum.storage.StorageException;
@@ -52,7 +53,8 @@ class OutboxEntityEventPublisherIT {
     void setUp() {
         dropRejection();
         OutboxTestSupport.cleanUp(connectionFactory);
-        publisher = new OutboxEntityEventPublisher(repository, new EventTypes(Set.of(TestCatalog.TYPE)));
+        publisher = new OutboxEntityEventPublisher(repository, new EventTypes(Set.of(TestCatalog.TYPE)),
+                new EntityChangeNotifier(List.of()));
     }
 
     @AfterEach

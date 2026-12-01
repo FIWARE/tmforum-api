@@ -160,10 +160,9 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		return delegate.createDomainEntity(domainEntity);
 	}
 
-	// Evicted only after the write succeeded, and awaited, so this process reads the change at once. Only here: in the
-	// split deployment a ServiceSpecification is written through service-catalog, so product-catalog's node for it
-	// stays stale for up to decision-ttl unless both share one Redis. evict never errors, so a committed write never
-	// reports a failure.
+	// For direct EntityRepository writers only: API writes go through an EntityEventPublisher straight to the adapter
+	// and evict through CompositionCache's EntityChangeListener instead. Evicted after the write succeeded, and
+	// awaited; evict never errors, so a committed write never reports a failure.
 	@Override
 	public <T> Mono<Void> updateDomainEntity(String id, T domainEntity) {
 		return delegate.updateDomainEntity(id, domainEntity).then(compositionCache.evict(id));

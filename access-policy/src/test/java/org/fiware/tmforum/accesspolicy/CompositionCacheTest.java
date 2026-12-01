@@ -20,6 +20,7 @@ import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.net.URI;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -28,6 +29,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -128,11 +130,19 @@ class CompositionCacheTest {
 		assertEquals(2, loads.get(), "The next read loads again.");
 	}
 
-	@Test
-	void anEvictedIdIsLoadedAgain() {
+	private static Stream<Arguments> evictions() {
+		return Stream.of(
+				Arguments.of("evict", (Function<CompositionCache, Mono<Void>>) cache -> cache.evict(ID)),
+				Arguments.of("entityChanged",
+						(Function<CompositionCache, Mono<Void>>) cache -> cache.entityChanged(URI.create(ID))));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("evictions")
+	void anEvictedIdIsLoadedAgain(String name, Function<CompositionCache, Mono<Void>> eviction) {
 		node(cache, Mono.just(NODE));
 
-		StepVerifier.create(cache.evict(ID)).verifyComplete();
+		StepVerifier.create(eviction.apply(cache)).verifyComplete();
 
 		assertEquals(Optional.of(OTHER_NODE), node(cache, Mono.just(OTHER_NODE)));
 		assertEquals(2, loads.get());
