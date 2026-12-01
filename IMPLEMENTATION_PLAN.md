@@ -19,6 +19,14 @@ the resolver. Lists still pass through until AP-12, so everything here is observ
   closed the same way one inside an entity does today. Locations of *composed* entities are prefixed with the entity
   id (`<id>#<location>`, a named format constant), so the collision names both sources. The root entity's locations
   stay unprefixed, which keeps the existing decision reasons and log lines stable.
+- **Equal means canonically equal.** Today the collision check is `Map.equals` on the raw bodies
+  (`sharing.stream().map(Reading::raw).distinct()`). With the redis cache a composed node's body has been through
+  `JacksonObjectSerializer` while the root's comes fresh from the storage mapping, so a number can come back as a
+  different Java type (`Integer`/`Long`/`BigDecimal`) and the same policy would be a false `CONFLICTING_UID`, on the
+  redis profile only. The check therefore compares the canonical JSON text `CanonicalJson` already builds for
+  `DecisionKey` (key order ignored, list order kept, numbers rendered as JSON). Expose that text as a package-private
+  `CanonicalJson.canonicalString(Map)` (which `digest` then hashes), and also turn arrays into lists in
+  `canonicalValue`. Matching `DecisionKey` this way also means a canonically equal cached copy hits the same decision.
 - **Collision is an error.** For every resulting unreadable whose reason is `CONFLICTING_UID`, the resolver logs once
   at `ERROR` (uid and locations, never the policy body). Make that reason constant package-visible in
   `ScopedPolicyResolution` instead of duplicating the string.
@@ -82,6 +90,10 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
   the union, prefixing, collision logging, depth limit and unreadable rules from "Design decisions". The final value is
   `ScopedPolicyResolution.resolve(allCarried, scope)` with the walk's unreadables appended (keep carried order: root
   first, then depth-first in reference order).
+- `ScopedPolicyResolution`: compare the bodies sharing a uid by `CanonicalJson.canonicalString` (see "Design
+  decisions"). `ScopedPolicyResolutionTest` gets parameterized cases where one body under one uid differs only in Java
+  number type (`Integer` vs `Long` vs `BigDecimal`) or list vs array and collapses to one policy, while a different
+  value still gives `CONFLICTING_UID`. `DecisionKeyTest` (the only `CanonicalJson` coverage) stays green.
 - `ResolvedPolicies`: add a package-private helper for appending unreadables, if that is cleaner than building the
   record twice.
 - Tests in `access-policy/src/test/java/org/fiware/tmforum/accesspolicy/PolicyResolverTest.java`. Use test-only
@@ -152,11 +164,16 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
   when the cache is not configured (same check and message style as `DecisionCache`). It offers a
   `Mono<CompositionNode> node(ComposedReference ref, Mono<CompositionNode> load)` that serves a hit, loads and stores
   on a miss, and stores only nodes that came from a successful read. A cache error counts as a miss. Also
-  `void evict(String id)`.
+  `Mono<Void> evict(String id)` over `Mono.defer(() -> Mono.fromFuture(cache.invalidate(id)))`, so the returned
+  `Mono` completes only once the invalidation has (on Redis that is the round-trip, so the next read cannot see the old
+  node). Eviction is best-effort like every `DecisionCache` access: a thrown or failed invalidation is logged at `WARN`
+  (cache name and id) and completes empty, never errors. The TTL still bounds the stale node.
 - `PolicyResolver`: read each composed node through `CompositionCache`.
-- `PolicyEnforcingEntityRepository`: `updateDomainEntity` and `deleteDomainEntity` evict the id after the delegate
-  completes successfully (`then(Mono.fromRunnable(...))` or `doOnSuccess`), so a policy change on a specification
-  takes effect in this process at once. This covers `all-in-one` and a shared Redis only. In the split deployment a
+- `PolicyEnforcingEntityRepository`: `updateDomainEntity` and `deleteDomainEntity` return
+  `delegate.xxxDomainEntity(...).then(compositionCache.evict(id))` (`id.toString()` for the `URI`). `then` subscribes
+  the eviction only after the write completed successfully, and waits for it, so a policy change on a specification
+  takes effect in this process at once. Because `evict` never errors, a write that the delegate committed is never
+  reported as failed (no 500 on a successful `PATCH`, no 404 on a retried `DELETE`). This covers `all-in-one` and a shared Redis only. In the split deployment a
   `ServiceSpecification` change goes through `service-catalog`, so product-catalog's in-memory node stays stale for
   up to `decision-ttl` (see "Design decisions"). Say so in the eviction code comment.
 - Configuration: add a `policy-compositions` block next to every existing `decisions` block, in every
@@ -180,9 +197,17 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
 - Tests:
   - `CompositionCacheTest` (parameterized like `DecisionCacheTest`, using `TestCaches`): hit, miss-then-store,
     unsuccessful read not stored, evict, cache error treated as a miss, missing cache fails construction.
-  - `CompositionNodeSerializationTest`, mirroring `CachedDecisionSerializationTest`.
+  - `CompositionNodeSerializationTest`, mirroring `CachedDecisionSerializationTest`. Its fixture policy carries an
+    integer, a long, a decimal, a boolean, a nested list and a nested map (e.g. in a `rightOperand` and a refinement).
+    Assert that every round-tripped `CarriedPolicy.value()` is canonically equal to the original (see step 1), and
+    that `ScopedPolicyResolution.resolve` over the original (as the root's) plus the round-tripped copy (as a composed
+    node's) gives one policy and no `CONFLICTING_UID` unreadable. That is the redis-only false collision this guards.
   - `PolicyResolverTest`: a second resolve does not call the delegate again, and after `evict(id)` it does.
-  - `PolicyEnforcingEntityRepositoryTest`: update/delete evict the id; a failed write does not evict.
+  - `CompositionCacheTest` also: `evict` completes only after the invalidation future does (an uncompleted future
+    keeps the `Mono` pending), and an invalidation that throws or whose future fails completes empty with one `WARN`.
+  - `PolicyEnforcingEntityRepositoryTest`, parameterized over update and delete: the id is evicted after a successful
+    write; a failed write does not evict and keeps its error; a failing eviction does not fail the write (the call
+    completes, the delegate was called once).
 - Acceptance: unit tests green. A product-catalog IT on both caches still boots
   (`-Dcache=in-memory` and `-Dcache=redis`).
 
