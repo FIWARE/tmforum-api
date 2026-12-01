@@ -18,7 +18,8 @@ import java.util.Set;
 /**
  * Resolves an entity's policies together with those of the entities it is composed of (AP-11), as one union keyed by
  * {@code odrl:uid}: one uid carrying different bodies in two places is unreadable and logged as an error. The walk
- * reads the undecorated adapter, so a composed entity the caller may not see still passes its restriction on.
+ * reads the undecorated adapter, so a composed entity the caller may not see still passes its restriction on; each
+ * composed node comes from {@link CompositionCache} when it holds one.
  */
 @Slf4j
 @Singleton
@@ -38,10 +39,13 @@ public class PolicyResolver {
 
 	private final EntityRepository delegate;
 	private final PolicyCarriers policyCarriers;
+	private final CompositionCache compositionCache;
 
-	public PolicyResolver(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers) {
+	public PolicyResolver(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
+			CompositionCache compositionCache) {
 		this.delegate = delegate;
 		this.policyCarriers = policyCarriers;
+		this.compositionCache = compositionCache;
 	}
 
 	/** The undecorated adapter, exposed so the wiring can be asserted on a running context. */
@@ -84,8 +88,10 @@ public class PolicyResolver {
 			return Mono.empty();
 		}
 		walk.visited.add(id);
-		return Mono.defer(() -> delegate.get(URI.create(id), reference.type()))
-				.<Optional<Object>>map(Optional::of)
+		Mono<CompositionNode> read = Mono.defer(() -> delegate.get(URI.create(id), reference.type()))
+				.map(entity -> CompositionNode.of(policyCarriers.view(entity)));
+		return compositionCache.node(reference, read)
+				.map(Optional::of)
 				.defaultIfEmpty(Optional.empty())
 				.onErrorResume(e -> {
 					walk.unreadable.add(new UnreadablePolicy(location, null, COMPOSED_UNREADABLE + e));
@@ -97,14 +103,17 @@ public class PolicyResolver {
 						log.warn(MISSING_COMPOSED, referringId, id);
 						return Mono.empty();
 					}
-					PolicyCarriers.View node = policyCarriers.view(found.get());
+					CompositionNode node = found.get();
 					node.carried().stream().map(carried -> carried == null ? null
 							: new CarriedPolicy(prefixed(id, carried.location()), carried.value()))
 							.forEach(walk.carried::add);
 					node.unreadable().stream().map(unreadable -> new UnreadablePolicy(
 									prefixed(id, unreadable.location()), unreadable.policyUid(), unreadable.reason()))
 							.forEach(walk.unreadable::add);
-					return walk(walk, id, node.composedOf(), depth + 1);
+					List<ComposedReference> children = node.composedOf().stream()
+							.flatMap(child -> child.toComposed(policyCarriers).stream())
+							.toList();
+					return walk(walk, id, children, depth + 1);
 				});
 	}
 

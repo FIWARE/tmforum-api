@@ -134,7 +134,7 @@ class PolicyEnforcingEntityRepositoryContextTest {
 			properties.put(AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", JWKS_URI);
 			properties.put(AccessPolicyProperties.PREFIX + ".jwt.issuer", TestTokens.ISSUER);
 			properties.put(AccessPolicyProperties.PREFIX + ".pdp.url", AccessPolicyPropertiesTest.VALID_PDP_URL);
-			properties.putAll(TestCaches.DECISIONS);
+			properties.putAll(TestCaches.ENABLED_CACHES);
 		}
 		return properties;
 	}

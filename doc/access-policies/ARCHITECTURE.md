@@ -452,7 +452,7 @@ to `enforce`. Each step is independently verifiable.
 | Cache | Key | Invalidation |
 |---|---|---|
 | decision | policy uid + subject identity + credential fingerprint (+ `type`, `id` and an entity digest, only for resource-constrained policies) | `min(token exp, decision-ttl)` |
-| composition walk | specification id | TTL; an entity write passes through the same process, so a direct eviction is available |
+| composition walk | composed entity id (one node per entry) | TTL `decision-ttl`; evicted at once by a write through the same process (`all-in-one`) or a shared Redis. In the split deployment a `ServiceSpecification` written through `service-catalog` stays stale in product-catalog for up to the TTL |
 | cursor memo | subject + query fingerprint | short TTL, size-bounded |
 | JWKS | issuer | standard refresh |
 

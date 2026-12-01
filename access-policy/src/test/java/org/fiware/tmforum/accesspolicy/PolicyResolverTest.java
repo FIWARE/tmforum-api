@@ -39,7 +39,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * Tests the composition walk of {@link PolicyResolver}: the union over composed entities, uid collisions across them,
- * the depth limit, cycles and diamonds, and how missing or failing composed entities count.
+ * the depth limit, cycles and diamonds, how missing or failing composed entities count, and the per-node cache.
  */
 class PolicyResolverTest {
 
@@ -119,6 +119,8 @@ class PolicyResolverTest {
 	}
 
 	private final Map<String, Object> store = new HashMap<>();
+	private final Map<Object, Object> cached = new HashMap<>();
+	private CompositionCache compositionCache;
 	private EntityRepository delegate;
 	private PolicyResolver resolver;
 	private Logger logger;
@@ -134,7 +136,9 @@ class PolicyResolverTest {
 			}
 			return stored instanceof Throwable error ? Mono.error(error) : Mono.justOrEmpty(stored);
 		});
-		resolver = new PolicyResolver(delegate, new PolicyCarriers(List.of(new NodeCarrier(), new BrokenCarrier())));
+		compositionCache = TestCaches.compositionCache(cached);
+		resolver = new PolicyResolver(delegate, new PolicyCarriers(List.of(new NodeCarrier(), new BrokenCarrier())),
+				compositionCache);
 		logger = (Logger) LoggerFactory.getLogger(PolicyResolver.class);
 		appender = new ListAppender<>();
 		appender.start();
@@ -358,6 +362,61 @@ class PolicyResolverTest {
 		assertSame(ResolvedPolicies.NONE, resolver.resolve(null, URI.create(ROOT), PolicyScope.CATALOG).block());
 		assertSame(ResolvedPolicies.NONE,
 				resolver.resolve(new Ungoverned(ROOT), URI.create(ROOT), PolicyScope.CATALOG).block());
+		verify(delegate, never()).get(any(), any());
+	}
+
+	@Test
+	void aCachedNodeIsNotReadAgainUntilEvicted() {
+		Node root = node(ROOT, A);
+		List<Node> stored = List.of(node(A, List.of(policy(A_UID)), B), node(B, List.of(policy(B_UID))));
+
+		assertEquals(List.of(A_UID, B_UID), List.copyOf(resolve(root, stored).policies().keySet()));
+		store.put(B, node(B, List.of(policy(C_UID))));
+		assertEquals(List.of(A_UID, B_UID), List.copyOf(resolve(root, List.of()).policies().keySet()),
+				"The second resolve is served from the cache.");
+		verify(delegate, times(1)).get(eq(URI.create(A)), any());
+		verify(delegate, times(1)).get(eq(URI.create(B)), any());
+
+		compositionCache.evict(B).block();
+
+		assertEquals(List.of(A_UID, C_UID), List.copyOf(resolve(root, List.of()).policies().keySet()));
+		verify(delegate, times(1)).get(eq(URI.create(A)), any());
+		verify(delegate, times(2)).get(eq(URI.create(B)), any());
+	}
+
+	private static Stream<Arguments> uncachedReads() {
+		return Stream.of(
+				Arguments.of("missing", null),
+				Arguments.of("delegate error", new IllegalStateException("broker down")));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("uncachedReads")
+	void anUnsuccessfulReadIsNotCached(String name, Object firstRead) {
+		if (firstRead != null) {
+			store.put(A, firstRead);
+		}
+		Node root = node(ROOT, A);
+
+		assertEquals(Map.of(), resolve(root, List.of()).policies());
+		assertTrue(cached.isEmpty(), cached.toString());
+
+		ResolvedPolicies second = resolve(root, List.of(node(A, List.of(policy(A_UID)))));
+
+		assertEquals(List.of(A_UID), List.copyOf(second.policies().keySet()));
+		assertEquals(List.of(), second.unreadable());
+	}
+
+	@Test
+	void aCachedReferenceToAnUnknownTypeAddsNothing() {
+		cached.put(A, new CompositionNode(List.of(), List.of(),
+				List.of(new CompositionNode.Reference(B, "org.fiware.tmforum.accesspolicy.NoSuchType"),
+						new CompositionNode.Reference(C, Ungoverned.class.getName()))));
+
+		ResolvedPolicies resolved = resolve(node(ROOT, List.of(policy(ROOT_UID)), A), List.of());
+
+		assertEquals(List.of(ROOT_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(), resolved.unreadable());
 		verify(delegate, never()).get(any(), any());
 	}
 }
