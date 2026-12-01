@@ -624,12 +624,19 @@ so a restriction is written once where the restricted thing lives
 * A depth limit, and a cache of the walk keyed by specification id.
 * Union, never override: an offering's own policy is combined with the inherited ones.
 
+**Decided in implementation.** Bundles (`bundledProductSpecification`, `bundledProductOffering`) are
+not walked: the chain is offering → specification → service specifications.
+
 **Acceptance criteria.**
 * Adding a product composed of a restricted service hides it immediately, with nothing authored on it.
 * A uid collision is reported with both policy sources named.
 * The depth limit is hit rather than recursed past, and is configurable only if a reason appears.
 * A restricted specification does not hide its own products from the owner, provided its policy
   permits the owner (owner exemption by policy, [AP-09](#ap-09--bypass-owner-exemption-and-observe-mode)).
+  An inherited policy is forwarded with the entity being read (the offering), so admitting a
+  specification's owner to its offerings is the PAP's job: tmforum-api neither evaluates the policy
+  nor resolves the specification's `relatedParty`
+  ([The API forwards, the PAP decides](./ARCHITECTURE.md#the-pdp-contract)).
 
 **Tests.** `PolicyResolverTest` (parameterized over composition shapes, collisions, depth),
 `AccessPolicyCompositionIT`.

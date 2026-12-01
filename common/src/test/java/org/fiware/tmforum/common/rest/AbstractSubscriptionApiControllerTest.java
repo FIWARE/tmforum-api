@@ -10,6 +10,7 @@ import org.fiware.tmforum.common.exception.TmForumException;
 import org.fiware.tmforum.common.exception.TmForumExceptionReason;
 import org.fiware.tmforum.common.mapping.SubscriptionMapper;
 import org.fiware.tmforum.common.notification.DirectEntityEventPublisher;
+import org.fiware.tmforum.common.notification.EntityChangeNotifier;
 import org.fiware.tmforum.common.notification.EntityEventPublisher;
 import org.fiware.tmforum.common.notification.EventConstants;
 import org.fiware.tmforum.common.notification.NgsiLdEventHandler;
@@ -74,7 +75,8 @@ class AbstractSubscriptionApiControllerTest {
 				GeneralProperties generalProperties, NgsiLdEventHandler ngsiLdEventHandler) {
 			super(queryParser, null, repository, Map.of(EVENT_GROUP, ENTITY_TYPE), null, ngsiLdEventHandler,
 					generalProperties, mock(EntityVOMapper.class), mock(SubscriptionMapper.class, RETURNS_DEEP_STUBS));
-			setEventPublisher(new DirectEntityEventPublisher(repository, mock(TMForumEventHandler.class)));
+			setEventPublisher(new DirectEntityEventPublisher(repository, mock(TMForumEventHandler.class),
+					new EntityChangeNotifier(List.of())));
 		}
 	}
 

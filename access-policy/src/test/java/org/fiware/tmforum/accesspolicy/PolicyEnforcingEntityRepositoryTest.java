@@ -27,10 +27,13 @@ import reactor.test.StepVerifier;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -53,7 +56,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * Tests the read gate of {@link PolicyEnforcingEntityRepository}: when it checks, how it combines decisions, what
- * {@code observe} logs instead of dropping, and that everything but {@code get} passes through.
+ * {@code observe} logs instead of dropping, that everything but {@code get} passes through, and that a write evicts
+ * the written id's composition node.
  */
 class PolicyEnforcingEntityRepositoryTest {
 
@@ -80,7 +84,30 @@ class PolicyEnforcingEntityRepositoryTest {
 			"relatedParty", List.of(Map.of("role", "provider", "@referredType", "Organization")));
 	private static final JsonMapper JSON_MAPPER = JsonMapper.createDefault();
 
+	private static final URI NODE_ROOT = URI.create("urn:ngsi-ld:node:root");
+	private static final URI NODE_CHILD = URI.create("urn:ngsi-ld:node:child");
+	private static final String ROOT_UID = "urn:policy:root";
+	private static final String CHILD_UID = "urn:policy:child";
+	private static final String SHARED_UID = "urn:policy:shared";
+	private static final String SHARED_BODY = "body-one";
+	private static final String COLLIDING_BODY = "body-two";
+	private static final CompositionNode CACHED_NODE = new CompositionNode(List.of(), List.of(), List.of());
+
 	record Offering(String id) {
+	}
+
+	/** Renders every composition test node as its id. */
+	static class NodeView implements PolicyResourceView<PolicyResolverTest.Node> {
+
+		@Override
+		public Class<PolicyResolverTest.Node> viewedType() {
+			return PolicyResolverTest.Node.class;
+		}
+
+		@Override
+		public Object view(PolicyResolverTest.Node entity) {
+			return Map.of("id", entity.id());
+		}
 	}
 
 	/** Renders every {@link Offering} as {@link #VIEW}. */
@@ -99,6 +126,9 @@ class PolicyEnforcingEntityRepositoryTest {
 
 	private EntityRepository delegate;
 	private PolicyCarriers policyCarriers;
+	private PolicyResolver policyResolver;
+	private final Map<Object, Object> cachedNodes = new HashMap<>();
+	private CompositionCache compositionCache;
 	private DecisionCache decisionCache;
 	private AccessPolicyProperties properties;
 	private PolicyResourceViews views;
@@ -108,11 +138,14 @@ class PolicyEnforcingEntityRepositoryTest {
 	void setUp() {
 		delegate = mock(EntityRepository.class);
 		policyCarriers = mock(PolicyCarriers.class);
+		policyResolver = mock(PolicyResolver.class);
 		decisionCache = mock(DecisionCache.class);
+		compositionCache = TestCaches.compositionCache(cachedNodes);
 		properties = new AccessPolicyProperties();
 		views = mock(PolicyResourceViews.class);
 		when(views.find(Offering.class)).thenReturn(Optional.of(new OfferingView()));
-		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, decisionCache, properties,
+		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver, decisionCache,
+				compositionCache, properties,
 				new PolicyResourceRenderer(JSON_MAPPER, views));
 		when(delegate.get(ID, Offering.class)).thenReturn(Mono.just(ENTITY));
 		when(policyCarriers.isGoverned(Offering.class)).thenReturn(true);
@@ -132,7 +165,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	}
 
 	private void resolves(ResolvedPolicies policies) {
-		when(policyCarriers.resolve(ENTITY, PolicyScope.CATALOG)).thenReturn(policies);
+		when(policyResolver.resolve(ENTITY, ID, PolicyScope.CATALOG)).thenReturn(Mono.just(policies));
 	}
 
 	private void decides(String uid, boolean permitted) {
@@ -180,7 +213,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	void outsideRequestPassesThroughUnchecked() {
 		expect(repository.get(ID, Offering.class), true);
 
-		verifyNoInteractions(policyCarriers, decisionCache);
+		verifyNoInteractions(policyCarriers, policyResolver, decisionCache);
 	}
 
 	@Test
@@ -197,7 +230,7 @@ class PolicyEnforcingEntityRepositoryTest {
 
 		expect(getAsConsumer(), true);
 
-		verify(policyCarriers, never()).resolve(any(), any());
+		verify(policyResolver, never()).resolve(any(), any(), any());
 		verifyNoInteractions(decisionCache);
 	}
 
@@ -207,7 +240,7 @@ class PolicyEnforcingEntityRepositoryTest {
 
 		expect(getAsConsumer(), false);
 
-		verify(policyCarriers, never()).resolve(any(), any());
+		verify(policyResolver, never()).resolve(any(), any(), any());
 		verifyNoInteractions(decisionCache);
 	}
 
@@ -221,7 +254,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	void noPoliciesAppliesDefaultDecision(Decision defaultDecision, boolean failOpen) {
 		properties.setDefaultDecision(defaultDecision);
 		properties.setFailOpen(failOpen);
-		when(policyCarriers.resolve(ENTITY, PolicyScope.CATALOG)).thenReturn(ResolvedPolicies.NONE);
+		resolves(ResolvedPolicies.NONE);
 
 		expect(getAsConsumer(), defaultDecision == Decision.ALLOW);
 
@@ -249,8 +282,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	void unreadableOnlyFollowsFailOpen(boolean failOpen, Decision defaultDecision, boolean present) {
 		properties.setFailOpen(failOpen);
 		properties.setDefaultDecision(defaultDecision);
-		when(policyCarriers.resolve(ENTITY, PolicyScope.CATALOG))
-				.thenReturn(new ResolvedPolicies(Map.of(), List.of(UNREADABLE)));
+		resolves(new ResolvedPolicies(Map.of(), List.of(UNREADABLE)));
 
 		expect(getAsConsumer(), present);
 
@@ -261,8 +293,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	@ValueSource(booleans = {true, false})
 	void unreadableBesideReadablePolicyIsNeverSkipped(boolean failOpen) {
 		properties.setFailOpen(failOpen);
-		when(policyCarriers.resolve(ENTITY, PolicyScope.CATALOG))
-				.thenReturn(new ResolvedPolicies(Map.of(FIRST_UID, FIRST_POLICY), List.of(UNREADABLE)));
+		resolves(new ResolvedPolicies(Map.of(FIRST_UID, FIRST_POLICY), List.of(UNREADABLE)));
 		decides(FIRST_UID, true);
 
 		expect(getAsConsumer(), failOpen);
@@ -304,8 +335,7 @@ class PolicyEnforcingEntityRepositoryTest {
 			policies.put(uid(i), Map.of("odrl:uid", uid(i)));
 			decides(uid(i), verdicts.get(i));
 		}
-		when(policyCarriers.resolve(ENTITY, PolicyScope.CATALOG))
-				.thenReturn(new ResolvedPolicies(policies, List.of()));
+		resolves(new ResolvedPolicies(policies, List.of()));
 		int firstDenial = verdicts.indexOf(false);
 		int asked = firstDenial < 0 ? verdicts.size() : firstDenial + 1;
 
@@ -454,13 +484,63 @@ class PolicyEnforcingEntityRepositoryTest {
 			JsonMapper jsonMapper, boolean failOpen) {
 		properties.setFailOpen(failOpen);
 		when(views.find(Offering.class)).thenReturn(view);
-		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, decisionCache, properties,
+		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver, decisionCache,
+				compositionCache, properties,
 				new PolicyResourceRenderer(jsonMapper, views));
 		carries(FIRST_UID, FIRST_POLICY);
 
 		expect(getAsConsumer(), false);
 
 		verifyNoInteractions(decisionCache);
+	}
+
+	/** Root and child policies, the child policy's verdict, fail-open, and whether the root is admitted. */
+	static Stream<Arguments> compositions() {
+		List<Object> nothing = List.of();
+		List<Object> own = List.of(PolicyResolverTest.policy(ROOT_UID));
+		List<Object> inherited = List.of(PolicyResolverTest.policy(CHILD_UID));
+		List<Object> shared = List.of(PolicyResolverTest.policy(SHARED_UID, SHARED_BODY));
+		List<Object> colliding = List.of(PolicyResolverTest.policy(SHARED_UID, COLLIDING_BODY));
+		return Stream.of(
+				Arguments.of(Named.of("restricted child, nothing on the root", nothing), inherited, false, false, false),
+				Arguments.of(Named.of("permitted child, nothing on the root", nothing), inherited, true, false, true),
+				Arguments.of(Named.of("own permit, restricted child", own), inherited, false, false, false),
+				Arguments.of(Named.of("own permit, permitted child", own), inherited, true, false, true),
+				Arguments.of(Named.of("uid collision, fail-closed", shared), colliding, true, false, false),
+				Arguments.of(Named.of("uid collision, fail-open", shared), colliding, true, true, true));
+	}
+
+	@ParameterizedTest(name = "{0}, child permitted {2}, fail-open {3} -> present {4}")
+	@MethodSource("compositions")
+	void composedPoliciesDecideTheRoot(List<Object> rootPolicies, List<Object> childPolicies, boolean childPermitted,
+			boolean failOpen, boolean present) {
+		properties.setFailOpen(failOpen);
+		// set against the expectation, so a composition read as "no policy" fails
+		properties.setDefaultDecision(present ? Decision.DENY : Decision.ALLOW);
+		PolicyResolverTest.Node root = new PolicyResolverTest.Node(NODE_ROOT.toString(), rootPolicies,
+				List.of(new ComposedReference(NODE_CHILD.toString(), PolicyResolverTest.Node.class)));
+		PolicyResolverTest.Node child = new PolicyResolverTest.Node(NODE_CHILD.toString(), childPolicies, List.of());
+		when(delegate.get(NODE_ROOT, PolicyResolverTest.Node.class)).thenReturn(Mono.just(root));
+		when(delegate.get(NODE_CHILD, PolicyResolverTest.Node.class)).thenReturn(Mono.just(child));
+		when(views.find(PolicyResolverTest.Node.class)).thenReturn(Optional.of(new NodeView()));
+		PolicyCarriers carriers = new PolicyCarriers(List.of(new PolicyResolverTest.NodeCarrier()));
+		repository = new PolicyEnforcingEntityRepository(delegate, carriers,
+				new PolicyResolver(delegate, carriers, compositionCache), decisionCache, compositionCache, properties,
+				new PolicyResourceRenderer(JSON_MAPPER, views));
+		decides(ROOT_UID, true);
+		decides(CHILD_UID, childPermitted);
+
+		Mono<PolicyResolverTest.Node> result = asSubject(CONSUMER,
+				() -> repository.get(NODE_ROOT, PolicyResolverTest.Node.class));
+
+		if (present) {
+			StepVerifier.create(result).expectNext(root).verifyComplete();
+		} else {
+			StepVerifier.create(result).verifyComplete();
+		}
+		verify(delegate).get(NODE_CHILD, PolicyResolverTest.Node.class);
+		// a collision fails closed or open on its own, without asking the PDP about either body
+		verify(decisionCache, never()).decide(eq(SHARED_UID), any(), any(), any(), any(), any());
 	}
 
 	static Stream<Arguments> resourceTypes() {
@@ -486,9 +566,7 @@ class PolicyEnforcingEntityRepositoryTest {
 				Named.of("findEntities by type", r -> r.findEntities(OFFSET, LIMIT, TYPES, Offering.class, QUERY)),
 				Named.of("findEntitiesPolymorphic", r -> r.findEntitiesPolymorphic(OFFSET, LIMIT, TYPES, QUERY,
 						IDS, TYPE_TO_CLASS)),
-				Named.of("createDomainEntity", r -> r.createDomainEntity(ENTITY)),
-				Named.of("updateDomainEntity", r -> r.updateDomainEntity(IDS, ENTITY)),
-				Named.of("deleteDomainEntity", r -> r.deleteDomainEntity(ID)));
+				Named.of("createDomainEntity", r -> r.createDomainEntity(ENTITY)));
 	}
 
 	@SuppressWarnings({"unchecked", "rawtypes"})
@@ -500,6 +578,52 @@ class PolicyEnforcingEntityRepositoryTest {
 
 		assertSame(sentinel, asSubject(CONSUMER, () -> call.apply(repository)));
 
-		verifyNoInteractions(policyCarriers, decisionCache);
+		verifyNoInteractions(policyCarriers, policyResolver, decisionCache);
+	}
+
+	static Stream<Named<Function<EntityRepository, Mono<Void>>>> writes() {
+		return Stream.of(
+				Named.of("updateDomainEntity", r -> r.updateDomainEntity(IDS, ENTITY)),
+				Named.of("deleteDomainEntity", r -> r.deleteDomainEntity(ID)));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("writes")
+	void aSuccessfulWriteEvictsTheId(Function<EntityRepository, Mono<Void>> write) {
+		cachedNodes.put(IDS, CACHED_NODE);
+		when(write.apply(delegate)).thenReturn(Mono.empty());
+
+		StepVerifier.create(asSubject(CONSUMER, () -> write.apply(repository))).verifyComplete();
+
+		assertFalse(cachedNodes.containsKey(IDS));
+		verifyNoInteractions(policyCarriers, policyResolver, decisionCache);
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("writes")
+	void aFailedWriteKeepsItsErrorAndDoesNotEvict(Function<EntityRepository, Mono<Void>> write) {
+		cachedNodes.put(IDS, CACHED_NODE);
+		IllegalStateException failure = new IllegalStateException("write failed");
+		when(write.apply(delegate)).thenReturn(Mono.error(failure));
+
+		StepVerifier.create(write.apply(repository)).expectErrorMatches(error -> error == failure).verify();
+
+		assertTrue(cachedNodes.containsKey(IDS));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("writes")
+	void aFailingEvictionDoesNotFailTheWrite(Function<EntityRepository, Mono<Void>> write) {
+		var cacheManager = TestCaches.mapBacked(CompositionCache.CACHE_NAME, cachedNodes);
+		when(cacheManager.getCache(CompositionCache.CACHE_NAME).async().invalidate(any()))
+				.thenReturn(CompletableFuture.failedFuture(new IllegalStateException("cache down")));
+		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver, decisionCache,
+				new CompositionCache(cacheManager), properties, new PolicyResourceRenderer(JSON_MAPPER, views));
+		AtomicInteger writes = new AtomicInteger();
+		when(write.apply(delegate)).thenReturn(Mono.fromRunnable(writes::incrementAndGet));
+
+		StepVerifier.create(write.apply(repository)).verifyComplete();
+
+		assertEquals(1, writes.get());
 	}
 }

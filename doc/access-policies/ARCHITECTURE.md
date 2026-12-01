@@ -173,6 +173,17 @@ Policies **union, never override**: the effective policy set of an offering is t
 offering, its specification and that specification's services, keyed by `odrl:uid`. Two different
 policies claiming one uid is an error, not a silent pick.
 
+How `PolicyResolver` builds it: each carrier lists the entities its type is composed of through
+`PolicyCarrier#composedOf` (`ComposedReference(id, type)`, direct references only, no storage read).
+The walk reads each governed reference through the `@StorageAdapter` delegate, depth-first and
+skipping ids it already visited, so cycles and diamonds end. It then runs **one**
+`ScopedPolicyResolution.resolve` over the carried policies of every level. That pass collapses equal
+uids (compared as canonical JSON) and turns different bodies under one uid into a `CONFLICTING_UID`
+unreadable, logged at `ERROR`. A composed entity's locations are prefixed `<entity id>#<location>`,
+so the collision names both sources. The root's locations stay unprefixed. A reference deeper than
+`MAX_COMPOSITION_DEPTH` (4; today's chain uses 2) is not read and becomes an unreadable.
+Bundles (`bundledProductSpecification`, `bundledProductOffering`) are not walked.
+
 ## Components
 
 ### `access-policy` module
@@ -200,6 +211,8 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
                                               decision(failOpen)
   ScopedPolicyResolution.java          validation, uid de-duplication and narrowing to the rules at one scope
   PolicyResolver.java                  composition walk + derived visibility, over the *delegate* port
+  ComposedReference.java               record ComposedReference(String id, Class<?> type): one composedOf entry
+  CompositionCache.java                cache `policy-compositions`: one walked node per composed entity id
   PolicyResourceView.java              SPI: viewedType() + view(entity), the TMF object GET returns; implemented in
                                               the API module serving the type
   PolicyResourceViews.java             registry of the view beans, same subclass lookup as PolicyCarriers
@@ -339,6 +352,11 @@ id resolves to the subject's identity ([POLICY_EXAMPLES.md § Vocabulary](./POLI
 so the PAP resolves that id to the party's DID. This project does not, and must not: resolving it here
 would be the API deciding which party an entity belongs to.
 
+**Composed policies are forwarded the same way.** A policy inherited through the composition walk
+goes to the PDP with the entity being read (the offering), not the specification that carries it.
+If it needs a party of the composed entity, such as admitting a specification's owner to its
+offerings, the PAP resolves it.
+
 **Deduplication is what makes this affordable.** A catalog of N offerings typically carries K
 distinct policy uids with K far below N — a provider writes a handful of policies and reuses them.
 For a policy constraining only on the subject, the answer depends on `(policy uid, subject)` alone,
@@ -452,7 +470,7 @@ to `enforce`. Each step is independently verifiable.
 | Cache | Key | Invalidation |
 |---|---|---|
 | decision | policy uid + subject identity + credential fingerprint (+ `type`, `id` and an entity digest, only for resource-constrained policies) | `min(token exp, decision-ttl)` |
-| composition walk | specification id | TTL; an entity write passes through the same process, so a direct eviction is available |
+| composition walk | composed entity id (one node per entry) | TTL `decision-ttl`; evicted at once after an update or delete commits, by the API write path (both `EntityEventPublisher`s notify every `EntityChangeListener`, and `CompositionCache` is one) and by a direct `EntityRepository` write through the decorator. That reaches only this process's cache, so it is immediate in `all-in-one` or with one Redis shared by the modules; in the split deployment a `ServiceSpecification` written through `service-catalog` stays stale in product-catalog for up to the TTL. A walk that read the entity before the write committed can store the old node after the eviction; that node also lives until the TTL |
 | cursor memo | subject + query fingerprint | short TTL, size-bounded |
 | JWKS | issuer | standard refresh |
 
@@ -491,6 +509,13 @@ Failure modes that are not settings:
 
 An unrenderable entity is a code defect, not an operator's policy, so `fail-open` does not apply to
 it; its own source keeps the audit from reporting a broken policy when the policy is fine.
+
+Composed reads: a composed entity the delegate reports **missing** carries no restriction and adds
+nothing (one `WARN` naming the referring id and the reference). One it **cannot read** (a delegate
+error) becomes an `UnreadablePolicy` and fails closed through `fail-open`. Failing closed on a miss
+would lock everyone, the owner included, out of every specification and offering built on a deleted
+`ServiceSpecification`, with no policy anywhere in the chain. Since writes are gated by the same
+read, nobody could repair the dangling reference through the API either.
 
 There is no `owner-exempt`, `anonymous-decision`, `bypass-unauthenticated`, `bypass-roles` or
 `bypass-subjects` any more: they were removed by AP-09, and setting one fails the boot

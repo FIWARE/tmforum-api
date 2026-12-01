@@ -10,6 +10,7 @@ import io.r2dbc.spi.R2dbcNonTransientResourceException;
 import jakarta.inject.Inject;
 import org.fiware.tmforum.common.domain.Money;
 import org.fiware.tmforum.common.notification.EventMapper;
+import org.fiware.tmforum.common.notification.EntityChangeNotifier;
 import org.fiware.tmforum.common.notification.EventTypes;
 import org.fiware.tmforum.common.notification.TMForumEventHandler;
 import org.fiware.tmforum.storage.postgresql.DocumentTestEntities.TestCatalog;
@@ -93,7 +94,8 @@ class OutboxDispatcherIT {
     @BeforeEach
     void setUp() {
         OutboxTestSupport.cleanUp(connectionFactory);
-        publisher = new OutboxEntityEventPublisher(repository, new EventTypes(ALL_TYPES));
+        publisher = new OutboxEntityEventPublisher(repository, new EventTypes(ALL_TYPES),
+                new EntityChangeNotifier(List.of()));
         eventHandler = handler(Mono.empty());
     }
 

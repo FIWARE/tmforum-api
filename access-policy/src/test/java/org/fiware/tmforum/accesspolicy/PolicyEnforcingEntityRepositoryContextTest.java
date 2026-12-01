@@ -2,6 +2,8 @@ package org.fiware.tmforum.accesspolicy;
 
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.http.HttpRequest;
+import io.micronaut.http.context.ServerRequestContext;
 import io.micronaut.inject.BeanDefinition;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import jakarta.inject.Singleton;
@@ -9,6 +11,7 @@ import org.fiware.tmforum.storage.EntityRepository;
 import org.fiware.tmforum.storage.PagedResult;
 import org.fiware.tmforum.storage.StorageAdapter;
 import org.fiware.tmforum.storage.query.EntityQuery;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -16,27 +19,41 @@ import reactor.core.publisher.Mono;
 
 import java.net.URI;
 import java.security.CodeSource;
+import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 /**
- * Asserts on a running context that the decorator is the {@code EntityRepository} exactly when the feature is on, and
- * that the {@code @StorageAdapter} lookup returns the adapter either way.
+ * Asserts on a running context that the decorator is the {@code EntityRepository} exactly when the feature is on, that
+ * the {@code @StorageAdapter} lookup returns the adapter either way, and that the composition walk reads the adapter.
  */
 class PolicyEnforcingEntityRepositoryContextTest {
 
 	private static final String STUB_ADAPTER_PROPERTY = "policy-enforcing-wiring-probe.enabled";
 	private static final String JWKS_URI = "http://jwks.example.org/jwks";
 	private static final String ACCESS_POLICY_PACKAGE = PolicyEnforcingEntityRepository.class.getPackageName();
+	private static final String ROOT_ID = "urn:ngsi-ld:wiring-node:root";
+	private static final String CHILD_ID = "urn:ngsi-ld:wiring-node:child";
+	private static final String CHILD_UID = "urn:policy:wiring-child";
+	private static final Map<String, Object> CHILD_POLICY = PolicyResolverTest.policy(CHILD_UID);
+	private static final Map<String, WiringNode> NODES = Map.of(
+			ROOT_ID, new WiringNode(ROOT_ID, List.of(), List.of(CHILD_ID)),
+			CHILD_ID, new WiringNode(CHILD_ID, List.of(CHILD_POLICY), List.of()));
+	private static final Subject CONSUMER = Subject.of("did:web:consumer", Map.of(), Instant.EPOCH,
+			TestTokens.UNVALIDATED_TOKEN);
 
 	/** Configuration-properties definitions, which Micronaut registers ungated; they carry no behaviour. */
 	private static final Set<String> PROPERTIES_BEANS = Set.of(AccessPolicyProperties.class.getName(),
@@ -75,6 +92,38 @@ class PolicyEnforcingEntityRepositoryContextTest {
 		}
 	}
 
+	@Test
+	void compositionWalkReadsThroughTheDelegateNotTheDecorator() {
+		try (StubPolicyDecisionPoint pdp = StubPolicyDecisionPoint.start().defaultAnswer(false);
+				ApplicationContext context = ApplicationContext.run(withPdp(pdp))) {
+			PolicyResolver resolver = context.getBean(PolicyResolver.class);
+			EntityRepository decorator = context.getBean(EntityRepository.class);
+			assertSame(context.getBean(EntityRepository.class, Qualifiers.byStereotype(StorageAdapter.class)),
+					resolver.getDelegate(), "The walk must read the adapter.");
+			assertNotSame(decorator, resolver.getDelegate(), "The walk must never read the decorator.");
+			HttpRequest<Object> request = HttpRequest.GET("/wiring-node/" + ROOT_ID)
+					.setAttribute(SubjectResolutionFilter.SUBJECT_ATTR, CONSUMER);
+
+			// subscribed inside the request scope, so a walk misrouted through the decorator would be filtered
+			WiringNode hidden = ServerRequestContext.with(request,
+					(Supplier<WiringNode>) () -> decorator.get(URI.create(CHILD_ID), WiringNode.class).block());
+			ResolvedPolicies resolved = ServerRequestContext.with(request,
+					(Supplier<ResolvedPolicies>) () -> resolver.resolve(NODES.get(ROOT_ID), URI.create(ROOT_ID),
+							PolicyScope.CATALOG).block());
+
+			assertNull(hidden, "The decorator must deny the child, or this test proves nothing.");
+			assertEquals(Set.of(CHILD_UID), resolved.policies().keySet(),
+					"The restricted child's policy must reach the root.");
+			assertEquals(List.of(), resolved.unreadable());
+		}
+	}
+
+	private static Map<String, Object> withPdp(StubPolicyDecisionPoint pdp) {
+		Map<String, Object> properties = properties(Boolean.TRUE);
+		properties.put(AccessPolicyProperties.PREFIX + ".pdp.url", pdp.url());
+		return properties;
+	}
+
 	private static Map<String, Object> properties(Boolean enabledValue) {
 		Map<String, Object> properties = new HashMap<>();
 		properties.put(STUB_ADAPTER_PROPERTY, "true");
@@ -85,7 +134,7 @@ class PolicyEnforcingEntityRepositoryContextTest {
 			properties.put(AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", JWKS_URI);
 			properties.put(AccessPolicyProperties.PREFIX + ".jwt.issuer", TestTokens.ISSUER);
 			properties.put(AccessPolicyProperties.PREFIX + ".pdp.url", AccessPolicyPropertiesTest.VALID_PDP_URL);
-			properties.putAll(TestCaches.DECISIONS);
+			properties.putAll(TestCaches.ENABLED_CACHES);
 		}
 		return properties;
 	}
@@ -101,8 +150,50 @@ class PolicyEnforcingEntityRepositoryContextTest {
 				.collect(Collectors.toSet());
 	}
 
+	/** A governed test entity carrying {@code policies} and composed of the {@code children} ids. */
+	record WiringNode(String id, List<Object> policies, List<String> children) {
+	}
+
+	/** Governs {@link WiringNode}; gated like {@link StubAdapter}. */
+	@Singleton
+	@Requires(property = STUB_ADAPTER_PROPERTY, value = "true")
+	static class WiringNodeCarrier implements PolicyCarrier<WiringNode> {
+
+		@Override
+		public Class<WiringNode> carriedType() {
+			return WiringNode.class;
+		}
+
+		@Override
+		public List<CarriedPolicy> carriedPolicies(WiringNode entity) {
+			return entity.policies().stream().map(policy -> new CarriedPolicy("accessPolicy", policy)).toList();
+		}
+
+		@Override
+		public List<ComposedReference> composedOf(WiringNode entity) {
+			return entity.children().stream().map(child -> new ComposedReference(child, WiringNode.class)).toList();
+		}
+	}
+
+	/** Renders a {@link WiringNode} as its id, so the decorator asks the PDP instead of failing on rendering. */
+	@Singleton
+	@Requires(property = STUB_ADAPTER_PROPERTY, value = "true")
+	static class WiringNodeView implements PolicyResourceView<WiringNode> {
+
+		@Override
+		public Class<WiringNode> viewedType() {
+			return WiringNode.class;
+		}
+
+		@Override
+		public Object view(WiringNode entity) {
+			return Map.of("id", entity.id());
+		}
+	}
+
 	/**
-	 * The storage adapter the decorator wraps; gated, so it joins no other context started in this module.
+	 * The storage adapter the decorator wraps; gated, so it joins no other context started in this module. Serves the
+	 * {@link WiringNode}s synchronously, so a read on the request thread sees the request context.
 	 */
 	@Singleton
 	@StorageAdapter
@@ -111,7 +202,8 @@ class PolicyEnforcingEntityRepositoryContextTest {
 
 		@Override
 		public <T> Mono<T> get(URI id, Class<T> entityClass) {
-			return Mono.empty();
+			WiringNode node = NODES.get(id.toString());
+			return node != null && entityClass.isInstance(node) ? Mono.just(entityClass.cast(node)) : Mono.empty();
 		}
 
 		@Override

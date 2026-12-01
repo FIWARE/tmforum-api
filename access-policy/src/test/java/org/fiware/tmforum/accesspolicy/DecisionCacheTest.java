@@ -99,7 +99,7 @@ class DecisionCacheTest {
 
 	private ApplicationContext context(boolean failOpen) {
 		Map<String, Object> config = enabledConfiguration(failOpen);
-		config.putAll(TestCaches.DECISIONS);
+		config.putAll(TestCaches.ENABLED_CACHES);
 		return ApplicationContext.run(config);
 	}
 

@@ -1,6 +1,7 @@
 package org.fiware.tmforum.product;
 
 import io.github.wistefan.mapping.UnmappedProperty;
+import org.fiware.tmforum.accesspolicy.ComposedReference;
 import org.fiware.tmforum.accesspolicy.PolicyScope;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
 import org.fiware.tmforum.accesspolicy.UnreadablePolicy;
@@ -31,6 +32,7 @@ class ProductOfferingPolicyCarrierTest {
 	private static final String UC1_TERM_RESOURCE = "/access-policy/uc1-product-offering-term.json";
 	private static final String UC1_ACCESS_UID = "https://mp-operation.org/policy/offering/k8s-eu/access";
 	private static final String UC1_CONTRACT_UID = "https://mp-operation.org/policy/offering/k8s-eu/contract";
+	private static final String SPECIFICATION_ID = "urn:ngsi-ld:product-specification:s";
 	private static final String OTHER_PROPERTY = "otherPolicy";
 	private static final String FIRST_ACCESS = "productOfferingTerm[0].accessPolicy";
 	private static final String FIRST_CONTRACT = "productOfferingTerm[0].contractPolicy";
@@ -84,6 +86,23 @@ class ProductOfferingPolicyCarrierTest {
 		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()), description);
 		assertEquals(expectedUnreadableLocations,
 				resolved.unreadable().stream().map(UnreadablePolicy::location).toList(), description);
+	}
+
+	static Stream<Arguments> compositions() {
+		return Stream.of(
+				Arguments.of("no specification", null, List.of()),
+				Arguments.of("a specification", new ProductSpecificationRef(SPECIFICATION_ID),
+						List.of(new ComposedReference(SPECIFICATION_ID, ProductSpecification.class))));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("compositions")
+	void composedOfItsSpecification(String description, ProductSpecificationRef specification,
+			List<ComposedReference> expected) {
+		ProductOffering offering = new ProductOffering(OFFERING_ID);
+		offering.setProductSpecification(specification);
+
+		assertEquals(expected, CARRIER.composedOf(offering), description);
 	}
 
 	private static ProductOffering offering(ProductOfferingTerm... terms) {

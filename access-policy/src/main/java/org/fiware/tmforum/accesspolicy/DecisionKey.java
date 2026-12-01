@@ -36,7 +36,7 @@ public record DecisionKey(String value) {
 		putIfPresent(parts, ACTION, action);
 		putIfPresent(parts, IDENTITY, subject.identity());
 		putIfPresent(parts, FINGERPRINT, subject.credentialFingerprint());
-		putIfPresent(parts, POLICY, policy == null ? null : CanonicalJson.digest(policy));
+		putIfPresent(parts, POLICY, policy == null ? null : CanonicalJson.policyDigest(policy));
 		if (ResourceConstraintDetector.constrainsResource(policy)) {
 			putIfPresent(parts, RESOURCE, resource == null ? null : CanonicalJson.digest(resourceMap(resource)));
 		}

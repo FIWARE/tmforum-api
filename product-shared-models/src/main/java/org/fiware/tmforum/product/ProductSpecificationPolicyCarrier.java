@@ -4,14 +4,21 @@ import io.micronaut.context.annotation.Requires;
 import jakarta.inject.Singleton;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.CarriedPolicy;
+import org.fiware.tmforum.accesspolicy.ComposedReference;
 import org.fiware.tmforum.accesspolicy.PolicyCarrier;
 import org.fiware.tmforum.service.CharacteristicPolicyValues;
+import org.fiware.tmforum.service.ServiceSpecificationRef;
+import org.fiware.tmforum.servicecatalog.domain.ServiceSpecification;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
-/** Reads the policies a {@link ProductSpecification} carries in its {@code authorizationPolicy} characteristics. */
+/**
+ * Reads the policies a {@link ProductSpecification} carries in its {@code authorizationPolicy} characteristics, and its
+ * {@code serviceSpecification}s as its composition. Bundled specifications and offerings are not walked (AP-11).
+ */
 @Singleton
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
 public class ProductSpecificationPolicyCarrier implements PolicyCarrier<ProductSpecification> {
@@ -45,5 +52,17 @@ public class ProductSpecificationPolicyCarrier implements PolicyCarrier<ProductS
 			}
 		}
 		return carried;
+	}
+
+	@Override
+	public List<ComposedReference> composedOf(ProductSpecification entity) {
+		List<ServiceSpecificationRef> services = entity.getServiceSpecification();
+		if (services == null) {
+			return List.of();
+		}
+		return services.stream().filter(Objects::nonNull)
+				.map(service -> new ComposedReference(Objects.toString(service.getId(), null),
+						ServiceSpecification.class))
+				.toList();
 	}
 }

@@ -14,18 +14,25 @@ public interface PolicyCarrier<T> {
 	/** Every raw policy on {@code entity}, at any scope, in a stable order. */
 	List<CarriedPolicy> carriedPolicies(T entity);
 
+	/**
+	 * The entities {@code entity} is directly composed of, whose policies it inherits; never their references in turn.
+	 * Must only walk the domain object, never read storage.
+	 */
+	default List<ComposedReference> composedOf(T entity) {
+		return List.of();
+	}
+
 	/** The policies {@code entity} carries at {@code scope}; never throws, a failing walk comes back unreadable. */
 	default ResolvedPolicies resolve(T entity, PolicyScope scope) {
 		try {
-			List<CarriedPolicy> carried = carriedPolicies(entity);
-			if (carried == null) {
-				return ResolvedPolicies.unreadable(new UnreadablePolicy(carriedType().getName(), null,
-						ScopedPolicyResolution.NO_CARRIED_POLICIES));
+			PolicyCarriers.Walked<CarriedPolicy> carried = PolicyCarriers.walk(this,
+					() -> carriedPolicies(entity), ScopedPolicyResolution.NO_CARRIED_POLICIES);
+			if (carried.failure() != null) {
+				return ResolvedPolicies.unreadable(carried.failure());
 			}
-			return ScopedPolicyResolution.resolve(carried, scope);
+			return ScopedPolicyResolution.resolve(carried.values(), scope);
 		} catch (RuntimeException e) {
-			return ResolvedPolicies.unreadable(new UnreadablePolicy(carriedType().getName(), null,
-					ScopedPolicyResolution.CARRIER_FAILED + e));
+			return ResolvedPolicies.unreadable(PolicyCarriers.failure(this, ScopedPolicyResolution.CARRIER_FAILED + e));
 		}
 	}
 }

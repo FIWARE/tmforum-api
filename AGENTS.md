@@ -34,7 +34,10 @@ access-policy/             optional per-entity access control (doc/access-polici
                            every bean gated by `@Requires(property = "access-policy.enabled", value = "true")`;
                            Subject (identity, claims, expiresAt, credentialFingerprint), PolicyDecisionPoint (never errors),
                            AccessDecision; test-jar exports StubPolicyDecisionPoint (request counter, per uid+identity rules);
-                           common depends on access-policy, so every module has it on the classpath
+                           common depends on access-policy, so every module has it on the classpath;
+                           PolicyCarrier<T> SPI (impls in product-/service-shared-models) + PolicyCarriers registry,
+                           ScopedPolicyResolution (uid keying, conflicting-uid -> UnreadablePolicy), DecisionCache
+                           (cache `decisions`, declared in every application-{in-memory,redis}.yaml, main and test)
 *-shared-models/           domain classes shared between API modules
 <api-module>/              21 API modules, e.g. product-catalog, party-catalog, customer-management
   src/main/java/.../Application.java   Micronaut.run + @Factory

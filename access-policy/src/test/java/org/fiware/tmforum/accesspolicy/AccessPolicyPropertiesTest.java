@@ -189,7 +189,7 @@ class AccessPolicyPropertiesTest {
 
 	private static void assertGuardRejects(Map<String, Object> configuration, String rejectedKey) {
 		Throwable thrown = assertThrows(Throwable.class, () -> {
-			try (ApplicationContext context = withDecisionCache(configuration)) {
+			try (ApplicationContext context = withCaches(configuration)) {
 				context.getBean(AccessPolicyProperties.class);
 			}
 		}, String.format("An invalid %s must fail the startup.", rejectedKey));
@@ -221,7 +221,7 @@ class AccessPolicyPropertiesTest {
 	@MethodSource("removedKeys")
 	void removedKeysFailStartup(String property, Object enabled, Map<String, Object> configuration) {
 		Throwable thrown = assertThrows(Throwable.class, () -> {
-			try (ApplicationContext context = withDecisionCache(configuration)) {
+			try (ApplicationContext context = withCaches(configuration)) {
 				context.getBean(AccessPolicyProperties.class);
 			}
 		}, String.format("A removed %s must fail the startup.", property));
@@ -273,7 +273,7 @@ class AccessPolicyPropertiesTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("acceptedJwtSettings")
 	void acceptedJwtSettingsStart(Map<String, Object> configuration) {
-		try (ApplicationContext context = withDecisionCache(configuration)) {
+		try (ApplicationContext context = withCaches(configuration)) {
 			assertTrue(context.containsBean(AccessPolicyConfigurationGuard.class),
 					"The guard should exist and accept the configuration.");
 		}
@@ -342,7 +342,7 @@ class AccessPolicyPropertiesTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("acceptedPdpEndpoints")
 	void acceptedPdpEndpointStarts(String name, Map<String, Object> configuration) {
-		try (ApplicationContext context = withDecisionCache(configuration)) {
+		try (ApplicationContext context = withCaches(configuration)) {
 			assertNotNull(context.getBean(PolicyDecisionPoint.class), "The PDP client should exist once enabled.");
 		}
 	}
@@ -385,16 +385,16 @@ class AccessPolicyPropertiesTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("acceptedEnabledValues")
 	void guardAndGateAgreeOnEnabled(Map<String, Object> configuration) {
-		try (ApplicationContext context = withDecisionCache(configuration)) {
+		try (ApplicationContext context = withCaches(configuration)) {
 			assertEquals(context.getBean(AccessPolicyProperties.class).isEnabled(),
 					context.containsBean(GateProbes.EnabledProbe.class),
 					"A bean gated on enabled must exist exactly when the properties report the feature as enabled.");
 		}
 	}
 
-	// an enabled context also starts the eager DecisionCache, which needs its cache configured
-	private static ApplicationContext withDecisionCache(Map<String, Object> configuration) {
-		Map<String, Object> merged = new HashMap<>(TestCaches.DECISIONS);
+	// an enabled context also starts the eager DecisionCache and CompositionCache, which need their caches configured
+	private static ApplicationContext withCaches(Map<String, Object> configuration) {
+		Map<String, Object> merged = new HashMap<>(TestCaches.ENABLED_CACHES);
 		merged.putAll(configuration);
 		return ApplicationContext.run(merged);
 	}
