@@ -120,13 +120,15 @@ final class ScopedPolicyResolution {
 				continue;
 			}
 			List<Reading> sharing = byUid.get(reading.uid());
+			// Canonical equality drops null entries the reader rejects, so any unreadable copy fails the group.
+			Reading failed = sharing.stream().filter(shared -> shared.reason() != null).findFirst().orElse(null);
 			// canonically, so a cached copy whose numbers came back as another Java type is still the same policy
 			if (sharing.stream().map(Reading::canonical).distinct().count() > 1) {
 				String locations = sharing.stream().map(Reading::location)
 						.collect(Collectors.joining(LOCATION_SEPARATOR));
 				unreadable.add(new UnreadablePolicy(locations, reading.uid(), CONFLICTING_UID));
-			} else if (reading.reason() != null) {
-				unreadable.add(reading.unreadable());
+			} else if (failed != null) {
+				unreadable.add(failed.unreadable());
 			} else {
 				Map<String, Object> narrowed = narrow(reading, scope);
 				if (narrowed != null) {

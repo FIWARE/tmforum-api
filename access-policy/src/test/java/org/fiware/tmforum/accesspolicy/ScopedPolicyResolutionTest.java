@@ -386,6 +386,39 @@ class ScopedPolicyResolutionTest {
 				resolved.unreadable());
 	}
 
+	/** The scopeless UC-1 policy whose rule also holds {@code "dspace:scope": null}. */
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> withNullScope() {
+		Map<String, Object> policy = json(uc1Permissions(SCOPELESS_RULE));
+		((Map<String, Object>) ((List<Object>) policy.get("permission")).getFirst()).put("dspace:scope", null);
+		return policy;
+	}
+
+	private static Stream<Arguments> nullOnlyInTheUnreadableCopy() {
+		Map<String, Object> nullScope = withNullScope();
+		Map<String, Object> nullRule = withOperand("DE", nullValued("prohibition"), Map.of());
+		return Stream.of(true, false).flatMap(unreadableFirst -> Stream.of(
+				Arguments.of("a null dspace:scope", nullScope, json(uc1Permissions(SCOPELESS_RULE)), unreadableFirst),
+				Arguments.of("a null prohibition", nullRule, withOperand("DE"), unreadableFirst)));
+	}
+
+	@ParameterizedTest(name = "{0}, unreadable copy first: {3}")
+	@MethodSource("nullOnlyInTheUnreadableCopy")
+	void anUnreadableCopyFailsTheCollapsedUidInEitherOrder(String name, Map<String, Object> unreadableBody,
+			Map<String, Object> readableBody, boolean unreadableFirst) {
+		CarriedPolicy unreadableCopy = new CarriedPolicy(LOCATION, unreadableBody);
+		CarriedPolicy readableCopy = new CarriedPolicy(OTHER_LOCATION, readableBody);
+		List<UnreadablePolicy> expected = ScopedPolicyResolution.resolve(List.of(unreadableCopy), CATALOG).unreadable();
+
+		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(unreadableFirst
+				? List.of(unreadableCopy, readableCopy) : List.of(readableCopy, unreadableCopy), CATALOG);
+
+		assertEquals(1, expected.size());
+		assertNotNull(expected.getFirst().reason());
+		assertEquals(Map.of(), resolved.policies());
+		assertEquals(expected, resolved.unreadable());
+	}
+
 	@Test
 	void distinctUidsKeepTheCarriedOrder() {
 		String other = uc1Permissions(CATALOG_RULE).replace(UID, OTHER_UID);
