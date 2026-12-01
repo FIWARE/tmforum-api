@@ -248,9 +248,11 @@ Pure `access-policy` work. Nothing is wired into the decorator yet, so behaviour
      offering (`200`), and another identity gets `404`.
   4. **A restricted spec still passes its policy on** (e.g.
      `restrictedSpecificationStaysResolvableToTheWalk`). A relatedParty-constrained policy P sits on the product spec,
-     and the stub uses `permitRelatedParty(P, role, partyA, identityA)`. The spec's `relatedParty` is party B and the
-     offering's is party A. `identityA` reading the spec itself gets `404` (the forwarded spec is B's), but reading the
-     offering gets `200` (the forwarded offering is A's, and the inherited P permits it). This is a behaviour check
+     whose `relatedParty` is party B, and the stub uses `permitRelatedParty(P, role, partyB, identityB)`. A
+     `ProductOffering` has no `relatedParty`, so the stub's `permitEntity(P, offeringId, identityA)` (added to the
+     access-policy test-jar) stands in for "the offering is A's". `identityA` reading the spec itself gets `404`, but
+     reading the offering gets `200` (the inherited P is evaluated against the offering); `identityB` gets the reverse.
+     This is a behaviour check
      (the inherited P is evaluated against the offering), **not** the wiring guard: the resolver runs on whatever
      thread the delegate emits on, where a misrouted decorator read usually sees no request and passes through, so
      this IT cannot reliably catch a walk through the decorator. The regression guard is step 2's
