@@ -50,6 +50,9 @@ class PageRefillTest {
 	private static final int KEEP_EVERY = 10;
 	private static final int HIDE_EVERY = 3;
 	private static final int SHORT_BY = 1;
+	private static final int SHIFT_LIMIT = 5;
+	private static final int FIRST_CALL = 1;
+	private static final int GROWS_ON_CALL = 3;
 	private static final Duration DECISION_DELAY_STEP = Duration.ofMillis(10);
 	private static final Duration VIRTUAL_HORIZON = Duration.ofHours(1);
 	private static final Duration LOOP_GUARD = Duration.ofSeconds(10);
@@ -90,7 +93,8 @@ class PageRefillTest {
 
 		private final int size;
 		private final Hiding hiding;
-		private Integer reported;
+		/** The total reported by each fetch, numbered from {@link #FIRST_CALL}. */
+		private IntFunction<Integer> reported;
 		private final List<Integer> offsets = new ArrayList<>();
 		private final List<Integer> windows = new ArrayList<>();
 		private final List<Integer> returned = new ArrayList<>();
@@ -101,12 +105,16 @@ class PageRefillTest {
 		private Storage(int size, Hiding hiding) {
 			this.size = size;
 			this.hiding = hiding;
-			this.reported = size;
+			this.reported = call -> size;
 		}
 
 		/** Reports {@code total} on every page instead of the size, e.g. null or a stale count. */
 		private Storage reporting(Integer total) {
-			this.reported = total;
+			return reportingByCall(call -> total);
+		}
+
+		private Storage reportingByCall(IntFunction<Integer> totalOnCall) {
+			this.reported = totalOnCall;
 			return this;
 		}
 
@@ -127,7 +135,8 @@ class PageRefillTest {
 			int from = Math.min(storageOffset, size);
 			int to = (int) Math.min((long) from + delivered, size);
 			returned.add(to - from);
-			return Mono.just(new PagedResult<>(range(from, to), storageOffset, window, reported));
+			return Mono.just(new PagedResult<>(range(from, to), storageOffset, window,
+					reported.apply(windows.size())));
 		}
 
 		private Mono<Boolean> admit(Integer item) {
@@ -295,6 +304,41 @@ class PageRefillTest {
 	static Stream<ExactCase> degradedCounts() {
 		return exactCounts().filter(exactCase -> exactCase.reported() == null
 				|| exactCase.reported() > exactCase.maxScan());
+	}
+
+	/** An exact refill of {@link #COLLECTION_SIZE} items, all permitted, whose reported total changes per fetch. */
+	record ShiftingCase(String name, IntFunction<Integer> totalOnCall, List<Integer> windows, Integer total) {
+
+		@Override
+		public String toString() {
+			return name;
+		}
+	}
+
+	static Stream<ShiftingCase> shiftingTotals() {
+		return Stream.of(
+				// fetch 3 reports u > maxScan: that window stops at the full page and ends the refill
+				new ShiftingCase("total rises above maxScan while counting",
+						call -> call < GROWS_ON_CALL ? COLLECTION_SIZE : LARGE_COLLECTION, List.of(5, 16, 16), null),
+				// the latest non-null total stays within the budget, so counting reaches the budget and the probe
+				new ShiftingCase("total missing after the first page",
+						call -> call == FIRST_CALL ? COLLECTION_SIZE : null,
+						List.of(5, 16, 16, 13, PageRefill.PROBE_WINDOW), COLLECTION_SIZE));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("shiftingTotals")
+	void exactFollowsTheLatestReportedTotal(ShiftingCase shiftingCase) {
+		Storage storage = new Storage(COLLECTION_SIZE, Hiding.NONE).reportingByCall(shiftingCase.totalOnCall());
+
+		PagedResult<Integer> page = storage.page(0, SHIFT_LIMIT,
+				new RefillBounds(FACTOR_ONE, SMALL_MAX_WINDOW, SMALL_SCAN), TotalCount.EXACT);
+
+		assertEquals(shiftingCase.total(), page.totalCount());
+		assertEquals(shiftingCase.windows(), storage.windows);
+		assertEquals(range(0, SHIFT_LIMIT), page.items());
+		storage.assertContiguous();
+		storage.assertDecidedAtMostOnce();
 	}
 
 	@ParameterizedTest(name = "{0}")
