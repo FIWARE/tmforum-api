@@ -71,7 +71,8 @@ public class AccessPolicyPaginationIT extends AbstractApiIT implements TestPrope
 
 	private static final String DESCRIPTION = "description";
 	private static final String NAME_FORMAT = "ap12-%03d";
-	private static final String SORT_BY_NAME = "name";
+	/** Descending, so the sorted order is the reverse of {@link #NAME_FORMAT}'s creation order. */
+	private static final String SORT_BY_NAME_DESCENDING = "-name";
 	private static final String ID = "id";
 	private static final String POLICY_UID = "odrl:uid";
 	private static final String RESULT_COUNT_HEADER = "X-Result-Count";
@@ -200,10 +201,13 @@ public class AccessPolicyPaginationIT extends AbstractApiIT implements TestPrope
 	@Test
 	public void refillKeepsTheSortOrder() throws Exception {
 		assumeTrue(environment.getActiveNames().contains(POSTGRESQL_ENVIRONMENT), "Only PostgreSQL sorts.");
-		String sorted = filter() + "&sort=" + SORT_BY_NAME;
+		String sorted = filter() + "&sort=" + SORT_BY_NAME_DESCENDING;
 		List<String> expected = ids(list(TOKEN_A, sorted + "&limit=" + OFFERING_COUNT)).stream()
 				.filter(id -> !deniedToB.contains(id))
 				.toList();
+		// PostgreSQL's unsorted order is creation order, so only a reversed list shows the sort reached storage
+		List<String> permittedInCreationOrder = allIds.stream().filter(id -> !deniedToB.contains(id)).toList();
+		assertEquals(permittedInCreationOrder.reversed(), expected, "A's list must be sorted by name, descending.");
 
 		List<String> paged = new ArrayList<>();
 		for (int offset = 0; offset < expected.size(); offset += SORTED_PAGE_SIZE) {
