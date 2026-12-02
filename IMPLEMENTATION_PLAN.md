@@ -232,13 +232,22 @@ a resolver or a request context. The ticket expects the bugs to be here.
     overload with `(storageOffset, window)` and the unchanged `query`, `ids` and `types`. The delegate still asks
     for a count on every window (see Step 2), whose result `PageRefill` discards. Turning it off would need a
     port change and is left to AP-13, which owns the total.
+  - Null `offset`/`limit`: the port takes `Integer` and allows null (`PostgresEntityRepositoryIT` calls
+    `findEntities(null, null, …)`; `PostgresExportSource` passes values through), so the decorator must not unbox
+    them. Both are null-checked before `PageRefill`. A null `offset` becomes `0` (both adapters already treat it
+    so). A null `limit` means unpaged on PostgreSQL and the broker's default page on NGSI-LD, so there is no client
+    page to refill: `enforce` makes **one** delegate call with the original `offset` and the null `limit`, filters
+    its items with the shared `admit` (same order, same concurrency), and returns
+    `new PagedResult<>(admitted, page.offset(), page.limit(), null)`. Its items are never passed through undecided.
+    `observe` needs nothing extra, as it already makes one call with the caller's values. No controller hits this
+    path today (`AbstractApiController#list` applies `DEFAULT_OFFSET`/`DEFAULT_LIMIT`).
 - `findEntities(offset, limit, entityType, Class, EntityQuery)`: route it through the refilling full overload
   (`findEntities(offset, limit, entityClass, query, null, entityType)`), so the logic exists only once.
 - `findEntitiesPolymorphic(...)`: if there is no request, or none of the classes `typeToClass` yields for the
   comma-separated `types` is governed, call the delegate unchanged. Otherwise refill. An item whose
   **runtime class** is ungoverned is admitted without a decision. It must not reach `decide`, because there
   `ResolvedPolicies.NONE` would apply `default-decision: deny` to a type that `get` never governs. Observe
-  is handled as in the full overload: one delegate call, returned unchanged.
+  is handled as in the full overload: one delegate call, returned unchanged. So is a null `offset` or `limit`.
 - Build `RefillBounds` from `properties.getOverfetchFactor()`/`getMaxWindow()`/`getMaxScan()` once per call.
 - Javadoc: drop "and so do lists until AP-12" from the class comment and say that lists are refilled in
   `enforce` and only logged in `observe`. Rewrite the `(AP-12)` remark on the renderer line in `decide` to
@@ -273,6 +282,9 @@ capped by `max-window`.
   - observe mode calls the delegate exactly once with the client's `offset`/`limit`, returns its `PagedResult`
     unchanged (same items, same total), and logs `OBSERVED_DENIAL` for each denied item it returned;
   - a polymorphic list with an ungoverned item under `default-decision: deny` keeps that item;
+  - null `offset`/`limit` in enforce (parameterized: both null, only `offset` null, only `limit` null): no
+    exception; a null `offset` is refilled from `0`; a null `limit` makes exactly one delegate call with a null
+    `limit`, drops the denied items and returns a `null` total;
   - an id-less governed entity is dropped in enforce and kept in observe; in both modes the renderer, the
     resolver and the PDP stub are never called for it, and in observe `OBSERVED_DENIAL` is logged with its
     simple class name as the type and `absent` as the id;
