@@ -679,7 +679,13 @@ not walked: the chain is offering → specification → service specifications.
 * The number of delegate calls for a sparsely-permitted collection is bounded and asserted.
 
 **Tests.** `PageRefillTest`, heavily parameterized; the body half of
-`AccessPolicyPaginationIT` ([UC-12](./USE_CASES.md#uc-12--paging-a-filtered-collection)).
+`AccessPolicyPaginationIT` ([UC-12](./USE_CASES.md#uc-12--paging-a-filtered-collection)), and
+`AccessPolicyScanBudgetIT` for the budget.
+
+<a id="ap-12-known-deviation"></a>**Known deviation.** A page that starts past about `max-scan` storage
+entities answers `400` (`ScanBudgetExhaustedException`), even when everything is permitted, until
+[AP-19](#ap-19--the-cursor-memo). A match set that ends exactly at the budget is not affected: a one-entity
+probe detects the end and answers `200`. `observe` does not refill, so it pages exactly as with the feature off.
 
 ---
 
@@ -702,11 +708,16 @@ caller sees it**, or say nothing at all — never something unverified.
   `omit` is the only way to get no total — which also means `exact`'s scan-and-decide replaces a query
   the backend could have answered in one shot, and is the strongest argument for
   [AP-20](#ap-20--predicate-push-down).
+* Until this ticket, AP-12 returns a `null` total for a refilled list. Once a total is back, a page at or past
+  the permitted count makes `PaginationFilter.isPartial` answer `206`, which this ticket must handle.
 
 **Acceptance criteria.**
 * `exact` over 100 offerings with 40 hidden yields `X-Total-Count: 60`, a `last` link inside the 60
   and `206`.
-* Past `max-scan`, `X-Total-Count` and `last` are omitted, the status is `200`, and paging still works.
+* Past `max-scan`, `X-Total-Count` and `last` are omitted and the status is `200`. Paging still works for
+  pages that start within `max-scan` storage entities; a deeper page answers `400`
+  ([AP-12 known deviation](#ap-12-known-deviation)) until AP-19. An IT that pages a collection larger than
+  `max-scan` sets `max-scan` above its fixture, or asserts the `400` past it.
 * The headers and status are asserted, not only the body — a test that checks the array and not the
   `Link` header passes while the feature is broken.
 
@@ -884,6 +895,8 @@ from offset zero.
 **In scope.** A cache, keyed by subject + query fingerprint, of the storage offset at which each
 filtered offset begins, populated as a client pages forward; short TTL, size-bounded. A deep random
 `offset` without a memo entry stays the expensive case and stays bounded by `max-scan`.
+For sequential paging, the memo lifts the [AP-12 known deviation](#ap-12-known-deviation), the `400` for
+a page that starts past about `max-scan` storage entities.
 
 **Acceptance criteria.** Paging a 10 000-entity filtered collection front to back issues a bounded,
 asserted number of delegate calls; a stale memo entry produces a correct page, never a wrong one — the
