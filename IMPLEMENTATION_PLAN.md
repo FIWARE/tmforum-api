@@ -45,6 +45,26 @@ feature off. Neither `AbstractApiController` nor `PaginationFilter` changes.
   operator to raise `access-policy.max-scan`. It is logged at `WARN` with the class, offset, limit and budget.
   This is a known deviation from the feature being off: a page that starts past roughly `max-scan` storage
   entities is unreachable until the cursor memo (AP-19) exists. Step 4 documents it in `TICKETS.md`.
+- **One budget for refill and total, and AP-13's criterion is amended.** `TICKETS.md` AP-13 currently says
+  "Past `max-scan`, `X-Total-Count` and `last` are omitted, the status is `200`, and paging still works." With
+  this plan, that holds for a page that starts within about `max-scan` storage entities (its refill fits the
+  budget, and only the total degrades to `omit`), but a deeper page answers `400`, even when every entity is
+  permitted or no policy is attached under `default-decision: allow`. With the default `10000` that is page
+  1001 at `limit=10`. A separate refill budget (`max-refill-scan`) was considered and rejected: it would keep
+  AP-13's sentence literally true, but the `400` cliff would still exist, just at another number, and
+  operators would get a second knob to size against the same backend cost. So `max-scan` stays the single
+  per-request bound, and Step 4 amends AP-13's criterion to "paging still works for pages that start within
+  `max-scan` storage entities; a deeper page answers `400` (AP-12 deviation) until AP-19". An AP-13 IT that pages a
+  collection larger than `max-scan` must set `max-scan` above its fixture, or assert the `400` past it.
+  wistefan should confirm this trade-off when merging; option (a) is a small change in Step 3 if preferred.
+- **Decisions run concurrently, in order.** Each decision may cost a policy resolution and, on a
+  `DecisionCache` miss, a PDP round trip of up to `pdp.timeout`. Strictly sequential deciding (`concatMap`) would
+  make a sparse or deep request cost up to `max-scan` round trips in series. `PageRefill` therefore decides with
+  `flatMapSequential(admit, DECISION_CONCURRENCY)` (`DECISION_CONCURRENCY = 8`, a named constant in
+  `PageRefill`), which keeps the output order and costs about `scanned / 8` round trips. The price is at most
+  `DECISION_CONCURRENCY − 1` decisions beyond the `limit`-th admitted item (their results are discarded, and in
+  `enforce` a denial among them may be audit-logged although that item is not returned, as items skipped
+  for the offset already are). Concurrent misses on one key share one PDP call (`DecisionCache.inFlight`).
 - **Range checks.** `overfetch-factor`, `max-scan` and `max-window` must be `>= 1`.
   `AccessPolicyConfigurationGuard` rejects anything smaller at boot, as it already rejects bad keys, and
   `PageRefill` rejects it with `IllegalArgumentException`. A window of `0` or less would otherwise loop forever
@@ -89,9 +109,10 @@ a resolver or a request context. The ticket expects the bugs to be here.
   - `remaining = (offset − skipped) + (limit − collected)`;
     `window = min(max(min(remaining × factor, maxWindow), limit), budget − scanned)`, cast to `int` only after
     the clamp.
-  - Decide items **in order** (`concatMap`). Count admitted items into `skipped` until `skipped == offset`, then
-    collect them until `collected == limit`. Stop deciding as soon as `limit` items are collected, so the rest
-    of a window costs no PDP call.
+  - Decide items concurrently but emit **in order** (`flatMapSequential(admit, DECISION_CONCURRENCY)`, see
+    Decisions). Count admitted items into `skipped` until `skipped == offset`, then collect them until
+    `collected == limit`. Cancel the window's decision stream as soon as `limit` items are collected
+    (`takeUntil`), so at most `DECISION_CONCURRENCY − 1` further decisions have started.
   - After each window, `scanned += page.items().size()` and the storage offset advances by the same amount.
     Stop and emit when `collected == limit`, or when `page.items().size() < window` (the match set is exhausted,
     which also covers an empty page). Otherwise, if `scanned >= budget`, error with
@@ -119,7 +140,9 @@ a resolver or a request context. The ticket expects the bugs to be here.
     clamped. When the budget runs out with `collected < limit` and a full last page, the `Mono` errors with
     `ScanBudgetExhaustedException`, also when every entity is permitted (StepVerifier). When it runs out
     exactly as `limit` is reached, or on a short last page, a page is emitted;
-  - `admit` is never called after `limit` items are collected;
+  - `admit` is called for at most `DECISION_CONCURRENCY − 1` items after the `limit`-th admitted one, and the
+    page is still in storage order when `admit` completes out of order (an `admit` whose delay depends on the
+    item, driven by virtual time);
   - the returned `offset`/`limit` are the client's values, and the total is `null`;
   - `limit × factor` overflow (`Integer.MAX_VALUE` limit and offset) neither overflows nor loops;
   - `RefillBounds` rejects `0` and a negative value for each of its three fields (parameterized).
@@ -137,7 +160,8 @@ a resolver or a request context. The ticket expects the bugs to be here.
     class only. Observe mode still admits it, through `admits` with an `entityUnrenderable`-style decision;
   - the subject is `SubjectResolutionFilter.subjectOf(request).orElse(Subject.ANONYMOUS)`, as in `get`.
   - `observe`: one delegate call with the client's `offset`/`limit` and the unchanged `query`, `ids` and `types`.
-    Run `admit` over its items in order (`concatMap`, results ignored; it only logs), then return that
+    Run `admit` over its items (`flatMapSequential` with `PageRefill.DECISION_CONCURRENCY`, results ignored; it
+    only logs), then return that
     `PagedResult` as is, total included.
   - `enforce`: `PageRefill.fill(offset, limit, bounds, fetch, admit)`, where `fetch` calls the delegate's same
     overload with `(storageOffset, window)` and the unchanged `query`, `ids` and `types`.
@@ -158,6 +182,10 @@ a resolver or a request context. The ticket expects the bugs to be here.
   so it stays within the backend's page cap. Never applied below the client's `limit`.").
 - Widen `maxScan` to "Maximum number of entities one list request reads from storage, to refill a page or compute
   an exact total. A refill that runs out of it fails rather than return a truncated page."
+- Correct the `failOpen` Javadoc, which says a list then "answers an empty page". In `enforce` with the PDP down,
+  every governed entity is denied, so a governed match set larger than `max-scan` answers `400`
+  (`ScanBudgetExhaustedException`) instead. New text: "Whether an unreachable PDP allows. Off by default: it
+  denies, so a governed list answers an empty page, or `400` once it has scanned `max-scan` entities."
 - Guard: add `max-window` to `TYPED_KEYS` as `Integer`, and reject `max-scan`, `overfetch-factor` and `max-window`
   below `MIN_POSITIVE = 1` at boot with the existing `invalid(key, raw, "must be at least 1")`.
 - `AccessPolicyPropertiesTest`: extend `defaultsAreApplied` and `validValuesAreBound` with `max-window`, and
@@ -221,7 +249,9 @@ terms, and `StubPolicyDecisionPoint` per uid+identity rules. It runs on every ba
   is green on the default broker, with `-Dbroker=scorpio`, and with `-Dbroker=postgresql`.
 - Docs, `doc/access-policies/TICKETS.md`:
   - AP-13: one line saying that AP-12 returns a `null` total for a refilled list, and that the past-the-end
-    `206` must be handled there.
+    `206` must be handled there. Amend the acceptance criterion "Past `max-scan`, … paging still works" to
+    "paging still works for pages that start within `max-scan` storage entities; a deeper page answers `400`
+    (AP-12 known deviation) until AP-19", linking the AP-12 line below (see Decisions, "One budget").
   - AP-12: one line recording the known deviation. A page that starts past about `max-scan` storage entities
     answers `400` (`ScanBudgetExhaustedException`), even when everything is permitted, and `observe` does not refill.
   - AP-19 (cursor memo): one line saying that it is what lifts that deviation for sequential paging.
