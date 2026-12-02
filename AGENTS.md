@@ -33,7 +33,8 @@ access-policy/             optional per-entity access control (doc/access-polici
                            only storage-api allowed); AccessPolicyProperties (`access-policy.*`), AccessPolicyConfigurationGuard;
                            every bean gated by `@Requires(property = "access-policy.enabled", value = "true")`;
                            Subject (identity, claims, expiresAt, credentialFingerprint), PolicyDecisionPoint (never errors),
-                           AccessDecision; test-jar exports StubPolicyDecisionPoint (request counter, per uid+identity rules);
+                           AccessDecision; PolicyEnforcingEntityRepository (port decorator) + PageRefill (list refill within
+                           max-scan, total-count exact|omit|upstream); test-jar exports StubPolicyDecisionPoint (request counter, per uid+identity rules);
                            common depends on access-policy, so every module has it on the classpath;
                            PolicyCarrier<T> SPI (impls in product-/service-shared-models) + PolicyCarriers registry,
                            ScopedPolicyResolution (uid keying, conflicting-uid -> UnreadablePolicy), DecisionCache
