@@ -28,6 +28,7 @@ import reactor.core.publisher.Mono;
 
 import java.net.URI;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -156,19 +157,31 @@ public abstract class AbstractApiController<T> {
 		}
 	}
 
+	private static String cursor(HttpRequest<?> request) {
+		if (!request.getParameters().contains(QueryParser.CURSOR_KEY)) {
+			return null;
+		}
+		List<String> values = request.getParameters().getAll(QueryParser.CURSOR_KEY);
+		if (values.size() != 1 || request.getParameters().contains(QueryParser.OFFSET_KEY)) {
+			throw new TmForumException("Provide cursor once, without offset.", TmForumExceptionReason.INVALID_DATA);
+		}
+		return values.getFirst();
+	}
+
 	// the storage arguments of a list call; a null query means unfiltered and unordered
-	private record ListRequest(EntityQuery query, String ids, String types) {
+	private record ListRequest(EntityQuery query, String ids, String types, String cursor) {
 	}
 
 	private ListRequest toListRequest(Optional<HttpRequest<Object>> optionalHttpRequest, Class<?> queryClass,
 			String defaultTypes) {
 		if (optionalHttpRequest.isEmpty()) {
 			log.warn("The original request is not available, no filters will be applied.");
-			return new ListRequest(null, null, defaultTypes);
+			return new ListRequest(null, null, defaultTypes, null);
 		}
 		HttpRequest<Object> theRequest = optionalHttpRequest.get();
 		validatePaginationParameters(theRequest);
-		Map<String, List<String>> parameters = theRequest.getParameters().asMap();
+		String cursor = cursor(theRequest);
+		Map<String, List<String>> parameters = new LinkedHashMap<>(theRequest.getParameters().asMap());
 		// resolve the sort before hasFilter, which mutates parameters by removing well-known keys (incl. sort)
 		List<SortKey> sort = queryParser.parseSort(queryClass, parameters);
 		ParsedQuery parsedQuery = null;
@@ -179,9 +192,9 @@ public abstract class AbstractApiController<T> {
 		QueryFilter filter = parsedQuery == null ? null : parsedQuery.filter();
 		EntityQuery query = filter == null && sort.isEmpty() ? null : new EntityQuery(queryClass, filter, sort);
 		if (parsedQuery == null) {
-			return new ListRequest(query, null, defaultTypes);
+			return new ListRequest(query, null, defaultTypes, cursor);
 		}
-		return new ListRequest(query, parsedQuery.ids(), Optional.ofNullable(parsedQuery.types()).orElse(defaultTypes));
+		return new ListRequest(query, parsedQuery.ids(), Optional.ofNullable(parsedQuery.types()).orElse(defaultTypes), cursor);
 	}
 
 
@@ -227,13 +240,22 @@ public abstract class AbstractApiController<T> {
 		offset = validOffset(offset);
 		limit = boundedLimit(limit);
 
-		return repository
-				.findEntities(offset, limit, entityClass, listRequest.query(), listRequest.ids(), listRequest.types())
+		boolean cursorMode = listRequest.cursor() != null;
+		Mono<PagedResult<R>> page = cursorMode
+				? repository.findEntitiesAfter(limit, entityClass, listRequest.query(), listRequest.ids(),
+						listRequest.types(), listRequest.cursor())
+				: repository.findEntities(offset, limit, entityClass, listRequest.query(), listRequest.ids(), listRequest.types());
+		return page
 				.doOnNext(pagedResult -> optionalHttpRequest.ifPresent(theRequest -> {
 					theRequest.setAttribute(PaginationFilter.OFFSET_ATTR, pagedResult.offset())
 							.setAttribute(PaginationFilter.LIMIT_ATTR, pagedResult.limit())
 							.setAttribute(PaginationFilter.RETURNED_COUNT_ATTR, pagedResult.items().size());
-					if (pagedResult.totalCount() != null) {
+					if (cursorMode) {
+						theRequest.setAttribute(PaginationFilter.CURSOR_ATTR, true);
+						if (pagedResult.nextCursor() != null) {
+							theRequest.setAttribute(PaginationFilter.NEXT_CURSOR_ATTR, pagedResult.nextCursor());
+						}
+					} else if (pagedResult.totalCount() != null) {
 						theRequest.setAttribute(PaginationFilter.TOTAL_COUNT_ATTR, pagedResult.totalCount());
 					}
 				}))
@@ -261,14 +283,22 @@ public abstract class AbstractApiController<T> {
 		offset = validOffset(offset);
 		limit = boundedLimit(limit);
 
-		return repository
-				.findEntitiesPolymorphic(offset, limit, listRequest.types(), listRequest.query(), listRequest.ids(),
-						typeToClass)
+		boolean cursorMode = listRequest.cursor() != null;
+		Mono<PagedResult<R>> page = cursorMode
+				? repository.findEntitiesPolymorphicAfter(limit, listRequest.types(), listRequest.query(), listRequest.ids(),
+						listRequest.cursor(), typeToClass)
+				: repository.findEntitiesPolymorphic(offset, limit, listRequest.types(), listRequest.query(), listRequest.ids(), typeToClass);
+		return page
 				.doOnNext(pagedResult -> optionalHttpRequest.ifPresent(theRequest -> {
 					theRequest.setAttribute(PaginationFilter.OFFSET_ATTR, pagedResult.offset())
 							.setAttribute(PaginationFilter.LIMIT_ATTR, pagedResult.limit())
 							.setAttribute(PaginationFilter.RETURNED_COUNT_ATTR, pagedResult.items().size());
-					if (pagedResult.totalCount() != null) {
+					if (cursorMode) {
+						theRequest.setAttribute(PaginationFilter.CURSOR_ATTR, true);
+						if (pagedResult.nextCursor() != null) {
+							theRequest.setAttribute(PaginationFilter.NEXT_CURSOR_ATTR, pagedResult.nextCursor());
+						}
+					} else if (pagedResult.totalCount() != null) {
 						theRequest.setAttribute(PaginationFilter.TOTAL_COUNT_ATTR, pagedResult.totalCount());
 					}
 				}))
