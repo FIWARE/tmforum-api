@@ -11,6 +11,7 @@ import io.micronaut.http.server.util.HttpClientAddressResolver;
 import io.micronaut.json.JsonMapper;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
 import org.fiware.tmforum.storage.EntityRepository;
 import org.fiware.tmforum.storage.PagedResult;
 import org.fiware.tmforum.storage.query.EntityQuery;
@@ -832,7 +833,6 @@ class PolicyEnforcingEntityRepositoryTest {
 		assertEquals(permitted.subList(offset, Math.min(offset + limit, permitted.size())), page.items());
 		assertEquals(offset, page.offset());
 		assertEquals(limit, page.limit());
-		assertEquals(permitted.size(), page.totalCount(), "An exact total counts only the permitted items.");
 		// the query, ids and types reach every delegate call untouched
 		listCall.delegateCall().apply(verify(delegate, atLeastOnce()));
 		verifyNoMoreInteractions(delegate);
@@ -887,7 +887,6 @@ class PolicyEnforcingEntityRepositoryTest {
 		PagedResult<?> page = pageAsConsumer(listCall, offset, limit);
 
 		if (limit == null) {
-			assertNull(page.totalCount());
 			assertEquals(List.of(Arrays.asList(offset, null)), fetches, "An unpaged list is read once.");
 			assertEquals(permitted(stored.subList(Objects.requireNonNullElse(offset, OFFSET), STORED)), page.items());
 			assertEquals(offset, page.offset());
@@ -896,8 +895,45 @@ class PolicyEnforcingEntityRepositoryTest {
 			assertEquals(OFFSET, fetches.getFirst().getFirst(), "A null offset is refilled from the first entity.");
 			assertEquals(permitted(stored).subList(OFFSET, limit), page.items());
 			assertEquals(OFFSET, page.offset());
-			assertEquals(permitted(stored).size(), page.totalCount());
 		}
+	}
+
+	static Stream<Arguments> totalCounts() {
+		int permitted = permitted(offerings(STORED)).size();
+		return listCalls().flatMap(call -> Stream.of(
+				Arguments.of(call, TotalCount.EXACT, SMALL_LIMIT, permitted),
+				Arguments.of(call, TotalCount.OMIT, SMALL_LIMIT, null),
+				Arguments.of(call, TotalCount.UPSTREAM, SMALL_LIMIT, STORED),
+				// an unpaged list has no client page, so only upstream reports a total
+				Arguments.of(call, TotalCount.EXACT, null, null),
+				Arguments.of(call, TotalCount.OMIT, null, null),
+				Arguments.of(call, TotalCount.UPSTREAM, null, STORED)));
+	}
+
+	@ParameterizedTest(name = "{0}, {1}, limit {2} -> total {3}")
+	@MethodSource("totalCounts")
+	void enforcedTotalFollowsTheTotalCountMode(ListCall listCall, TotalCount totalCount, Integer limit,
+			Integer expected) {
+		properties.setTotalCount(totalCount);
+		governsListedOfferings();
+		stores(listCall, offerings(STORED));
+
+		assertEquals(expected, pageAsConsumer(listCall, OFFSET, limit).totalCount());
+	}
+
+	static Stream<Arguments> observedTotalCounts() {
+		return listCalls().flatMap(call -> Stream.of(TotalCount.values()).map(mode -> Arguments.of(call, mode)));
+	}
+
+	@ParameterizedTest(name = "{0}, {1}")
+	@MethodSource("observedTotalCounts")
+	void observeReturnsTheDelegateTotalInEveryTotalCountMode(ListCall listCall, TotalCount totalCount) {
+		properties.setMode(Mode.OBSERVE);
+		properties.setTotalCount(totalCount);
+		governsListedOfferings();
+		stores(listCall, offerings(STORED));
+
+		assertEquals(STORED, pageAsConsumer(listCall, OBSERVED_OFFSET, OBSERVED_LIMIT).totalCount());
 	}
 
 	static Stream<Arguments> unusableIds() {
