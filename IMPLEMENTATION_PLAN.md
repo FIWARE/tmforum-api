@@ -38,7 +38,11 @@ feature off. Neither `AbstractApiController` nor `PaginationFilter` changes.
 - **Scan budget exhausted.** `max-scan` counts entities read from the delegate per request. The effective
   budget is `max(max-scan, limit)`, so one window of the client's own size is always allowed. If the
   budget runs out before `limit` items are collected and the last delegate page was full (the collection is
-  not exhausted), the request **fails** with a new `ScanBudgetExhaustedException` (`access-policy`, public).
+  not exhausted), `PageRefill` first reads one **probe** of `PROBE_WINDOW = 1` entity at the next storage
+  offset. If the probe is empty, the match set ended exactly at the budget, and the page collected so far is
+  emitted (for an offset past the permitted count that is `[]` with `200`, as the ticket requires). If the
+  probe returns an entity, the request **fails** with a new `ScanBudgetExhaustedException` (`access-policy`,
+  public). The probed entity is not decided, so the probe costs at most one storage entity and no PDP call.
   A short page with a `null` total looks exactly like the last page to `PaginationFilter` (no `next`, `200`),
   and that would silently truncate the collection. `common/.../exception/ScanBudgetExhaustedExceptionHandler`
   maps it to `400` with `ErrorDetails` that tell the caller to narrow the filter or use a smaller offset, and the
@@ -65,6 +69,16 @@ feature off. Neither `AbstractApiController` nor `PaginationFilter` changes.
   `DECISION_CONCURRENCY − 1` decisions beyond the `limit`-th admitted item (their results are discarded, and in
   `enforce` a denial among them may be audit-logged although that item is not returned, as items skipped
   for the offset already are). Concurrent misses on one key share one PDP call (`DecisionCache.inFlight`).
+- **Rendering runs off the event loop.** `decide` calls `PolicyResourceRenderer.render` synchronously. It
+  serialises and re-parses the entity, and `BaseMapper` may load a `@schemaLocation` schema through
+  `IriResourceLoader`, a blocking HTTP call when `general.schema-cache` is off or misses. `get` does this once
+  per request, but a refill does it for up to `max-scan` entities, on whatever thread the delegate emits on, which
+  for NGSI-LD is the HTTP client's event loop. So the decorator's list `admit` (both modes) wraps each decision
+  in `Mono.defer(() -> decide(...)).subscribeOn(Schedulers.boundedElastic())`. That keeps blocking schema
+  loads off the event loop and lets `DECISION_CONCURRENCY` parallelise the CPU-bound rendering too, bounded at 8
+  workers per request. `flatMapSequential` still keeps the storage order. `PageRefill` stays scheduler-agnostic,
+  and `get` is unchanged. The subject is resolved on the calling thread before the offload, and the renderer
+  already strips any propagated request, so the worker thread needs no request context.
 - **Range checks.** `overfetch-factor`, `max-scan` and `max-window` must be `>= 1`.
   `AccessPolicyConfigurationGuard` rejects anything smaller at boot, as it already rejects bad keys, and
   `PageRefill` rejects it with `IllegalArgumentException`. A window of `0` or less would otherwise loop forever
@@ -115,8 +129,10 @@ a resolver or a request context. The ticket expects the bugs to be here.
     (`takeUntil`), so at most `DECISION_CONCURRENCY − 1` further decisions have started.
   - After each window, `scanned += page.items().size()` and the storage offset advances by the same amount.
     Stop and emit when `collected == limit`, or when `page.items().size() < window` (the match set is exhausted,
-    which also covers an empty page). Otherwise, if `scanned >= budget`, error with
-    `ScanBudgetExhaustedException`. Never emit a short page that is not the end of the collection.
+    which also covers an empty page). Otherwise, if `scanned >= budget`, probe: call
+    `fetch(storageOffset, PROBE_WINDOW)` without deciding its items. Emit the page collected so far if the probe
+    is empty, else error with `ScanBudgetExhaustedException`. Never emit a short page that is not the end of the
+    collection.
   - Return `new PagedResult<>(collected, offset, limit, null)` and emit a page, an empty one too, whenever the
     collection is exhausted. Errors from `fetch`/`admit` propagate unchanged, so `StorageException(LIST, …)`
     stays intact.
@@ -136,10 +152,16 @@ a resolver or a request context. The ticket expects the bugs to be here.
   - window sizing: every requested window is `<= maxWindow` unless the client's `limit` is larger, in which
     case it equals `limit`; it shrinks as the remaining work shrinks; and it never drops below `limit` except
     where the budget clamps it;
-  - scan budget: the summed window sizes requested never exceed `max(maxScan, limit)`, and the last window is
-    clamped. When the budget runs out with `collected < limit` and a full last page, the `Mono` errors with
-    `ScanBudgetExhaustedException`, also when every entity is permitted (StepVerifier). When it runs out
-    exactly as `limit` is reached, or on a short last page, a page is emitted;
+  - scan budget: the summed window sizes requested never exceed `max(maxScan, limit) + PROBE_WINDOW`, the
+    last regular window is clamped, and the probe is requested only after a full last page with
+    `collected < limit`. A table row per outcome, with the budget at 20 (a named constant):
+    - collection size 21 (the probe finds an entity), `collected < limit`: the `Mono` errors with
+      `ScanBudgetExhaustedException`, also when every entity is permitted (StepVerifier);
+    - collection size equal to the budget, full last page, an offset past the permitted count: the probe is
+      empty and an empty page is emitted; with an offset inside, the page collected so far is emitted;
+    - the budget runs out exactly as `limit` is reached, or on a short last page: a page is emitted and no
+      probe is made;
+    - `admit` is never called for the probed entity;
   - `admit` is called for at most `DECISION_CONCURRENCY − 1` items after the `limit`-th admitted one, and the
     page is still in storage order when `admit` completes out of order (an `admit` whose delay depends on the
     item, driven by virtual time);
@@ -159,6 +181,9 @@ a resolver or a request context. The ticket expects the bugs to be here.
     An entity without an id is **dropped**, because it fails closed, and that is logged at `WARN` with its
     class only. Observe mode still admits it, through `admits` with an `entityUnrenderable`-style decision;
   - the subject is `SubjectResolutionFilter.subjectOf(request).orElse(Subject.ANONYMOUS)`, as in `get`.
+  - each decision runs as `Mono.defer(() -> decide(...)).subscribeOn(Schedulers.boundedElastic())` (see
+    Decisions, "Rendering runs off the event loop"). An ungoverned polymorphic item is admitted without the
+    offload, since nothing is rendered for it.
   - `observe`: one delegate call with the client's `offset`/`limit` and the unchanged `query`, `ids` and `types`.
     Run `admit` over its items (`flatMapSequential` with `PageRefill.DECISION_CONCURRENCY`, results ignored; it
     only logs), then return that
@@ -174,8 +199,9 @@ a resolver or a request context. The ticket expects the bugs to be here.
   is handled as in the full overload: one delegate call, returned unchanged.
 - Build `RefillBounds` from `properties.getOverfetchFactor()`/`getMaxWindow()`/`getMaxScan()` once per call.
 - Javadoc: drop "and so do lists until AP-12" from the class comment and say that lists are refilled in
-  `enforce` and only logged in `observe`. Update the `(AP-12)` remark on the renderer line in `decide` only if
-  it is wrong now. Keep the file's tab indentation and sparse comments.
+  `enforce` and only logged in `observe`. Rewrite the `(AP-12)` remark on the renderer line in `decide` to
+  "once per entity, shared by every carried policy; synchronous and may load a @schemaLocation schema, so list
+  callers run decide on boundedElastic". Keep the file's tab indentation and sparse comments.
 
 `access-policy/.../AccessPolicyProperties.java` and `AccessPolicyConfigurationGuard.java`:
 - Add `maxWindow` (`DEFAULT_MAX_WINDOW = 1000`, Javadoc: "Largest window one storage call may request,
@@ -209,6 +235,9 @@ capped by `max-window`.
   - in enforce, the first window passed to the delegate is
     `max(min((offset + limit) × overfetch-factor, max-window), limit)`;
   - an exhausted scan budget surfaces as `ScanBudgetExhaustedException`;
+  - rendering runs off the delegate's thread: the delegate emits on a single-thread test scheduler, a stub
+    renderer records `Thread.currentThread().getName()`, and every recorded name starts with `boundedElastic`
+    in both modes; the page keeps storage order when the stub delays renders out of order;
   - the query, ids and types are passed through untouched.
 - `product-catalog/.../storage/PolicyEnforcingEntityRepositoryContractIT`: the existing
   `listOfTheGovernedTypeEmitsAnEmptyPage` must stay green. Update its comment only if it now reads wrongly.
@@ -240,7 +269,8 @@ terms, and `StubPolicyDecisionPoint` per uid+identity rules. It runs on every ba
 - Scan budget: a second, small `AccessPolicyScanBudgetIT` (same setup, plus
   `@Property(name = "access-policy.max-scan", value = …)` set below the fixture size, as a named constant) asserts
   that a page needing more than the budget answers `400` with the handler's `ErrorDetails`, and that the first
-  page within the budget still answers `200`.
+  page within the budget still answers `200`. A second fixture whose match set is exactly `max-scan`
+  entities asserts that an `offset` past the permitted count answers `[]` with `200` (the probe case).
 - Sort preservation is asserted on PostgreSQL only. With a `sort` parameter (as `ListQueryIT` uses it), the
   concatenated permitted pages equal the permitted subsequence of the unfiltered sorted list (identity A's
   pages). Gate it the way `ListQueryIT` does (`environment.getActiveNames().contains(POSTGRESQL_ENVIRONMENT)`
@@ -254,4 +284,5 @@ terms, and `StubPolicyDecisionPoint` per uid+identity rules. It runs on every ba
     (AP-12 known deviation) until AP-19", linking the AP-12 line below (see Decisions, "One budget").
   - AP-12: one line recording the known deviation. A page that starts past about `max-scan` storage entities
     answers `400` (`ScanBudgetExhaustedException`), even when everything is permitted, and `observe` does not refill.
+    A match set that ends exactly at the budget is not affected: a one-entity probe detects the end and answers `200`.
   - AP-19 (cursor memo): one line saying that it is what lifts that deviation for sequential paging.
