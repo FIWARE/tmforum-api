@@ -11,6 +11,7 @@ import io.micronaut.json.JsonMapper;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
 import org.fiware.tmforum.storage.EntityRepository;
+import org.fiware.tmforum.storage.PagedResult;
 import org.fiware.tmforum.storage.query.EntityQuery;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Named;
@@ -21,43 +22,56 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Scheduler;
+import reactor.core.scheduler.Schedulers;
 import org.slf4j.LoggerFactory;
 import reactor.test.StepVerifier;
 
 import java.io.IOException;
 import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
  * Tests the read gate of {@link PolicyEnforcingEntityRepository}: when it checks, how it combines decisions, what
- * {@code observe} logs instead of dropping, that everything but {@code get} passes through, and that a write evicts
- * the written id's composition node.
+ * {@code observe} logs instead of dropping, how lists are refilled or only logged, that writes pass through, and that a
+ * write evicts the written id's composition node.
  */
 class PolicyEnforcingEntityRepositoryTest {
 
@@ -562,10 +576,6 @@ class PolicyEnforcingEntityRepositoryTest {
 
 	static Stream<Named<Function<EntityRepository, Mono<?>>>> passThroughCalls() {
 		return Stream.of(
-				Named.of("findEntities", r -> r.findEntities(OFFSET, LIMIT, Offering.class, QUERY, IDS, TYPES)),
-				Named.of("findEntities by type", r -> r.findEntities(OFFSET, LIMIT, TYPES, Offering.class, QUERY)),
-				Named.of("findEntitiesPolymorphic", r -> r.findEntitiesPolymorphic(OFFSET, LIMIT, TYPES, QUERY,
-						IDS, TYPE_TO_CLASS)),
 				Named.of("createDomainEntity", r -> r.createDomainEntity(ENTITY)));
 	}
 
@@ -625,5 +635,328 @@ class PolicyEnforcingEntityRepositoryTest {
 		StepVerifier.create(write.apply(repository)).verifyComplete();
 
 		assertEquals(1, writes.get());
+	}
+
+	private static final String ALLOWED_UID = "urn:policy:allowed";
+	private static final String DENIED_UID = "urn:policy:denied";
+	private static final String DENIED_MARKER = "denied-";
+	private static final String ALLOWED_MARKER = "allowed-";
+	private static final String OFFERING_ID_PREFIX = "urn:ngsi-ld:" + TYPE + ":";
+	private static final int STORED = 12;
+	// every third stored offering, starting at index 1, is denied
+	private static final int DENIED_EVERY = 3;
+	private static final int DENIED_REMAINDER = 1;
+	private static final int SMALL_MAX_SCAN = 2;
+	private static final int SMALL_LIMIT = 2;
+	private static final int OBSERVED_OFFSET = 1;
+	private static final int OBSERVED_LIMIT = 6;
+	private static final String DELEGATE_THREAD = "list-delegate";
+	private static final String WORKER_THREAD_PREFIX = "boundedElastic";
+	private static final Duration BLOCK_TIMEOUT = Duration.ofSeconds(10);
+	private static final long RENDER_DELAY_MILLIS = 20;
+	private static final Offering ID_LESS = new Offering(null);
+	private static final Function<String, Class<? extends Object>> POLYMORPHIC_TYPE_TO_CLASS = type -> Offering.class;
+
+	private static final ListCall FIND_ENTITIES = new ListCall("findEntities",
+			(r, o, l) -> r.findEntities(o, l, Offering.class, QUERY, IDS, TYPES),
+			d -> d.findEntities(any(), any(), eq(Offering.class), same(QUERY), eq(IDS), eq(TYPES)));
+	private static final ListCall FIND_ENTITIES_BY_TYPE = new ListCall("findEntities by type",
+			(r, o, l) -> r.findEntities(o, l, TYPES, Offering.class, QUERY),
+			d -> d.findEntities(any(), any(), eq(Offering.class), same(QUERY), isNull(), eq(TYPES)));
+	private static final ListCall FIND_ENTITIES_POLYMORPHIC = new ListCall("findEntitiesPolymorphic",
+			(r, o, l) -> r.findEntitiesPolymorphic(o, l, TYPES, QUERY, IDS, POLYMORPHIC_TYPE_TO_CLASS),
+			d -> d.findEntitiesPolymorphic(any(), any(), eq(TYPES), same(QUERY), eq(IDS),
+					same(POLYMORPHIC_TYPE_TO_CLASS)));
+
+	private final List<List<Integer>> fetches = new CopyOnWriteArrayList<>();
+	private Scheduler delegateScheduler = Schedulers.immediate();
+	private RecordingView recordingView;
+
+	record Other(String id) {
+	}
+
+	/** How a client calls one list overload. */
+	interface ListInvocation {
+		Mono<? extends PagedResult<?>> invoke(EntityRepository repository, Integer offset, Integer limit);
+	}
+
+	/** A list overload and the delegate call it must reach, as matchers, so it can be both stubbed and verified. */
+	record ListCall(String name, ListInvocation client, Function<EntityRepository, Mono<?>> delegateCall) {
+
+		@Override
+		public String toString() {
+			return name;
+		}
+	}
+
+	/** Renders every {@link Offering} as {@link #VIEW}, recording the entity and thread, slowed per entity. */
+	static class RecordingView implements PolicyResourceView<Offering> {
+
+		final List<Offering> rendered = new CopyOnWriteArrayList<>();
+		final List<String> threads = new CopyOnWriteArrayList<>();
+		private final Function<Offering, Long> delayMillis;
+
+		RecordingView(Function<Offering, Long> delayMillis) {
+			this.delayMillis = delayMillis;
+		}
+
+		@Override
+		public Class<Offering> viewedType() {
+			return Offering.class;
+		}
+
+		@Override
+		public Object view(Offering entity) {
+			rendered.add(entity);
+			threads.add(Thread.currentThread().getName());
+			try {
+				Thread.sleep(delayMillis.apply(entity));
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+			return VIEW;
+		}
+	}
+
+	static Stream<ListCall> listCalls() {
+		return Stream.of(FIND_ENTITIES, FIND_ENTITIES_BY_TYPE, FIND_ENTITIES_POLYMORPHIC);
+	}
+
+	private static List<Object> offerings(int count) {
+		return IntStream.range(0, count).<Object>mapToObj(index -> new Offering(OFFERING_ID_PREFIX
+				+ (index % DENIED_EVERY == DENIED_REMAINDER ? DENIED_MARKER : ALLOWED_MARKER) + index)).toList();
+	}
+
+	private static boolean denied(Object entity) {
+		return entity instanceof Offering offering && offering.id() != null && offering.id().contains(DENIED_MARKER);
+	}
+
+	private static List<Object> permitted(List<Object> entities) {
+		return entities.stream().filter(entity -> !denied(entity)).toList();
+	}
+
+	/** Every listed offering carries one policy, which the PDP denies for the {@link #DENIED_MARKER} ids. */
+	private void governsListedOfferings() {
+		rendersWith(new RecordingView(entity -> 0L));
+		when(policyCarriers.idOf(any())).thenAnswer(invocation -> invocation.getArgument(0) instanceof Offering offering
+				&& offering.id() != null ? Optional.of(URI.create(offering.id())) : Optional.empty());
+		when(policyResolver.resolve(any(), any(), eq(PolicyScope.CATALOG))).thenAnswer(invocation -> Mono.just(
+				new ResolvedPolicies(Map.of(denied(invocation.getArgument(0)) ? DENIED_UID : ALLOWED_UID,
+						FIRST_POLICY), List.of())));
+		decides(ALLOWED_UID, true);
+		decides(DENIED_UID, false);
+	}
+
+	private void rendersWith(RecordingView view) {
+		recordingView = view;
+		when(views.find(Offering.class)).thenReturn(Optional.of(view));
+	}
+
+	private void stores(ListCall listCall, List<Object> entities) {
+		when(listCall.delegateCall().apply(delegate)).thenAnswer(invocation -> serve(entities,
+				invocation.getArgument(0), invocation.getArgument(1)));
+	}
+
+	/** One storage page, as the adapters cut it: a null offset is the first entity, a null limit is unpaged. */
+	private Mono<PagedResult<Object>> serve(List<Object> entities, Integer offset, Integer limit) {
+		fetches.add(Arrays.asList(offset, limit));
+		int from = Math.min(Objects.requireNonNullElse(offset, OFFSET), entities.size());
+		int to = limit == null ? entities.size() : Math.min(from + limit, entities.size());
+		return Mono.just(new PagedResult<>(entities.subList(from, to), offset, limit, entities.size()))
+				.publishOn(delegateScheduler);
+	}
+
+	private Mono<? extends PagedResult<?>> listAsConsumer(ListCall listCall, Integer offset, Integer limit) {
+		return asSubject(CONSUMER, () -> listCall.client().invoke(repository, offset, limit));
+	}
+
+	private PagedResult<?> pageAsConsumer(ListCall listCall, Integer offset, Integer limit) {
+		return listAsConsumer(listCall, offset, limit).block(BLOCK_TIMEOUT);
+	}
+
+	static Stream<Arguments> listPassThroughs() {
+		return listCalls().flatMap(call -> Stream.of(Arguments.of(call, true), Arguments.of(call, false)));
+	}
+
+	@SuppressWarnings({"unchecked", "rawtypes"})
+	@ParameterizedTest(name = "{0}, ungoverned in a request: {1}")
+	@MethodSource("listPassThroughs")
+	void listOutsideRequestOrOfUngovernedClassPassesThrough(ListCall listCall, boolean inRequest) {
+		when(policyCarriers.isGoverned(Offering.class)).thenReturn(!inRequest);
+		Mono sentinel = Mono.just(new PagedResult<>(List.of(ENTITY), OFFSET, LIMIT, STORED));
+		when(listCall.delegateCall().apply(delegate)).thenReturn(sentinel);
+		Supplier<Mono<?>> list = () -> listCall.client().invoke(repository, OFFSET, LIMIT);
+
+		assertSame(sentinel, inRequest ? asSubject(CONSUMER, list) : list.get());
+
+		verifyNoInteractions(policyResolver, decisionCache);
+	}
+
+	static Stream<Arguments> enforcedPages() {
+		return listCalls().flatMap(call -> Stream.of(Arguments.of(call, 0, SMALL_LIMIT), Arguments.of(call, 1, 3),
+				Arguments.of(call, 3, LIMIT)));
+	}
+
+	@ParameterizedTest(name = "{0}, offset {1}, limit {2}")
+	@MethodSource("enforcedPages")
+	void enforcedListIndexesThePermittedItems(ListCall listCall, int offset, int limit) {
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		stores(listCall, stored);
+		List<Object> permitted = permitted(stored);
+
+		PagedResult<?> page = pageAsConsumer(listCall, offset, limit);
+
+		assertEquals(permitted.subList(offset, Math.min(offset + limit, permitted.size())), page.items());
+		assertEquals(offset, page.offset());
+		assertEquals(limit, page.limit());
+		assertNull(page.totalCount(), "A refilled total must not leak the size of the hidden set.");
+		// the query, ids and types reach every delegate call untouched
+		listCall.delegateCall().apply(verify(delegate, atLeastOnce()));
+		verifyNoMoreInteractions(delegate);
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listCalls")
+	void observeReturnsTheOneDelegatePageAndLogsItsDenials(ListCall listCall) {
+		properties.setMode(Mode.OBSERVE);
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		stores(listCall, stored);
+		List<Object> expected = stored.subList(OBSERVED_OFFSET, OBSERVED_OFFSET + OBSERVED_LIMIT);
+		AtomicReference<PagedResult<?>> page = new AtomicReference<>();
+
+		List<ILoggingEvent> logged = infoLogged(() -> page.set(pageAsConsumer(listCall, OBSERVED_OFFSET,
+				OBSERVED_LIMIT)));
+
+		assertEquals(List.of(Arrays.asList(OBSERVED_OFFSET, OBSERVED_LIMIT)), fetches);
+		assertEquals(new PagedResult<>(expected, OBSERVED_OFFSET, OBSERVED_LIMIT, STORED), page.get());
+		assertEquals(expected.stream().filter(PolicyEnforcingEntityRepositoryTest::denied).count(), logged.size());
+		logged.forEach(event -> assertTrue(event.getFormattedMessage().contains(DENIED_MARKER),
+				event.getFormattedMessage()));
+	}
+
+	@Test
+	void polymorphicListKeepsAnUngovernedItemUnderDefaultDeny() {
+		properties.setDefaultDecision(Decision.DENY);
+		governsListedOfferings();
+		List<Object> offerings = offerings(DENIED_EVERY);
+		Object allowed = offerings.getFirst();
+		Other other = new Other("urn:ngsi-ld:other:1");
+		stores(FIND_ENTITIES_POLYMORPHIC, List.of(offerings.get(DENIED_REMAINDER), other, allowed));
+
+		assertEquals(List.of(other, allowed), pageAsConsumer(FIND_ENTITIES_POLYMORPHIC, OFFSET, LIMIT).items());
+
+		verify(policyResolver, never()).resolve(same(other), any(), any());
+	}
+
+	static Stream<Arguments> nullPages() {
+		return listCalls().flatMap(call -> Stream.of(Arguments.of(call, null, null), Arguments.of(call, null, 3),
+				Arguments.of(call, 3, null)));
+	}
+
+	@ParameterizedTest(name = "{0}, offset {1}, limit {2}")
+	@MethodSource("nullPages")
+	void nullOffsetOrLimitIsNeitherUnboxedNorPassedUndecided(ListCall listCall, Integer offset, Integer limit) {
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		stores(listCall, stored);
+
+		PagedResult<?> page = pageAsConsumer(listCall, offset, limit);
+
+		assertNull(page.totalCount());
+		if (limit == null) {
+			assertEquals(List.of(Arrays.asList(offset, null)), fetches, "An unpaged list is read once.");
+			assertEquals(permitted(stored.subList(Objects.requireNonNullElse(offset, OFFSET), STORED)), page.items());
+			assertEquals(offset, page.offset());
+			assertNull(page.limit());
+		} else {
+			assertEquals(OFFSET, fetches.getFirst().getFirst(), "A null offset is refilled from the first entity.");
+			assertEquals(permitted(stored).subList(OFFSET, limit), page.items());
+			assertEquals(OFFSET, page.offset());
+		}
+	}
+
+	@ParameterizedTest
+	@EnumSource(Mode.class)
+	void anIdLessGovernedEntityIsNeverDecided(Mode mode) {
+		properties.setMode(mode);
+		governsListedOfferings();
+		Object allowed = offerings(1).getFirst();
+		List<Object> stored = List.of(ID_LESS, allowed);
+		stores(FIND_ENTITIES, stored);
+		AtomicReference<PagedResult<?>> page = new AtomicReference<>();
+
+		List<ILoggingEvent> logged = infoLogged(() -> page.set(pageAsConsumer(FIND_ENTITIES, OFFSET, LIMIT)));
+
+		assertEquals(mode == Mode.OBSERVE ? stored : List.of(allowed), page.get().items());
+		assertEquals(List.of(allowed), recordingView.rendered);
+		verify(policyResolver, never()).resolve(same(ID_LESS), any(), any());
+		verify(decisionCache, times(1)).decide(any(), any(), anyString(), anyString(), any(), any());
+		assertEquals(mode == Mode.OBSERVE ? 1 : 0, logged.size());
+		logged.forEach(event -> assertTrue(event.getFormattedMessage().contains("resource "
+				+ Offering.class.getSimpleName() + " absent"), event.getFormattedMessage()));
+	}
+
+	static Stream<Arguments> firstWindows() {
+		// offset, limit, overfetch-factor, max-window, the first window
+		return listCalls().flatMap(call -> Stream.of(
+				Arguments.of(call, 0, LIMIT, 4, 1000, 40),
+				Arguments.of(call, 5, LIMIT, 2, 1000, 30),
+				Arguments.of(call, 0, LIMIT, 4, 25, 25),
+				Arguments.of(call, 0, LIMIT, 4, 5, LIMIT)));
+	}
+
+	@ParameterizedTest(name = "{0}, offset {1}, limit {2}, factor {3}, max-window {4}")
+	@MethodSource("firstWindows")
+	void firstWindowIsSizedFromTheRemainingWork(ListCall listCall, int offset, int limit, int overfetchFactor,
+			int maxWindow, int expected) {
+		properties.setOverfetchFactor(overfetchFactor);
+		properties.setMaxWindow(maxWindow);
+		governsListedOfferings();
+		stores(listCall, offerings(STORED));
+
+		pageAsConsumer(listCall, offset, limit);
+
+		assertEquals(List.of(OFFSET, expected), fetches.getFirst());
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listCalls")
+	void anExhaustedScanBudgetFailsTheList(ListCall listCall) {
+		properties.setMaxScan(SMALL_MAX_SCAN);
+		governsListedOfferings();
+		stores(listCall, offerings(STORED).stream().filter(PolicyEnforcingEntityRepositoryTest::denied).toList());
+
+		StepVerifier.create(listAsConsumer(listCall, OFFSET, SMALL_LIMIT))
+				.expectError(ScanBudgetExhaustedException.class)
+				.verify(BLOCK_TIMEOUT);
+	}
+
+	static Stream<Arguments> callsAndModes() {
+		return listCalls().flatMap(call -> Stream.of(Mode.values()).map(mode -> Arguments.of(call, mode)));
+	}
+
+	@ParameterizedTest(name = "{0}, {1}")
+	@MethodSource("callsAndModes")
+	void decisionsRenderOffTheDelegateThreadInStorageOrder(ListCall listCall, Mode mode) {
+		properties.setMode(mode);
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		// the earlier an entity is stored, the later its render completes
+		rendersWith(new RecordingView(entity -> (STORED - stored.indexOf(entity)) * RENDER_DELAY_MILLIS));
+		Scheduler delegateThread = Schedulers.newSingle(DELEGATE_THREAD);
+		delegateScheduler = delegateThread;
+		try {
+			stores(listCall, stored);
+
+			PagedResult<?> page = pageAsConsumer(listCall, OFFSET, STORED);
+
+			assertEquals(mode == Mode.OBSERVE ? stored : permitted(stored), page.items());
+			assertEquals(STORED, recordingView.threads.size());
+			recordingView.threads.forEach(name -> assertTrue(name.startsWith(WORKER_THREAD_PREFIX), name));
+		} finally {
+			delegateThread.dispose();
+		}
 	}
 }

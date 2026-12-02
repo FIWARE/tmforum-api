@@ -14,17 +14,22 @@ import org.fiware.tmforum.storage.StorageAdapter;
 import org.fiware.tmforum.storage.query.EntityQuery;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.net.URI;
+import java.util.Arrays;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 /**
  * Has the PDP decide every {@code get} of a governed entity in a request, at scope {@code catalog}, over its own and its
  * composed entities' policies, which {@link PolicyResolver} reads from the adapter; a denial is an empty
  * {@code Mono}, so the controller answers the same {@code 404} as for a genuine miss, and {@code mode: observe} logs it
- * instead. A read outside a request (migration, notifications, outbox) passes through unfiltered, and so do lists
- * until AP-12. Writes pass through too: the controller gates them with this read before writing (AP-23).
+ * instead. Lists of a governed type are refilled in {@code enforce}, so offset and limit index the permitted items,
+ * and only logged in {@code observe}. A read outside a request (migration, notifications, outbox) passes through
+ * unfiltered. Writes pass through too: the controller gates them with this read before writing (AP-23).
  */
 @Slf4j
 @Singleton
@@ -36,6 +41,12 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private static final String NGSI_LD_ID_PREFIX = "urn:ngsi-ld:";
 	private static final char ID_SEPARATOR = ':';
 	private static final String ANONYMOUS_IDENTITY = "anonymous";
+	private static final String ABSENT_ID = "absent";
+	private static final String TYPE_SEPARATOR = ",";
+	// the adapters read a null offset as the first entity
+	private static final int FIRST_OFFSET = 0;
+	static final String MISSING_ID_REASON = "the listed entity has no id";
+	private static final String MISSING_ID_LOG = "A listed {} has no id, so it is denied.";
 	// never claims, token or entity body: they may hold PII and credentials
 	static final String OBSERVED_DENIAL = "Observe mode admits a read enforce would drop: request {}, resource {} {}, "
 			+ "subject {}, source {}, policy {}, reason {}";
@@ -92,7 +103,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		if (properties.getMode() != Mode.OBSERVE) {
 			return false;
 		}
-		log.info(OBSERVED_DENIAL, method, type, id, subject.isAnonymous() ? ANONYMOUS_IDENTITY : subject.identity(),
+		log.info(OBSERVED_DENIAL, method, type, Objects.toString(id, ABSENT_ID), subject.isAnonymous() ? ANONYMOUS_IDENTITY : subject.identity(),
 				decision.source(), decision.policyUid(), decision.reason());
 		return true;
 	}
@@ -110,7 +121,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		}
 		ValidationRequest.Resource resource;
 		try {
-			// once per entity, shared by every carried policy; may fetch a @schemaLocation schema synchronously (AP-12)
+			// once per entity, shared by every carried policy; synchronous and may load a @schemaLocation schema, so
+			// list callers run decide on boundedElastic
 			resource = new ValidationRequest.Resource(type, id.toString(), renderer.render(entity));
 		} catch (EntityUnrenderableException e) {
 			return Mono.just(AccessDecision.entityUnrenderable(e.getMessage()));
@@ -140,19 +152,84 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	@Override
 	public <T> Mono<PagedResult<T>> findEntities(Integer offset, Integer limit, Class<T> entityClass,
 			EntityQuery query, String ids, String types) {
-		return delegate.findEntities(offset, limit, entityClass, query, ids, types);
+		Optional<HttpRequest<Object>> request = ServerRequestContext.currentRequest();
+		if (request.isEmpty() || !policyCarriers.isGoverned(entityClass)) {
+			return delegate.findEntities(offset, limit, entityClass, query, ids, types);
+		}
+		return list(request.get(), offset, limit,
+				(storageOffset, window) -> delegate.findEntities(storageOffset, window, entityClass, query, ids, types));
 	}
 
 	@Override
 	public <T> Mono<PagedResult<T>> findEntities(Integer offset, Integer limit, String entityType,
 			Class<T> entityClass, EntityQuery query) {
-		return delegate.findEntities(offset, limit, entityType, entityClass, query);
+		return findEntities(offset, limit, entityClass, query, null, entityType);
 	}
 
 	@Override
 	public <T> Mono<PagedResult<T>> findEntitiesPolymorphic(Integer offset, Integer limit, String types,
 			EntityQuery query, String ids, Function<String, Class<? extends T>> typeToClass) {
-		return delegate.findEntitiesPolymorphic(offset, limit, types, query, ids, typeToClass);
+		Optional<HttpRequest<Object>> request = ServerRequestContext.currentRequest();
+		if (request.isEmpty() || !anyGoverned(types, typeToClass)) {
+			return delegate.findEntitiesPolymorphic(offset, limit, types, query, ids, typeToClass);
+		}
+		return list(request.get(), offset, limit, (storageOffset, window) -> delegate.findEntitiesPolymorphic(
+				storageOffset, window, types, query, ids, typeToClass));
+	}
+
+	private <T> boolean anyGoverned(String types, Function<String, Class<? extends T>> typeToClass) {
+		return types != null && Arrays.stream(types.split(TYPE_SEPARATOR)).map(String::trim).map(typeToClass)
+				.filter(Objects::nonNull).anyMatch(policyCarriers::isGoverned);
+	}
+
+	/**
+	 * {@code observe} decides and logs the one page the delegate returns and keeps it as is, total included;
+	 * {@code enforce} refills, or filters the one page a null {@code limit} asks for. Called on the request thread.
+	 */
+	private <T> Mono<PagedResult<T>> list(HttpRequest<?> request, Integer offset, Integer limit,
+			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch) {
+		Subject subject = SubjectResolutionFilter.subjectOf(request).orElse(Subject.ANONYMOUS);
+		String method = request.getMethodName();
+		Function<T, Mono<Boolean>> admit = entity -> admit(entity, method, subject);
+		if (properties.getMode() == Mode.OBSERVE) {
+			return fetch.apply(offset, limit).flatMap(page -> admitted(page.items(), admit).then(Mono.just(page)));
+		}
+		if (limit == null) {
+			// unpaged, or the backend's default page: there is no client page to refill
+			return fetch.apply(offset, null).flatMap(page -> admitted(page.items(), admit).collectList()
+					.map(items -> new PagedResult<>(items, page.offset(), page.limit(), null)));
+		}
+		PageRefill.RefillBounds bounds = new PageRefill.RefillBounds(properties.getOverfetchFactor(),
+				properties.getMaxWindow(), properties.getMaxScan());
+		return PageRefill.fill(Objects.requireNonNullElse(offset, FIRST_OFFSET), limit, bounds, fetch, admit);
+	}
+
+	private static <T> Flux<T> admitted(Iterable<T> items, Function<T, Mono<Boolean>> admit) {
+		return Flux.fromIterable(items).flatMapSequential(
+				item -> admit.apply(item).filter(Boolean::booleanValue).map(admitted -> item),
+				PageRefill.DECISION_CONCURRENCY);
+	}
+
+	/** Decides one listed entity off the event loop. An ungoverned runtime class passes, as {@code get} never decides it. */
+	private Mono<Boolean> admit(Object entity, String method, Subject subject) {
+		Class<?> entityClass = entity.getClass();
+		if (!policyCarriers.isGoverned(entityClass)) {
+			// ResolvedPolicies.NONE would apply default-decision: deny to it
+			return Mono.just(true);
+		}
+		Optional<URI> id = policyCarriers.idOf(entity);
+		if (id.isEmpty()) {
+			// the resource type, the resolver and the PDP all need the id: fail closed without them
+			String type = entityClass.getSimpleName();
+			log.warn(MISSING_ID_LOG, entityClass.getName());
+			return Mono.just(admits(AccessDecision.entityUnrenderable(MISSING_ID_REASON), method, type, null,
+					subject));
+		}
+		String type = resourceType(id.get(), entityClass);
+		// rendering is synchronous and may block on a schema load, and the delegate may emit on the event loop
+		return Mono.defer(() -> decide(entity, type, id.get(), subject))
+				.subscribeOn(Schedulers.boundedElastic())
+				.map(decision -> admits(decision, method, type, id.get(), subject));
 	}
 
 	@Override

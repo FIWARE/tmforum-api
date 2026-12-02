@@ -385,7 +385,9 @@ Cost control, in the order it should be built:
 
 1. **Window size.** Fetch `limit × overfetchFactor` per delegate call rather than `limit`, so a
    sparsely-permitted collection costs round trips proportional to the hidden fraction, not to the
-   number of items.
+   number of items. Each window is sized from the work still remaining (offset still to skip plus items
+   still to collect) × `overfetchFactor`, capped by `max-window` (the backend's page cap) but never below
+   the client's `limit`.
 2. **Cursor memo.** Cache, per `(subject, query fingerprint)`, the storage offset at which each
    filtered offset begins, populated as a client pages forward. Sequential paging — what every UI
    does — then costs one window per page instead of rescanning from zero. A deep random `offset`
@@ -546,6 +548,7 @@ access-policy:
   total-count: exact            # exact | omit | upstream
   max-scan: 10000
   overfetch-factor: 4
+  max-window: 1000
   decision-ttl: 60s             # a unit is mandatory, a unit-less value is silently dropped
   fail-open: false
   pdp:
