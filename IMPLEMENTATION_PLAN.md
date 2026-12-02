@@ -111,34 +111,51 @@ helper is needed, add it to `AccessPolicyTestSupport.java`.
   permitted. The fixture does not depend on the mode, so create it once and reuse it across invocations when
   possible. Each invocation keeps its own run tag only if reuse is not possible.
 - Assert **headers and status**, not only the body. Read `X-Total-Count`, `Link` (parse `rel="next"`/`rel="last"`
-  and their `offset`) and the status on every page:
-  - `EXACT` (default `max-scan`), limit 5: `X-Total-Count: 60`, `last` at offset 55, status `206`, `next` absent on
-    the last page. The pages join to exactly the permitted set (the existing `pagesIndexThePermittedSubsequence`
-    checks, made mode-aware).
-  - `EXACT` degraded: no `X-Total-Count`, no `last`, status `200`, and `next` present on full pages. Paging works
-    for pages that start within `max-scan` storage entities. A deeper page answers `400` (AP-12 known deviation),
-    which is asserted explicitly.
-  - `OMIT`: no `X-Total-Count`, no `last`, `200`, and `next` inferred from full pages. The pages still join to the
-    permitted set.
-  - `UPSTREAM`: `X-Total-Count: 100` and `last` at offset 95, a link into the hidden set. Comment the assertions as
-    a deliberate leak check, so nobody enables the mode by accident.
-  - `pagePastThePermittedCountIsEmpty`: an empty body, and `206` with `X-Total-Count: 60` under `EXACT`. `200`
-    with no total under `OMIT`. `206` with `X-Total-Count: 100` under `UPSTREAM`. Under the degraded case
-    assert `400`: every offset it requests (60, 61, 160) lies past the 50 scanned entities. Rewrite the Javadoc, which currently
-    says "AP-13 brings a total back".
-  - Keep `permittedSubjectSeesEveryOffering`, `windowStaysWithinTheBrokerPageCap`, `refillKeepsTheSortOrder` and
-    the category test working in the three non-degraded cases, adapting status and size expectations to the bigger
-    fixture. Under the degraded case (`max-scan` 50 < 100 offerings) they cannot pass as they are, so state it
-    explicitly per test:
-    - `permittedSubjectSeesEveryOffering` (`limit=OFFERING_COUNT`): the refill reads 50, collects 50 < 100 and the
-      probe finds more, so it asserts `400` (`ScanBudgetExhaustedException`), as TICKETS.md § AP-13 allows.
-    - `refillKeepsTheSortOrder`: its reference list also requests `limit=OFFERING_COUNT`, so it asserts that request
-      answers `400` and skips the order comparison (`assumeTrue` after the assertion).
-    - `windowStaysWithinTheBrokerPageCap` (`limit=300`): skipped with `assumeTrue` under the degraded case. The
-      window is clamped to the 50 budget, below `max-window`, so the test would no longer exercise the broker cap.
-    - `aTypeFilterIsAnAttributeFilterAndListsNoOfferingAsACategory`: unchanged in every case, `200` and an empty
-      body. The category endpoint is ungoverned and its filter matches nothing, so no refill or budget applies.
-    If the runtime grows too much, trim the `limit` values of the paging test (e.g. 5 and 7).
+  and their `offset`) and the status on every page. `PaginationFilter` answers `206` iff a total is set and the page
+  returns fewer items than it. `last` sits at `((total - 1) / limit) * limit`. `next` is present iff
+  `offset + limit < total`, or, with no total, iff the page is full. Every expectation below follows from those rules
+  and is written into the test as a constant per mode, never read back from the response.
+- Degraded-case rule. The client offset indexes B's *permitted* subsequence, not storage. A page fills only if
+  `offset + limit` admitted entities exist among the first `max-scan` storage entities. Brokers do not guarantee
+  creation order (both ignore `orderBy`), so that number cannot be derived from fixture indices. Compute
+  `permittedWithinBudget` from storage order instead: request A's `offset=0&limit=DEGRADED_MAX_SCAN` page, which is
+  within budget for A (A admits every entity, so the page fills after exactly `max-scan` reads), and count the ids not
+  in `deniedToB`. With the creation-order fixture that is 30, but the test never hard-codes it. Rule: a B page answers
+  `200` iff `offset + limit <= permittedWithinBudget`, otherwise `400` (`ScanBudgetExhaustedException`, AP-12
+  known deviation).
+- Per test and mode (B sees 60 of 100, A sees all 100):
+  - `pagesIndexThePermittedSubsequence` (limits 1, 5, 7; trim to 5 and 7 if the runtime grows too much):
+    - `EXACT`: every page `206` with `X-Total-Count: 60`, including the last one (it returns at most `limit` < 60
+      items). `last` at 59 / 55 / 56 for limit 1 / 5 / 7. `next` on every page but the last. The pages join to
+      exactly the permitted set.
+    - `OMIT`: every page `200`, no `X-Total-Count`, no `last`. `next` iff the page is full, so the last page of
+      limit 1 and 5 (full) still carries `next`, and the one of limit 7 (4 items at offset 56) does not. The pages
+      join to the permitted set.
+    - `UPSTREAM`: every page `206` with `X-Total-Count: 100`. `last` at 99 / 95 / 98, an offset into the hidden set,
+      and `next` on every page including the last permitted one (`offset + limit < 100`). Comment these assertions
+      as a deliberate leak check, so nobody enables the mode by accident. The pages still join to the permitted set.
+    - `EXACT` degraded: loop over offsets while `offset + limit <= permittedWithinBudget` and assert `200`, a full
+      page, no `X-Total-Count`, no `last` and `next` present. At the first offset past the rule assert `400` and stop.
+      The collected ids have no duplicates, number exactly the offset reached, and are all in the permitted part of
+      A's budget page.
+  - `pagePastThePermittedCountIsEmpty` (offsets 60, 61, 160, limit 5): an empty body and `X-Result-Count: 0`, with
+    `206` and `X-Total-Count: 60` under `EXACT`, `200` and no total under `OMIT`, and `206` with
+    `X-Total-Count: 100` under `UPSTREAM`. Under the degraded case each offset breaks the rule
+    (`offset + limit > permittedWithinBudget`), so assert `400`. Rewrite the Javadoc, which currently says "AP-13
+    brings a total back".
+  - `permittedSubjectSeesEveryOffering` (A, `limit=OFFERING_COUNT`): `200` in `EXACT` (total 100), `OMIT` and
+    `UPSTREAM` (total 100), since the page returns the whole total. Degraded: the refill reads 50, collects 50 < 100
+    and the probe finds more, so it asserts `400`, as TICKETS.md § AP-13 allows.
+  - `windowStaysWithinTheBrokerPageCap` (B, `limit=300`, returns 60): `200` under `EXACT` (60 of 60) and `OMIT`,
+    `206` under `UPSTREAM` (60 of 100). Degraded: skipped with `assumeTrue`, because the window is clamped to the 50
+    budget, below `max-window`, so the test would no longer exercise the broker cap.
+  - `refillKeepsTheSortOrder` (PostgreSQL only): A's reference request (`limit=OFFERING_COUNT`) answers `200` in the
+    three non-degraded cases. B's pages of `SORTED_PAGE_SIZE` answer `206` under `EXACT` (total 60) and `UPSTREAM`
+    (total 100) and `200` under `OMIT`. Degraded: assert the reference request answers `400`, then skip the order
+    comparison (`assumeTrue` after the assertion).
+  - `aTypeFilterIsAnAttributeFilterAndListsNoOfferingAsACategory`: `200` and an empty body in every case. The
+    category endpoint is ungoverned and its filter matches nothing, so no refill or budget applies, and a total of 0
+    (or none) never makes `206`.
 - Run on all three storages:
   - `mvn integration-test -pl product-catalog -Dit.test=AccessPolicyPaginationIT -DskipTests`, which defaults to
     orion-ld
@@ -149,4 +166,4 @@ helper is needed, add it to `AccessPolicyTestSupport.java`.
   the adapter's total, which the contract already allows.
 - Acceptance: the AP-13 criteria hold on all three storages. `exact` over 100 with 40 hidden gives `X-Total-Count: 60`,
   a `last` link inside the 60, and `206`. Past `max-scan` there is no total and no `last`, the status is `200`, and
-  paging within the budget works.
+  a B page answers `200` iff `offset + limit <= permittedWithinBudget`, `400` otherwise.
