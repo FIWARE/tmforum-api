@@ -4,9 +4,11 @@
 `PolicyEnforcingEntityRepository` (`access-policy`) decides only `get` today. All three list methods pass
 straight to the delegate. This ticket (AP-12, `doc/access-policies/TICKETS.md`, UC-12 in `USE_CASES.md`,
 § Pagination in `ARCHITECTURE.md`) makes them refill pages, so that the client's `offset`/`limit` index the
-**permitted** subsequence. Each list reads windows of `limit × overfetch-factor`, decides every entity on the
-existing `decide`/`admits` path, stops on a short delegate page or at `max-scan`, and returns
-`new PagedResult<>(items, clientOffset, clientLimit, total)`. Neither `AbstractApiController` nor `PaginationFilter` changes.
+**permitted** subsequence. In `enforce`, each list reads windows sized from the work still remaining ×
+`overfetch-factor`, clamped to a backend-safe `max-window`. It decides every entity on the existing
+`decide`/`admits` path, stops on a short delegate page, fails explicitly when `max-scan` runs out first, and
+returns `new PagedResult<>(items, clientOffset, clientLimit, total)`. `observe` makes one delegate call, as with the
+feature off. Neither `AbstractApiController` nor `PaginationFilter` changes.
 
 ### Decisions settled here
 - **Entity id for a list item.** `get` receives its id, but a listed entity does not. `access-policy` must not
@@ -15,12 +17,39 @@ existing `decide`/`admits` path, stops on a short delegate page or at `max-scan`
 - **Interim `total`.** AP-13 owns `total-count` (`exact`/`omit`/`upstream`). Until then a refilled list returns
   `null` as its total (the `omit` behaviour). This never leaks the size of the hidden set. `PaginationFilter`
   then leaves out `X-Total-Count` and `last`, keeps `200`, and infers `next` from `returnedCount == limit`.
-  That inference is correct because pages are refilled. In `mode: observe` nothing is dropped, so the
-  delegate's total of the first window is passed through unchanged.
-- **`max-scan` reached mid-refill.** Return the permitted items collected so far, which may be a short page.
-  `max-scan` counts entities read from the delegate per request, and the last window is clamped so the count
-  never exceeds it.
-- **No cursor memo and no predicate push-down.** Both are later items (ARCHITECTURE cost-control items 2 and 3, AP-20).
+  That inference is correct because pages are refilled, which is also why a page cut short by the scan
+  budget must never be returned (see below).
+- **`observe` does not refill.** It must stay safe to switch on in production, so it is behaviour-identical to
+  the feature being off. It makes **one** delegate call with the client's `offset`/`limit`, decides each
+  returned item and logs it through `admits` (`OBSERVED_DENIAL`), and returns the delegate's `PagedResult`
+  unchanged, total included. The logged denials are exactly the items the caller received. `PageRefill`
+  is used only in `enforce`.
+- **Window size.** `window = max(min(remaining × overfetch-factor, max-window), limit)`, where
+  `remaining = (offset − skipped) + (limit − collected)` is the work still to do. It is then clamped to the scan
+  budget left. Sizing from the remaining work, not from `limit` alone, means a deep offset costs about
+  `offset / max-window` round trips, not `offset / (limit × factor)`. The window never drops below the client's
+  `limit`, so a request that works today keeps working.
+- **`max-window`, a backend page cap.** New `access-policy.max-window`, default `1000`
+  (`DEFAULT_MAX_WINDOW`). Orion-LD and Scorpio both cap the NGSI-LD `limit` at 1000 by default (Orion-LD rejects a
+  larger one with 400; Scorpio's `scorpio.entity.max-limit` defaults to 1000). Step 4 verifies this against
+  the k3s brokers. A request above the cap would fail only because access-policy is on. A backend that
+  silently truncated instead would make `items < window` look like the end of the collection. PostgreSQL has
+  no cap, so an operator can raise the value there. A client `limit` above the cap is sent unchanged, as today.
+- **Scan budget exhausted.** `max-scan` counts entities read from the delegate per request. The effective
+  budget is `max(max-scan, limit)`, so one window of the client's own size is always allowed. If the
+  budget runs out before `limit` items are collected and the last delegate page was full (the collection is
+  not exhausted), the request **fails** with a new `ScanBudgetExhaustedException` (`access-policy`, public).
+  A short page with a `null` total looks exactly like the last page to `PaginationFilter` (no `next`, `200`),
+  and that would silently truncate the collection. `common/.../exception/ScanBudgetExhaustedExceptionHandler`
+  maps it to `400` with `ErrorDetails` that tell the caller to narrow the filter or use a smaller offset, and the
+  operator to raise `access-policy.max-scan`. It is logged at `WARN` with the class, offset, limit and budget.
+  This is a known deviation from the feature being off: a page that starts past roughly `max-scan` storage
+  entities is unreachable until the cursor memo (AP-19) exists. Step 4 documents it in `TICKETS.md`.
+- **Range checks.** `overfetch-factor`, `max-scan` and `max-window` must be `>= 1`.
+  `AccessPolicyConfigurationGuard` rejects anything smaller at boot, as it already rejects bad keys, and
+  `PageRefill` rejects it with `IllegalArgumentException`. A window of `0` or less would otherwise loop forever
+  on empty pages, or reach the broker as a negative `limit`.
+- **No cursor memo and no predicate push-down.** Both are later items (ARCHITECTURE cost-control items 2 and 3, AP-19 and AP-20).
   Every refill starts at storage offset `0`.
 - **The `EntityQuery`** (filter and sort) passes to every delegate call untouched. The backend sorts the
   unfiltered set, and filtering preserves relative order.
@@ -47,22 +76,29 @@ Put the loop in a package-private, storage-agnostic class so the arithmetic can 
 a resolver or a request context. The ticket expects the bugs to be here.
 - New `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PageRefill.java` (final, static API, short
   class Javadoc). Suggested signature:
-  `static <T> Mono<PagedResult<T>> fill(int offset, int limit, int overfetchFactor, int maxScan,
-  BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit,
-  Function<PagedResult<T>, Integer> total)`.
-  `fetch` takes the storage offset and the window size. `total` derives the returned total from the first
-  delegate page (Step 3 passes `null` or that page's total).
-- The algorithm, fully reactive with no `block()` (use `Mono.expand`/recursive `flatMap`):
-  - `window = (int) min((long) limit * overfetchFactor, maxScan - scanned)`. Compute it in `long` so a huge
-    `limit` cannot overflow, and stop when the remaining scan budget is `0`.
+  `static <T> Mono<PagedResult<T>> fill(int offset, int limit, RefillBounds bounds,
+  BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit)`.
+  `RefillBounds` is a small record `(int overfetchFactor, int maxWindow, int maxScan)` whose compact constructor
+  rejects values below `1` with `IllegalArgumentException` (`MIN_BOUND = 1`). `fetch` takes the storage offset and
+  the window size. The returned total is always `null` (enforce only, see Decisions), so no `total` function.
+- New `access-policy/.../ScanBudgetExhaustedException.java` (public, `RuntimeException`): carries the
+  client's offset and limit and the budget, for the handler and the log.
+- The algorithm, fully reactive with no `block()` (use `Mono.expand`/recursive `flatMap`). Do all arithmetic in
+  `long`, so `offset + limit` and `× factor` cannot overflow:
+  - `budget = max(maxScan, limit)`.
+  - `remaining = (offset − skipped) + (limit − collected)`;
+    `window = min(max(min(remaining × factor, maxWindow), limit), budget − scanned)`, cast to `int` only after
+    the clamp.
   - Decide items **in order** (`concatMap`). Count admitted items into `skipped` until `skipped == offset`, then
     collect them until `collected == limit`. Stop deciding as soon as `limit` items are collected, so the rest
     of a window costs no PDP call.
   - After each window, `scanned += page.items().size()` and the storage offset advances by the same amount.
-    Stop when the page is full, when `page.items().size() < window` (the match set is exhausted, which also
-    covers an empty page), or when `scanned >= maxScan`.
-  - Return `new PagedResult<>(collected, offset, limit, total)` and always emit a page, an empty one too.
-    Errors from `fetch`/`admit` propagate unchanged, so `StorageException(LIST, …)` stays intact.
+    Stop and emit when `collected == limit`, or when `page.items().size() < window` (the match set is exhausted,
+    which also covers an empty page). Otherwise, if `scanned >= budget`, error with
+    `ScanBudgetExhaustedException`. Never emit a short page that is not the end of the collection.
+  - Return `new PagedResult<>(collected, offset, limit, null)` and emit a page, an empty one too, whenever the
+    collection is exhausted. Errors from `fetch`/`admit` propagate unchanged, so `StorageException(LIST, …)`
+    stays intact.
 - New `access-policy/src/test/java/org/fiware/tmforum/accesspolicy/PageRefillTest.java`, heavily
   parameterized (`@MethodSource` cartesian products, `@ParameterizedTest(name = …)`). It uses an in-memory
   collection of N ids with a hiding predicate (none, every k-th, a leading or trailing hidden block, all hidden)
@@ -73,13 +109,20 @@ a resolver or a request context. The ticket expects the bugs to be here.
   - a full page holds exactly `limit` items while permitted items remain;
   - consecutive pages are disjoint and their union is the permitted set;
   - short pages: a `fetch` that returns fewer than `window` items stops after that call, also mid-collection;
-  - a bounded number of `fetch` calls for a sparse collection, as an exact expected count
-    (`ceil(scannedNeeded / window)`) rather than a loose upper bound;
-  - `max-scan`: the summed window sizes requested never exceed `maxScan`, the last window is clamped, and the
-    returned page is the collected prefix;
+  - a bounded number of `fetch` calls, as exact expected counts from a hand-derived argument table rather than
+    a loose upper bound. Include a sparse collection, and a deep offset where sizing from the remaining
+    work matters (for example offset 5000, limit 10, factor 4, max-window 1000, all permitted: 6 calls, not 126);
+  - window sizing: every requested window is `<= maxWindow` unless the client's `limit` is larger, in which
+    case it equals `limit`; it shrinks as the remaining work shrinks; and it never drops below `limit` except
+    where the budget clamps it;
+  - scan budget: the summed window sizes requested never exceed `max(maxScan, limit)`, and the last window is
+    clamped. When the budget runs out with `collected < limit` and a full last page, the `Mono` errors with
+    `ScanBudgetExhaustedException`, also when every entity is permitted (StepVerifier). When it runs out
+    exactly as `limit` is reached, or on a short last page, a page is emitted;
   - `admit` is never called after `limit` items are collected;
-  - the returned `offset`/`limit` are the client's values, and the total is whatever `total` derived;
-  - `limit × factor` overflow (`Integer.MAX_VALUE` limit) is clamped by `maxScan`.
+  - the returned `offset`/`limit` are the client's values, and the total is `null`;
+  - `limit × factor` overflow (`Integer.MAX_VALUE` limit and offset) neither overflows nor loops;
+  - `RefillBounds` rejects `0` and a negative value for each of its three fields (parameterized).
 - Use named constants for every number, as the project requires (no magic constants).
 - Acceptance: `mvn test -pl access-policy -Dtest=PageRefillTest` is green, and no production caller exists yet.
 
@@ -87,37 +130,61 @@ a resolver or a request context. The ticket expects the bugs to be here.
 `access-policy/.../PolicyEnforcingEntityRepository.java`:
 - `findEntities(offset, limit, Class, EntityQuery, ids, types)`: read `ServerRequestContext.currentRequest()` on
   the calling thread, as `get` does. If there is no request or the class is ungoverned, call the delegate
-  unchanged. Otherwise call `PageRefill.fill(...)`:
-  - `fetch` calls the delegate's same overload with `(storageOffset, window)` and the unchanged `query`, `ids` and `types`;
+  unchanged. Both modes share one `admit` function:
   - `admit` takes the id from `policyCarriers.idOf(entity)` and runs
     `decide(entity, resourceType(id, entity.getClass()), id, subject).map(d -> admits(d, method, type, id, subject))`.
     An entity without an id is **dropped**, because it fails closed, and that is logged at `WARN` with its
     class only. Observe mode still admits it, through `admits` with an `entityUnrenderable`-style decision;
-  - `total` is `null` in `enforce` and the first page's `totalCount()` in `observe` (see Decisions);
   - the subject is `SubjectResolutionFilter.subjectOf(request).orElse(Subject.ANONYMOUS)`, as in `get`.
+  - `observe`: one delegate call with the client's `offset`/`limit` and the unchanged `query`, `ids` and `types`.
+    Run `admit` over its items in order (`concatMap`, results ignored; it only logs), then return that
+    `PagedResult` as is, total included.
+  - `enforce`: `PageRefill.fill(offset, limit, bounds, fetch, admit)`, where `fetch` calls the delegate's same
+    overload with `(storageOffset, window)` and the unchanged `query`, `ids` and `types`.
 - `findEntities(offset, limit, entityType, Class, EntityQuery)`: route it through the refilling full overload
   (`findEntities(offset, limit, entityClass, query, null, entityType)`), so the logic exists only once.
 - `findEntitiesPolymorphic(...)`: if there is no request, or none of the classes `typeToClass` yields for the
   comma-separated `types` is governed, call the delegate unchanged. Otherwise refill. An item whose
   **runtime class** is ungoverned is admitted without a decision. It must not reach `decide`, because there
-  `ResolvedPolicies.NONE` would apply `default-decision: deny` to a type that `get` never governs.
-- Read `properties.getOverfetchFactor()`/`getMaxScan()` once per call.
-- Javadoc: drop "and so do lists until AP-12" from the class comment and say that lists are refilled. In
-  `AccessPolicyProperties`, widen `maxScan` to "Maximum number of entities one list request reads from storage, to
-  refill a page or compute an exact total". Update the `(AP-12)` remark on the renderer line in `decide` only if
+  `ResolvedPolicies.NONE` would apply `default-decision: deny` to a type that `get` never governs. Observe
+  is handled as in the full overload: one delegate call, returned unchanged.
+- Build `RefillBounds` from `properties.getOverfetchFactor()`/`getMaxWindow()`/`getMaxScan()` once per call.
+- Javadoc: drop "and so do lists until AP-12" from the class comment and say that lists are refilled in
+  `enforce` and only logged in `observe`. Update the `(AP-12)` remark on the renderer line in `decide` only if
   it is wrong now. Keep the file's tab indentation and sparse comments.
+
+`access-policy/.../AccessPolicyProperties.java` and `AccessPolicyConfigurationGuard.java`:
+- Add `maxWindow` (`DEFAULT_MAX_WINDOW = 1000`, Javadoc: "Largest window one storage call may request,
+  so it stays within the backend's page cap. Never applied below the client's `limit`.").
+- Widen `maxScan` to "Maximum number of entities one list request reads from storage, to refill a page or compute
+  an exact total. A refill that runs out of it fails rather than return a truncated page."
+- Guard: add `max-window` to `TYPED_KEYS` as `Integer`, and reject `max-scan`, `overfetch-factor` and `max-window`
+  below `MIN_POSITIVE = 1` at boot with the existing `invalid(key, raw, "must be at least 1")`.
+- `AccessPolicyPropertiesTest`: extend `defaultsAreApplied` and `validValuesAreBound` with `max-window`, and
+  `invalidValuesFailStartup` with `0` and `-1` for each of the three keys plus a non-integer `max-window`.
+
+`common/.../exception/ScanBudgetExhaustedExceptionHandler.java`: a new `ExceptionHandler` mapping the
+exception to `400` with `ErrorDetails` (see Decisions). It carries `@Requires(classes = ScanBudgetExhaustedException.class)`
+like `StorageExceptionHandler`. Add a unit test for the status and the body.
+
+`doc/access-policies/ARCHITECTURE.md`: add `max-window: 1000` to the configuration example next to
+`overfetch-factor`, and one sentence in cost-control item 1 that the window is sized from the remaining work and
+capped by `max-window`.
 - `PolicyEnforcingEntityRepositoryTest`: add parameterized list cases for both overloads and the polymorphic one:
   - a list outside a request passes through, identical to the delegate result;
   - an ungoverned class passes through with the delegate's total;
   - an enforced list drops denied entities and returns a `null` total, with the client's offset and limit;
-  - observe mode returns the delegate's page and total and logs `OBSERVED_DENIAL`;
+  - observe mode calls the delegate exactly once with the client's `offset`/`limit`, returns its `PagedResult`
+    unchanged (same items, same total), and logs `OBSERVED_DENIAL` for each denied item it returned;
   - a polymorphic list with an ungoverned item under `default-decision: deny` keeps that item;
   - an id-less governed entity is dropped in enforce and kept in observe;
-  - the window passed to the delegate is `limit × overfetch-factor`;
+  - in enforce, the first window passed to the delegate is
+    `max(min((offset + limit) × overfetch-factor, max-window), limit)`;
+  - an exhausted scan budget surfaces as `ScanBudgetExhaustedException`;
   - the query, ids and types are passed through untouched.
 - `product-catalog/.../storage/PolicyEnforcingEntityRepositoryContractIT`: the existing
   `listOfTheGovernedTypeEmitsAnEmptyPage` must stay green. Update its comment only if it now reads wrongly.
-- Acceptance: `mvn test -pl access-policy` is green, and
+- Acceptance: `mvn test -pl access-policy,common` is green, and
   `mvn integration-test -pl product-catalog -Dit.test='AccessPolicy*IT,PolicyEnforcingEntityRepositoryContractIT' -DskipTests` is green.
 
 ### Step 4: `AccessPolicyPaginationIT`, the body half of UC-12
@@ -137,11 +204,24 @@ terms, and `StubPolicyDecisionPoint` per uid+identity rules. It runs on every ba
     For the past-the-end case, note in a comment that a non-null total will make `PaginationFilter.isPartial`
     return `206`, and that AP-13 must handle it.
 - Identity A, permitted by every policy, pages the same filter and sees all N.
+- Broker page cap: identity B lists with a `limit` whose `limit × overfetch-factor` exceeds `1000`
+  (for example `LIMIT_ABOVE_BROKER_CAP = 300`, so the uncapped window would be 1200). The list answers `200` with the whole permitted
+  set on every backend. Before writing the plan's `DEFAULT_MAX_WINDOW` into code, confirm on the k3s Orion-LD and
+  Scorpio that `limit=1001` is rejected and `limit=1000` is accepted. If either cap differs, use the lower one as
+  the default and correct the Decisions entry.
+- Scan budget: a second, small `AccessPolicyScanBudgetIT` (same setup, plus
+  `@Property(name = "access-policy.max-scan", value = …)` set below the fixture size, as a named constant) asserts
+  that a page needing more than the budget answers `400` with the handler's `ErrorDetails`, and that the first
+  page within the budget still answers `200`.
 - Sort preservation is asserted on PostgreSQL only. With a `sort` parameter (as `ListQueryIT` uses it), the
   concatenated permitted pages equal the permitted subsequence of the unfiltered sorted list (identity A's
   pages). Gate it the way `ListQueryIT` does (`environment.getActiveNames().contains(POSTGRESQL_ENVIRONMENT)`
   with an assumption), and add a comment citing `KnownDeviation.SORT_IS_IGNORED` for Orion-LD and Scorpio.
-- Acceptance: `mvn integration-test -pl product-catalog -Dit.test=AccessPolicyPaginationIT -DskipTests` is green on
-  the default broker and with `-Dbroker=postgresql`.
-- Docs: in `doc/access-policies/TICKETS.md` AP-13, add one line saying that AP-12 returns a `null` total for a
-  refilled list, and that the past-the-end `206` must be handled there.
+- Acceptance: `mvn integration-test -pl product-catalog -Dit.test='AccessPolicyPaginationIT,AccessPolicyScanBudgetIT' -DskipTests`
+  is green on the default broker, with `-Dbroker=scorpio`, and with `-Dbroker=postgresql`.
+- Docs, `doc/access-policies/TICKETS.md`:
+  - AP-13: one line saying that AP-12 returns a `null` total for a refilled list, and that the past-the-end
+    `206` must be handled there.
+  - AP-12: one line recording the known deviation. A page that starts past about `max-scan` storage entities
+    answers `400` (`ScanBudgetExhaustedException`), even when everything is permitted, and `observe` does not refill.
+  - AP-19 (cursor memo): one line saying that it is what lifts that deviation for sequential paging.
