@@ -734,10 +734,10 @@ caller sees it**, or say nothing at all — never something unverified.
   `omit` is the only way to get no total — which also means `exact`'s scan-and-decide replaces a query
   the backend could have answered in one shot, and is the strongest argument for
   [AP-20](#ap-20--predicate-push-down).
-* AP-12 returns a `null` total for every refilled list, and this ticket brings the total back. Once it does, a
-  page at or past the permitted count makes `PaginationFilter.isPartial` answer `206` instead of `200`. This
-  ticket decides which status is correct and tests it (see
-  `AccessPolicyPaginationIT.pagePastThePermittedCountIsEmpty`).
+* AP-12 returns a `null` total for every refilled list, and this ticket brings the total back. A page at or past
+  the permitted count answers `206` with `X-Total-Count` set to the permitted count, as an ungoverned list past
+  its end does, so the status does not reveal the filtering and `PaginationFilter` stays unchanged. Pinned by
+  `AccessPolicyPaginationIT.pagePastThePermittedCountIsEmpty`.
 
 **Acceptance criteria.**
 * `exact` over 100 offerings with 40 hidden yields `X-Total-Count: 60`, a `last` link inside the 60

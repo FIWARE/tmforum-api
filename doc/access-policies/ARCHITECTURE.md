@@ -443,18 +443,22 @@ unchanged, total included. It decides at most `max-scan` items of that page, and
 the page and logs one `WARN` with the count left undecided. `observe` never answers `400` or `503`.
 
 **`X-Total-Count`.** An exact total means deciding the whole match set, not one page.
-Not implemented yet: until AP-13, a refilled list always behaves as `omit` below.
 
 | `access-policy.total-count` | Behaviour |
 |---|---|
-| `exact` (default) | scan and decide the match set, bounded by `max-scan`; `PagedResult.totalCount` becomes the permitted count, so `X-Total-Count`, `last` and the `206` status are all correct. Above the bound, degrade to `omit` |
+| `exact` (default) | scan and decide the match set, bounded by `max-scan`; `PagedResult.totalCount` becomes the permitted count, so `X-Total-Count`, `last` and the `206` status are all correct. When the storage reports a total above `max-scan`, or the collection outgrows the budget while it is counted, degrade to `omit`. When the storage reports no total, the total stays `null` |
 | `omit` | pass `null` as the total. `PaginationFilter` then omits `X-Total-Count` and `last`, keeps the status at `200`, and infers `next` from `returnedCount == limit` — which stays correct precisely because pages are refilled |
 | `upstream` | pass the broker's unfiltered total through. **Leaks the size of the hidden set** and produces links into it; offered only for a client that cannot cope without a total |
 
 `exact` is defensible because of deduplication: scanning the default `max-scan` of 2 000 offerings that
 share six policies costs six PDP calls and 2 000 cached in-memory evaluations, not 2 000 round trips.
 Raising `max-scan` raises that cost linearly. When the broker
-reports no total at all, there is nothing to correct and the result stays `null` as it does today.
+reports no total at all, there is nothing to correct and the result stays `null`, with no extra scan.
+The counting scan shares the page's `max-scan` budget and never answers `400`: that stays reserved for a
+page that cannot be filled. A page at or past the permitted count answers `206` with `X-Total-Count` set to
+the permitted count, as an ungoverned list past its end does, so the status does not reveal the filtering.
+An unpaged list (no `limit`) has no client page: it reports the storage's total under `upstream`, and
+`null` otherwise. `observe` returns the storage's page and total unchanged in every mode.
 
 ## Writes: ordering and quoting
 
@@ -543,7 +547,7 @@ one's decision.
 | `max-window` | `1000` | the largest page one storage call asks for. Orion-LD and Scorpio reject a `limit` above 1000, so keep it at or below that on a broker; PostgreSQL has no cap and can take more. Never applied below the client's `limit` |
 | `mode` | `enforce` | `observe` asks the PDP as `enforce` does for reads by id; for a list, only over the one page it returns (see [Scan budget and load bound](#scan-budget-and-load-bound-enforce-mode)), logs each would-be drop at `INFO` and filters nothing — how to measure a policy's impact before it bites |
 | `derive-catalog-visibility` | `false` | the upward rule costs an extra query |
-| `total-count` | `exact` | **Not applied yet.** Until AP-13, every list of a governed type omits `X-Total-Count` and the `last` link and answers `200`, whatever this is set to. Planned: correct headers by default, degrading to `omit` past `max-scan`. |
+| `total-count` | `exact` | What an enforced list of a governed type reports as its total. `exact`: the permitted count, so `X-Total-Count`, `last` and `206` are correct, degrading to `omit` when the storage reports more than `max-scan` or no total. `omit`: no `X-Total-Count`, no `last`, `200`. `upstream`: the storage's unfiltered total, leaking the size of the hidden set. A page at or past the permitted count answers `206` under `exact`. See *`X-Total-Count`* above. |
 
 A denied read answers **`404`**, never `403`: the existence of a restricted entity is itself
 information ([C7](./ANALYSIS.md#constraints-that-shape-any-solution)). A denied **order** answers
@@ -600,7 +604,7 @@ access-policy:
   mode: enforce                 # enforce | observe
   default-decision: allow       # allow | deny
   derive-catalog-visibility: false
-  total-count: exact            # exact | omit | upstream; not applied until AP-13, lists omit X-Total-Count
+  total-count: exact            # exact | omit | upstream
   max-scan: 2000                # storage entities one list request may read; a page needing more answers 400
   overfetch-factor: 4           # window = remaining work × this, so sparse collections need fewer round trips
   max-window: 1000              # largest storage page; Orion-LD and Scorpio reject a limit above 1000, PostgreSQL has no cap

@@ -9,6 +9,7 @@ import jakarta.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
 import org.fiware.tmforum.storage.EntityRepository;
 import org.fiware.tmforum.storage.PagedResult;
 import org.fiware.tmforum.storage.StorageAdapter;
@@ -261,9 +262,11 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private <T> Mono<PagedResult<T>> enforced(Integer offset, Integer limit,
 			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit) {
 		if (limit == null) {
-			// unpaged, or the backend's default page: there is no client page to refill
+			// unpaged, or the backend's default page: there is no client page to refill, and no count to correct
+			boolean upstream = properties.getTotalCount() == TotalCount.UPSTREAM;
 			return fetch.apply(offset, null).flatMap(page -> PageRefill.admitted(page.items(), admit).collectList()
-					.map(items -> new PagedResult<>(items, page.offset(), page.limit(), null)));
+					.map(items -> new PagedResult<>(items, page.offset(), page.limit(),
+							upstream ? page.totalCount() : null)));
 		}
 		PageRefill.RefillBounds bounds = new PageRefill.RefillBounds(properties.getOverfetchFactor(),
 				properties.getMaxWindow(), properties.getMaxScan());
