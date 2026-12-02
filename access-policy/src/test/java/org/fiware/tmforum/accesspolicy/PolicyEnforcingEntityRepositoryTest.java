@@ -648,6 +648,8 @@ class PolicyEnforcingEntityRepositoryTest {
 	private static final Duration BLOCK_TIMEOUT = Duration.ofSeconds(10);
 	private static final long RENDER_DELAY_MILLIS = 20;
 	private static final Offering ID_LESS = new Offering(null);
+	/** Listed through a client's {@code type} filter into a class its id's type segment does not map. */
+	private static final Offering FOREIGN_TYPED = new Offering("urn:ngsi-ld:product-specification:hidden");
 	private static final Function<String, Class<? extends Object>> POLYMORPHIC_TYPE_TO_CLASS = type -> Offering.class;
 
 	private static final ListCall FIND_ENTITIES = new ListCall("findEntities",
@@ -731,9 +733,14 @@ class PolicyEnforcingEntityRepositoryTest {
 	/** Every listed offering carries one policy, which the PDP denies for the {@link #DENIED_MARKER} ids. */
 	private void governsListedOfferings() {
 		rendersWith(new RecordingView(entity -> 0L));
-		when(policyCarriers.idOf(any())).thenAnswer(invocation -> invocation.getArgument(0) instanceof Offering offering
-				&& offering.id() != null ? new PolicyCarriers.ListedId(URI.create(offering.id()), null)
-				: new PolicyCarriers.ListedId(null, PolicyCarriers.NO_ID));
+		when(policyCarriers.idOf(any())).thenAnswer(invocation -> {
+			if (invocation.getArgument(0) == FOREIGN_TYPED) {
+				return new PolicyCarriers.ListedId(null, PolicyCarriers.FOREIGN_TYPE);
+			}
+			return invocation.getArgument(0) instanceof Offering offering && offering.id() != null
+					? new PolicyCarriers.ListedId(URI.create(offering.id()), null)
+					: new PolicyCarriers.ListedId(null, PolicyCarriers.NO_ID);
+		});
 		when(policyResolver.resolve(any(), any(), eq(PolicyScope.CATALOG))).thenAnswer(invocation -> Mono.just(
 				new ResolvedPolicies(Map.of(denied(invocation.getArgument(0)) ? DENIED_UID : ALLOWED_UID,
 						FIRST_POLICY), List.of())));
@@ -871,13 +878,19 @@ class PolicyEnforcingEntityRepositoryTest {
 		}
 	}
 
-	@ParameterizedTest
-	@EnumSource(Mode.class)
-	void anIdLessGovernedEntityIsNeverDecided(Mode mode) {
+	static Stream<Arguments> unusableIds() {
+		return Stream.of(Mode.values()).flatMap(mode -> Stream.of(
+				Arguments.of(mode, Named.of("an id-less entity", ID_LESS)),
+				Arguments.of(mode, Named.of("an entity whose id names another type", FOREIGN_TYPED))));
+	}
+
+	@ParameterizedTest(name = "{0}: {1}")
+	@MethodSource("unusableIds")
+	void aGovernedEntityWithoutAUsableIdIsNeverDecided(Mode mode, Offering unusable) {
 		properties.setMode(mode);
 		governsListedOfferings();
 		Object allowed = offerings(1).getFirst();
-		List<Object> stored = List.of(ID_LESS, allowed);
+		List<Object> stored = List.of(unusable, allowed);
 		stores(FIND_ENTITIES, stored);
 		AtomicReference<PagedResult<?>> page = new AtomicReference<>();
 
@@ -885,7 +898,7 @@ class PolicyEnforcingEntityRepositoryTest {
 
 		assertEquals(mode == Mode.OBSERVE ? stored : List.of(allowed), page.get().items());
 		assertEquals(List.of(allowed), recordingView.rendered);
-		verify(policyResolver, never()).resolve(same(ID_LESS), any(), any());
+		verify(policyResolver, never()).resolve(same(unusable), any(), any());
 		verify(decisionCache, times(1)).decide(any(), any(), anyString(), anyString(), any(), any());
 		assertEquals(mode == Mode.OBSERVE ? 1 : 0, logged.size());
 		logged.forEach(event -> assertTrue(event.getFormattedMessage().contains("resource "
