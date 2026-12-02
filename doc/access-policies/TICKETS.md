@@ -689,12 +689,14 @@ entities answers `400` (`ScanBudgetExhaustedException`), even when everything is
 [AP-19](#ap-19--the-cursor-memo). A match set that ends exactly at the budget is not affected: a one-entity
 probe detects the end and answers `200`. The budget does not grow with the client's `limit`: a `limit` above
 `max-scan` is served only when the match set ends within it. `observe` does not refill, so it pages exactly as
-with the feature off.
+with the feature off. A `type` filter naming a type outside the endpoint's own answers `400`, since storage would
+map it into the endpoint's class and the policy would see an ungoverned entity. More than
+`max-concurrent-lists` decided lists in flight answer `503`.
 
 **Residual risk.** Whether a request answers `400` or `200` past the end of the permitted set tells whether the
 whole match set, hidden entities included, exceeds `max-scan`. A caller who can create entities matching a
 filter can pad it to exactly `max-scan` and learn whether, and with repeated padding how many, hidden
-entities match. This is expensive at the default `10000` and cheaper with a lower `max-scan`; response timing
+entities match. This is expensive at the default `2000` and cheaper with a lower `max-scan`; response timing
 carries a weaker form of the same signal. [AP-19](#ap-19--the-cursor-memo) and
 [AP-20](#ap-20--predicate-push-down) reduce it.
 

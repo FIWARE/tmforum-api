@@ -8,6 +8,7 @@ import org.fiware.tmforum.common.configuration.GeneralProperties;
 import org.fiware.tmforum.common.exception.TmForumException;
 import org.fiware.tmforum.common.exception.TmForumExceptionReason;
 import org.fiware.tmforum.common.querying.MyPojo;
+import org.fiware.tmforum.common.querying.ParsedQuery;
 import org.fiware.tmforum.common.notification.EntityEventPublisher;
 import org.fiware.tmforum.common.querying.QueryParser;
 import org.fiware.tmforum.storage.PagedResult;
@@ -41,8 +42,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -50,6 +53,8 @@ import static org.mockito.Mockito.when;
 class AbstractApiControllerTest {
 
 	private static final String LIST_TYPE = "my-pojo";
+	private static final String POLYMORPHIC_TYPES = LIST_TYPE + ",my-sub-pojo";
+	private static final String FOREIGN_TYPE = "product-offering";
 	private static final String COLOR_VALUE = "Red";
 	private static final String COLOR_FILTER = "color=" + COLOR_VALUE;
 	private static final AttributePath COLOR_PATH = new AttributePath(List.of("color"), true);
@@ -184,6 +189,68 @@ class AbstractApiControllerTest {
 		});
 
 		verify(repository).findEntitiesPolymorphic(any(), any(), eq(LIST_TYPE), eq(expected), any(), any());
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("provideNarrowingTypes")
+	public void listsPassATypeFilterThatNarrowsTheEndpointTypes(String message, String typeFilter) {
+		EntityRepository repository = mock(EntityRepository.class);
+		TestController controller = new TestController(parsingTypes(typeFilter), repository);
+		when(repository.findEntities(any(), any(), any(), any(), any(), any()))
+				.thenReturn(Mono.just(new PagedResult<>(List.of(), 0, 10, null)));
+		when(repository.findEntitiesPolymorphic(any(), any(), any(), any(), any(), any()))
+				.thenReturn(Mono.just(new PagedResult<>(List.of(), 0, 10, null)));
+
+		ServerRequestContext.with(HttpRequest.GET("/resource?type=" + typeFilter), () -> {
+			controller.list(0, 10, POLYMORPHIC_TYPES, MyPojo.class).block();
+			controller.listPolymorphic(0, 10, POLYMORPHIC_TYPES, MyPojo.class, type -> MyPojo.class).block();
+		});
+
+		verify(repository).findEntities(any(), any(), any(), any(), any(), eq(typeFilter));
+		verify(repository).findEntitiesPolymorphic(any(), any(), eq(typeFilter), any(), any(), any());
+	}
+
+	/**
+	 * A parser that routes the filter into {@code ParsedQuery.types()}, as it does for a class whose {@code type}
+	 * resolves to a single-segment path; the test classes resolve it to an extension attribute instead.
+	 */
+	private static QueryParser parsingTypes(String types) {
+		QueryParser parser = spy(new QueryParser(new GeneralProperties()));
+		doReturn(new ParsedQuery(null, types, null)).when(parser).parse(any(), any());
+		return parser;
+	}
+
+	private static Stream<Arguments> provideNarrowingTypes() {
+		return Stream.of(
+				Arguments.of("One of the endpoint's types may be selected.", LIST_TYPE),
+				Arguments.of("All of the endpoint's types may be selected.", POLYMORPHIC_TYPES));
+	}
+
+	/** A type outside the endpoint's would be mapped to its class and pass the access policy ungoverned (AP-12). */
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("provideWideningTypes")
+	public void listsRejectATypeFilterThatWidensTheEndpointTypes(String message, String typeFilter) {
+		EntityRepository repository = mock(EntityRepository.class);
+		TestController controller = new TestController(parsingTypes(typeFilter), repository);
+		HttpRequest<?> request = HttpRequest.GET("/resource?type=" + typeFilter);
+
+		Supplier<TmForumException> list = () -> assertThrows(TmForumException.class,
+				() -> controller.list(0, 10, POLYMORPHIC_TYPES, MyPojo.class), message);
+		Supplier<TmForumException> listPolymorphic = () -> assertThrows(TmForumException.class,
+				() -> controller.listPolymorphic(0, 10, POLYMORPHIC_TYPES, MyPojo.class, type -> MyPojo.class), message);
+
+		assertEquals(TmForumExceptionReason.INVALID_DATA, ServerRequestContext.with(request, list).getExceptionReason(),
+				message);
+		assertEquals(TmForumExceptionReason.INVALID_DATA,
+				ServerRequestContext.with(request, listPolymorphic).getExceptionReason(), message);
+		verify(repository, never()).findEntities(any(), any(), any(), any(), any(), any());
+		verify(repository, never()).findEntitiesPolymorphic(any(), any(), any(), any(), any(), any());
+	}
+
+	private static Stream<Arguments> provideWideningTypes() {
+		return Stream.of(
+				Arguments.of("A type of another endpoint is rejected.", FOREIGN_TYPE),
+				Arguments.of("A foreign type next to an own one is rejected.", LIST_TYPE + "," + FOREIGN_TYPE));
 	}
 
 	private static Stream<Arguments> provideListQueries() {

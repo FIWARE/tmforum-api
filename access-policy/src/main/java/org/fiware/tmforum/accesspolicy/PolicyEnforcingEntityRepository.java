@@ -20,8 +20,10 @@ import java.net.URI;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Has the PDP decide every {@code get} of a governed entity in a request, at scope {@code catalog}, over its own and its
@@ -57,6 +59,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private final CompositionCache compositionCache;
 	private final AccessPolicyProperties properties;
 	private final PolicyResourceRenderer renderer;
+	private final AtomicInteger listsInFlight = new AtomicInteger();
 
 	public PolicyEnforcingEntityRepository(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
 			PolicyResolver policyResolver, DecisionCache decisionCache, CompositionCache compositionCache,
@@ -181,15 +184,37 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 				.filter(Objects::nonNull).anyMatch(policyCarriers::isGoverned);
 	}
 
-	/**
-	 * {@code observe} decides and logs the one page the delegate returns and keeps it as is, total included;
-	 * {@code enforce} refills, or filters the one page a null {@code limit} asks for. Called on the request thread.
-	 */
+	// called on the request thread, the only one that knows the subject
 	private <T> Mono<PagedResult<T>> list(HttpRequest<?> request, Integer offset, Integer limit,
 			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch) {
 		Subject subject = SubjectResolutionFilter.subjectOf(request).orElse(Subject.ANONYMOUS);
 		String method = request.getMethodName();
 		Function<T, Mono<Boolean>> admit = entity -> admit(entity, method, subject);
+		return withinListCapacity(() -> decidedList(offset, limit, fetch, admit));
+	}
+
+	/**
+	 * Bounds the decided lists in flight across all requests: each may read {@code max-scan} entities and ask the PDP
+	 * for every one, so one past {@code max-concurrent-lists} fails at once instead of queueing on the shared workers.
+	 */
+	private <T> Mono<T> withinListCapacity(Supplier<Mono<T>> list) {
+		return Mono.defer(() -> {
+			int capacity = properties.getMaxConcurrentLists();
+			if (listsInFlight.incrementAndGet() > capacity) {
+				listsInFlight.decrementAndGet();
+				return Mono.error(new ListCapacityExceededException(capacity));
+			}
+			// released on completion, error and cancellation alike
+			return Mono.defer(list).doFinally(signal -> listsInFlight.decrementAndGet());
+		});
+	}
+
+	/**
+	 * {@code observe} decides and logs the one page the delegate returns and keeps it as is, total included;
+	 * {@code enforce} refills, or filters the one page a null {@code limit} asks for.
+	 */
+	private <T> Mono<PagedResult<T>> decidedList(Integer offset, Integer limit,
+			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit) {
 		if (properties.getMode() == Mode.OBSERVE) {
 			return fetch.apply(offset, limit).flatMap(page -> admitted(page.items(), admit).then(Mono.just(page)));
 		}

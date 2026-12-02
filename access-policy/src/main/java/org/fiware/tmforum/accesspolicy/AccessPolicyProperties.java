@@ -19,9 +19,10 @@ public class AccessPolicyProperties {
 	 */
 	public static final String ENABLED_PROPERTY = PREFIX + ".enabled";
 
-	public static final int DEFAULT_MAX_SCAN = 10000;
+	public static final int DEFAULT_MAX_SCAN = 2000;
 	public static final int DEFAULT_OVERFETCH_FACTOR = 4;
 	public static final int DEFAULT_MAX_WINDOW = 1000;
+	public static final int DEFAULT_MAX_CONCURRENT_LISTS = 32;
 	public static final Duration DEFAULT_DECISION_TTL = Duration.ofSeconds(60);
 	public static final String DEFAULT_PDP_PATH = "/validate";
 	public static final Duration DEFAULT_PDP_TIMEOUT = Duration.ofSeconds(2);
@@ -53,10 +54,10 @@ public class AccessPolicyProperties {
 	private TotalCount totalCount = TotalCount.EXACT;
 
 	/**
-	 * Maximum number of entities one list request reads from storage, to refill a page or compute an exact total. A
-	 * refill that runs out of it fails rather than return a truncated page, whatever the client's limit. Whether a
-	 * request fails tells whether its whole match set, hidden entities included, exceeds it: a lower value sharpens
-	 * that count oracle.
+	 * Maximum number of entities one list request reads from storage, to refill a page or compute an exact total, and
+	 * so of the renders and PDP calls it makes. A refill that runs out of it fails rather than return a truncated page,
+	 * whatever the client's limit. Whether a request fails tells whether its whole match set, hidden entities
+	 * included, exceeds it: a lower value sharpens that count oracle.
 	 */
 	private int maxScan = DEFAULT_MAX_SCAN;
 
@@ -70,6 +71,12 @@ public class AccessPolicyProperties {
 	 * client's {@code limit}.
 	 */
 	private int maxWindow = DEFAULT_MAX_WINDOW;
+
+	/**
+	 * Decided lists in flight across all requests, so total list work is about this times {@code max-scan}. A list
+	 * beyond it answers {@code 503} at once rather than queue.
+	 */
+	private int maxConcurrentLists = DEFAULT_MAX_CONCURRENT_LISTS;
 
 	/**
 	 * How long a PDP decision is cached. A unit is mandatory.

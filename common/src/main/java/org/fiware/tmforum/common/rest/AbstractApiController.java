@@ -31,8 +31,10 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.fiware.tmforum.common.CommonConstants.DEFAULT_LIMIT;
@@ -43,6 +45,7 @@ import static org.fiware.tmforum.common.CommonConstants.DEFAULT_OFFSET;
 public abstract class AbstractApiController<T> {
 
 	protected static final String NO_SUCH_ENTITY = "No such entity exists.";
+	private static final String FOREIGN_TYPE_MESSAGE = "Type %s cannot be listed through this endpoint.";
 
 	protected final QueryParser queryParser;
 	protected final ReferenceValidationService validationService;
@@ -152,7 +155,29 @@ public abstract class AbstractApiController<T> {
 		if (parsedQuery == null) {
 			return new ListRequest(query, null, defaultTypes);
 		}
-		return new ListRequest(query, parsedQuery.ids(), Optional.ofNullable(parsedQuery.types()).orElse(defaultTypes));
+		return new ListRequest(query, parsedQuery.ids(), narrowTypes(parsedQuery.types(), defaultTypes));
+	}
+
+	/**
+	 * The client's {@code type} filter, which may narrow the endpoint's types but never widen them: the storage maps
+	 * every listed entity to the endpoint's class, and access policies govern a list by that class (AP-12).
+	 */
+	private static String narrowTypes(String requestedTypes, String defaultTypes) {
+		if (requestedTypes == null) {
+			return defaultTypes;
+		}
+		Set<String> listable = splitTypes(defaultTypes).collect(Collectors.toSet());
+		List<String> foreign = splitTypes(requestedTypes).filter(type -> !listable.contains(type)).toList();
+		if (!foreign.isEmpty()) {
+			throw new TmForumException(String.format(FOREIGN_TYPE_MESSAGE, String.join(QueryParser.TMFORUM_OR_VALUE,
+					foreign)), TmForumExceptionReason.INVALID_DATA);
+		}
+		return requestedTypes;
+	}
+
+	private static Stream<String> splitTypes(String types) {
+		return types == null ? Stream.empty()
+				: Arrays.stream(types.split(QueryParser.TMFORUM_OR_VALUE)).map(String::trim);
 	}
 
 	protected <R> Mono<Stream<R>> list(Integer offset, Integer limit, String type, Class<R> entityClass) {

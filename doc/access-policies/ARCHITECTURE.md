@@ -400,6 +400,14 @@ Cost control, in the order it should be built:
    permitted. Whether a request fails tells whether its whole match set, hidden entities included,
    exceeds `max-scan`; a lower `max-scan` makes that count oracle cheaper to probe. In `observe` mode
    lists are not refilled: one storage call, as with the feature off.
+
+   **Load bound.** `max-scan` also bounds the renders and PDP calls of one request, and any caller,
+   anonymous included, can make a list spend it before the `400`. At most `max-concurrent-lists` decided
+   lists run at once across all requests; one more answers `503` at once instead of queueing on the
+   workers that `get` decisions share. That caps the work but not who gets it, so a rate limit in front
+   of the list endpoints is expected when access-policy is enabled. The client's `type` filter may only
+   narrow an endpoint's types (`400` otherwise), so a governed type cannot be listed, ungoverned,
+   through another endpoint.
 2. **Cursor memo.** Cache, per `(subject, query fingerprint)`, the storage offset at which each
    filtered offset begins, populated as a client pages forward. Sequential paging — what every UI
    does — then costs one window per page instead of rescanning from zero. A deep random `offset`
@@ -500,7 +508,8 @@ one's decision.
 | `enabled` | `false` | the feature is opt-in and its beans do not exist when off |
 | `default-decision` | `allow` | an entity no policy governs behaves as it does today; a deployment with no policies makes zero PDP calls |
 | `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. For a list that means an empty page, not an unfiltered one, or `400` once the request has read `max-scan` entities from storage |
-| `max-scan` | `10000` | bounds the storage entities one list request reads. A page that cannot be filled within it answers `400` instead of a short page, so raise it if clients page deep into large governed collections |
+| `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls. A page that cannot be filled within it answers `400` instead of a short page, so raise it if clients page deep into large governed collections |
+| `max-concurrent-lists` | `32` | bounds the decided lists in flight across all requests, so list work is at most about this × `max-scan`. One more answers `503` instead of queueing |
 | `mode` | `enforce` | `observe` asks the PDP exactly as `enforce`, logs each would-be drop at `INFO` and filters nothing — how to measure a policy's impact before it bites |
 | `derive-catalog-visibility` | `false` | the upward rule costs an extra query |
 | `total-count` | `exact` | correct headers by default; degrades to `omit` past `max-scan` |
@@ -559,9 +568,10 @@ access-policy:
   default-decision: allow       # allow | deny
   derive-catalog-visibility: false
   total-count: exact            # exact | omit | upstream
-  max-scan: 10000               # storage entities one list request may read; a page needing more answers 400
+  max-scan: 2000                # storage entities one list request may read; a page needing more answers 400
   overfetch-factor: 4           # window = remaining work × this, so sparse collections need fewer round trips
   max-window: 1000              # largest storage page; Orion-LD and Scorpio reject a limit above 1000, PostgreSQL has no cap
+  max-concurrent-lists: 32      # decided lists in flight process-wide; one more answers 503
   decision-ttl: 60s             # a unit is mandatory, a unit-less value is silently dropped
   fail-open: false
   pdp:

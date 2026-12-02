@@ -21,6 +21,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
@@ -640,6 +641,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	private static final int DENIED_EVERY = 3;
 	private static final int DENIED_REMAINDER = 1;
 	private static final int SMALL_MAX_SCAN = 2;
+	private static final int SINGLE_LIST = 1;
 	private static final int SMALL_LIMIT = 2;
 	private static final int OBSERVED_OFFSET = 1;
 	private static final int OBSERVED_LIMIT = 6;
@@ -938,6 +940,30 @@ class PolicyEnforcingEntityRepositoryTest {
 		StepVerifier.create(listAsConsumer(listCall, OFFSET, SMALL_LIMIT))
 				.expectError(ScanBudgetExhaustedException.class)
 				.verify(BLOCK_TIMEOUT);
+	}
+
+	@ParameterizedTest(name = "{0}, {1}")
+	@MethodSource("callsAndModes")
+	void aListBeyondTheCapacityIsRejectedUnreadAndItsSlotIsReleased(ListCall listCall, Mode mode) {
+		properties.setMode(mode);
+		properties.setMaxConcurrentLists(SINGLE_LIST);
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		AtomicInteger delegateCalls = new AtomicInteger();
+		// the first list hangs in storage and holds the only slot
+		when(listCall.delegateCall().apply(delegate)).thenAnswer(invocation -> delegateCalls.getAndIncrement() == 0
+				? Mono.never()
+				: serve(stored, invocation.getArgument(0), invocation.getArgument(1)));
+
+		Disposable held = listAsConsumer(listCall, OFFSET, SMALL_LIMIT).subscribe();
+		StepVerifier.create(listAsConsumer(listCall, OFFSET, SMALL_LIMIT))
+				.expectError(ListCapacityExceededException.class)
+				.verify(BLOCK_TIMEOUT);
+		assertEquals(1, delegateCalls.get(), "A rejected list must not read storage.");
+
+		held.dispose();
+		assertEquals(SMALL_LIMIT, pageAsConsumer(listCall, OFFSET, SMALL_LIMIT).items().size(),
+				"A cancelled list must release its slot.");
 	}
 
 	static Stream<Arguments> callsAndModes() {

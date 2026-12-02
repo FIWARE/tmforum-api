@@ -16,7 +16,7 @@ class ScanBudgetExhaustedExceptionHandlerTest {
 
 	private static final int OFFSET = 20000;
 	private static final int LIMIT = 10;
-	private static final int BUDGET = 10000;
+	private static final int BUDGET = 2000;
 	private static final String BAD_REQUEST = HttpStatus.BAD_REQUEST.toString();
 
 	private final ScanBudgetExhaustedExceptionHandler handler = new ScanBudgetExhaustedExceptionHandler();

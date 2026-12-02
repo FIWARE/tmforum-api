@@ -12,6 +12,7 @@ import io.micronaut.test.support.TestPropertyProvider;
 import jakarta.inject.Inject;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.StubPolicyDecisionPoint;
+import org.fiware.tmforum.common.CommonConstants;
 import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.product.ProductOffering;
@@ -76,7 +77,8 @@ public class AccessPolicyPaginationIT extends AbstractApiIT implements TestPrope
 	private static final String ID = "id";
 	private static final String POLICY_UID = "odrl:uid";
 	private static final String RESULT_COUNT_HEADER = "X-Result-Count";
-	private static final String POSTGRESQL_ENVIRONMENT = "postgresql";
+	private static final String CATEGORY_PATH = "/category";
+	private static final String TYPE = "type";
 
 	/** Keeps the lists clear of other tests' offerings. */
 	private final String runTag = "ap12" + UUID.randomUUID().toString().replace("-", "");
@@ -183,6 +185,23 @@ public class AccessPolicyPaginationIT extends AbstractApiIT implements TestPrope
 		assertEquals(Set.copyOf(allIds), Set.copyOf(ids(page)), "A must see every offering.");
 	}
 
+	/**
+	 * Storage maps every listed document into the endpoint's class, so offerings listed through the ungoverned
+	 * category endpoint would pass the policy undecided. Either the filter is an attribute filter or it is rejected.
+	 */
+	@Test
+	public void aForeignTypeFilterCannotListHiddenOfferings() throws Exception {
+		HttpResponse<String> page = callAndCatch(() -> httpClient.toBlocking().exchange(HttpRequest.GET(CATEGORY_PATH
+				+ "?" + TYPE + "=" + ProductOffering.TYPE_PRODUCT_OFFERING + "&" + filter()).bearerAuth(TOKEN_B),
+				String.class));
+
+		if (page.getStatus() == HttpStatus.BAD_REQUEST) {
+			return;
+		}
+		assertEquals(HttpStatus.OK, page.getStatus(), page.body());
+		assertTrue(ids(page).stream().noneMatch(allIds::contains), "No offering may be listed as a category.");
+	}
+
 	/** The uncapped window would be 1200, which Orion-LD rejects with 400 and Scorpio with 403. */
 	@Test
 	public void windowStaysWithinTheBrokerPageCap() throws Exception {
@@ -200,7 +219,7 @@ public class AccessPolicyPaginationIT extends AbstractApiIT implements TestPrope
 	 */
 	@Test
 	public void refillKeepsTheSortOrder() throws Exception {
-		assumeTrue(environment.getActiveNames().contains(POSTGRESQL_ENVIRONMENT), "Only PostgreSQL sorts.");
+		assumeTrue(environment.getActiveNames().contains(CommonConstants.POSTGRESQL_ENVIRONMENT), "Only PostgreSQL sorts.");
 		String sorted = filter() + "&sort=" + SORT_BY_NAME_DESCENDING;
 		List<String> expected = ids(list(TOKEN_A, sorted + "&limit=" + OFFERING_COUNT)).stream()
 				.filter(id -> !deniedToB.contains(id))
