@@ -46,8 +46,9 @@ feature off. Neither `AbstractApiController` nor `PaginationFilter` changes.
   `limit`, so a request that works today keeps working.
 - **`max-window`, a backend page cap.** New `access-policy.max-window`, default `1000`
   (`DEFAULT_MAX_WINDOW`). Orion-LD and Scorpio both cap the NGSI-LD `limit` at 1000 by default (Orion-LD rejects a
-  larger one with 400; Scorpio's `scorpio.entity.max-limit` defaults to 1000). Step 4 verifies this against
-  the k3s brokers. A request above the cap would fail only because access-policy is on. A backend that
+  larger one with 400; Scorpio's `scorpio.entity.max-limit` defaults to 1000). Step 4 verified this against
+  the k3s images: `limit=1000` is accepted by both, and `limit=1001` is rejected by Orion-LD 1.9.0 with `400` and
+  by Scorpio 5.0.3 with `403 TooManyResults`. Neither truncates. A request above the cap would fail only because access-policy is on. A backend that
   silently truncated instead would make `items < window` look like the end of the collection. PostgreSQL has
   no cap, so an operator can raise the value there. A client `limit` above the cap is sent unchanged, as today.
 - **Scan budget exhausted.** `max-scan` counts entities read from the delegate per request. The effective
