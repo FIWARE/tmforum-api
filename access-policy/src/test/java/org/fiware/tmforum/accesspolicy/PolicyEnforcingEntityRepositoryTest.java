@@ -7,6 +7,7 @@ import ch.qos.logback.core.read.ListAppender;
 import io.micronaut.http.HttpMethod;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.context.ServerRequestContext;
+import io.micronaut.http.server.util.HttpClientAddressResolver;
 import io.micronaut.json.JsonMapper;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
@@ -62,6 +63,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -88,6 +90,10 @@ class PolicyEnforcingEntityRepositoryTest {
 	private static final Subject CONSUMER = Subject.of("did:web:consumer", Map.of(), Instant.EPOCH,
 			TestTokens.UNVALIDATED_TOKEN);
 	private static final String PATH = "/productOffering/" + ID;
+	private static final String CLIENT_ADDRESS_HEADER = "X-Forwarded-For";
+	/** Stands in for Micronaut's resolver, which reads this header when the server is configured to. */
+	private static final HttpClientAddressResolver CLIENT_ADDRESS = request -> request.getHeaders()
+			.get(CLIENT_ADDRESS_HEADER);
 	private static final Offering ENTITY = new Offering(ID.toString());
 	private static final Integer OFFSET = 0;
 	private static final Integer LIMIT = 10;
@@ -162,7 +168,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		when(views.find(Offering.class)).thenReturn(Optional.of(new OfferingView()));
 		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver, decisionCache,
 				compositionCache, properties,
-				new PolicyResourceRenderer(JSON_MAPPER, views));
+				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS);
 		when(delegate.get(ID, Offering.class)).thenReturn(Mono.just(ENTITY));
 		when(policyCarriers.isGoverned(Offering.class)).thenReturn(true);
 	}
@@ -507,7 +513,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		when(views.find(Offering.class)).thenReturn(view);
 		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver, decisionCache,
 				compositionCache, properties,
-				new PolicyResourceRenderer(jsonMapper, views));
+				new PolicyResourceRenderer(jsonMapper, views), CLIENT_ADDRESS);
 		carries(FIRST_UID, FIRST_POLICY);
 
 		expect(getAsConsumer(), false);
@@ -547,7 +553,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		PolicyCarriers carriers = new PolicyCarriers(List.of(new PolicyResolverTest.NodeCarrier()));
 		repository = new PolicyEnforcingEntityRepository(delegate, carriers,
 				new PolicyResolver(delegate, carriers, compositionCache), decisionCache, compositionCache, properties,
-				new PolicyResourceRenderer(JSON_MAPPER, views));
+				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS);
 		decides(ROOT_UID, true);
 		decides(CHILD_UID, childPermitted);
 
@@ -628,7 +634,8 @@ class PolicyEnforcingEntityRepositoryTest {
 		when(cacheManager.getCache(CompositionCache.CACHE_NAME).async().invalidate(any()))
 				.thenReturn(CompletableFuture.failedFuture(new IllegalStateException("cache down")));
 		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver, decisionCache,
-				new CompositionCache(cacheManager), properties, new PolicyResourceRenderer(JSON_MAPPER, views));
+				new CompositionCache(cacheManager), properties, new PolicyResourceRenderer(JSON_MAPPER, views),
+				CLIENT_ADDRESS);
 		AtomicInteger writes = new AtomicInteger();
 		when(write.apply(delegate)).thenReturn(Mono.fromRunnable(writes::incrementAndGet));
 
@@ -662,6 +669,9 @@ class PolicyEnforcingEntityRepositoryTest {
 	/** Listed through a client's {@code type} filter into a class its id's type segment does not map. */
 	private static final Offering FOREIGN_TYPED = new Offering("urn:ngsi-ld:product-specification:hidden");
 	private static final Function<String, Class<? extends Object>> POLYMORPHIC_TYPE_TO_CLASS = type -> Offering.class;
+	private static final String PDP_TIMEOUT = "PDP timed out";
+	private static final String FIRST_ADDRESS = "192.0.2.1";
+	private static final String SECOND_ADDRESS = "192.0.2.2";
 
 	private static final ListCall FIND_ENTITIES = new ListCall("findEntities",
 			(r, o, l) -> r.findEntities(o, l, Offering.class, QUERY, IDS, TYPES),
@@ -1008,6 +1018,72 @@ class PolicyEnforcingEntityRepositoryTest {
 			PagedResult<?> page = asSubject(OTHER_CONSUMER,
 					() -> listCall.client().invoke(repository, OFFSET, SMALL_LIMIT)).block(BLOCK_TIMEOUT);
 			assertEquals(SMALL_LIMIT, page.items().size());
+		} finally {
+			held.dispose();
+		}
+	}
+
+	static Stream<Arguments> pdpOutages() {
+		// mode, fail-open, and whether the list ends at the outage
+		return listCalls().flatMap(call -> Stream.of(
+				Arguments.of(call, Mode.ENFORCE, false, true),
+				Arguments.of(call, Mode.ENFORCE, true, false),
+				Arguments.of(call, Mode.OBSERVE, false, false)));
+	}
+
+	@ParameterizedTest(name = "{0}, {1}, fail-open {2} -> ends {3}")
+	@MethodSource("pdpOutages")
+	void aPdpOutageEndsAnEnforcedListAtOnce(ListCall listCall, Mode mode, boolean failOpen, boolean ends) {
+		properties.setMode(mode);
+		properties.setFailOpen(failOpen);
+		governsListedOfferings();
+		when(decisionCache.decide(anyString(), any(), anyString(), anyString(), any(), any()))
+				.thenAnswer(invocation -> Mono.just(AccessDecision.failure(invocation.getArgument(0), PDP_TIMEOUT,
+						failOpen)));
+		stores(listCall, offerings(STORED));
+
+		if (ends) {
+			StepVerifier.create(listAsConsumer(listCall, OFFSET, SMALL_LIMIT))
+					.expectError(PolicyDecisionPointUnavailableException.class)
+					.verify(BLOCK_TIMEOUT);
+			assertEquals(1, fetches.size(), "An outage must not scan on to the next window.");
+			// decisions already in flight when the first failure arrives may still complete
+			verify(decisionCache, atMost(PageRefill.DECISION_CONCURRENCY))
+					.decide(anyString(), any(), anyString(), anyString(), any(), any());
+		} else {
+			assertEquals(SMALL_LIMIT, pageAsConsumer(listCall, OFFSET, SMALL_LIMIT).items().size());
+		}
+	}
+
+	private Mono<? extends PagedResult<?>> listAnonymouslyFrom(ListCall listCall, String address) {
+		Supplier<Mono<? extends PagedResult<?>>> list = () -> listCall.client().invoke(repository, OFFSET, SMALL_LIMIT);
+		return ServerRequestContext.with(HttpRequest.GET(PATH).header(CLIENT_ADDRESS_HEADER, address)
+				.setAttribute(SubjectResolutionFilter.SUBJECT_ATTR, Subject.ANONYMOUS), list);
+	}
+
+	static Stream<Arguments> anonymousAddresses() {
+		return listCalls().flatMap(call -> Stream.of(Arguments.of(call, FIRST_ADDRESS, false),
+				Arguments.of(call, SECOND_ADDRESS, true)));
+	}
+
+	@ParameterizedTest(name = "{0}, then from {1} -> listed {2}")
+	@MethodSource("anonymousAddresses")
+	void anonymousListsHoldTheSubjectCapPerClientAddress(ListCall listCall, String secondAddress, boolean listed) {
+		properties.setMaxConcurrentListsPerSubject(SINGLE_LIST);
+		governsListedOfferings();
+		firstListHangs(listCall, offerings(STORED));
+
+		Disposable held = listAnonymouslyFrom(listCall, FIRST_ADDRESS).subscribe();
+		try {
+			if (listed) {
+				assertEquals(SMALL_LIMIT, listAnonymouslyFrom(listCall, secondAddress).block(BLOCK_TIMEOUT).items()
+						.size());
+			} else {
+				StepVerifier.create(listAnonymouslyFrom(listCall, secondAddress))
+						.expectErrorSatisfies(error -> assertEquals(ListSlots.SUBJECT_CAPACITY_PROPERTY,
+								((ListCapacityExceededException) error).property()))
+						.verify(BLOCK_TIMEOUT);
+			}
 		} finally {
 			held.dispose();
 		}

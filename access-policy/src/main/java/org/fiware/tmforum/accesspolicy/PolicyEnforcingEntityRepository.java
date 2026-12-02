@@ -4,6 +4,7 @@ import io.micronaut.context.annotation.Primary;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.context.ServerRequestContext;
+import io.micronaut.http.server.util.HttpClientAddressResolver;
 import jakarta.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
@@ -44,6 +45,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private static final String NGSI_LD_ID_PREFIX = "urn:ngsi-ld:";
 	private static final char ID_SEPARATOR = ':';
 	private static final String ANONYMOUS_IDENTITY = "anonymous";
+	// keeps an anonymous address apart from an identity of the same text in the slot map
+	private static final String ANONYMOUS_SLOT_PREFIX = "anonymous@";
 	private static final String ABSENT_ID = "absent";
 	private static final String TYPE_SEPARATOR = ",";
 	// the adapters read a null offset as the first entity
@@ -65,11 +68,13 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private final CompositionCache compositionCache;
 	private final AccessPolicyProperties properties;
 	private final PolicyResourceRenderer renderer;
+	private final HttpClientAddressResolver clientAddressResolver;
 	private final ListSlots listSlots = new ListSlots();
 
 	public PolicyEnforcingEntityRepository(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
 			PolicyResolver policyResolver, DecisionCache decisionCache, CompositionCache compositionCache,
-			AccessPolicyProperties properties, PolicyResourceRenderer renderer) {
+			AccessPolicyProperties properties, PolicyResourceRenderer renderer,
+			HttpClientAddressResolver clientAddressResolver) {
 		this.delegate = delegate;
 		this.policyCarriers = policyCarriers;
 		this.policyResolver = policyResolver;
@@ -77,6 +82,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		this.compositionCache = compositionCache;
 		this.properties = properties;
 		this.renderer = renderer;
+		this.clientAddressResolver = clientAddressResolver;
 	}
 
 	/** The undecorated adapter, exposed so the wiring can be asserted on a running context. */
@@ -119,6 +125,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	/** The entity's single outcome: the default, an unrenderable entity, or the first denial, else the last permit. */
 	Mono<AccessDecision> decide(Object entity, String type, URI id, Subject subject) {
 		return policyResolver.resolve(entity, id, PolicyScope.CATALOG)
+				// the composition walk may complete on the adapter's I/O thread, and the render below may block
+				.publishOn(Schedulers.boundedElastic())
 				.flatMap(resolved -> decide(resolved, entity, type, id, subject));
 	}
 
@@ -130,7 +138,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		ValidationRequest.Resource resource;
 		try {
 			// once per entity, shared by every carried policy; synchronous and may load a @schemaLocation schema, so
-			// list callers run decide on boundedElastic
+			// decide publishes it on boundedElastic
 			resource = new ValidationRequest.Resource(type, id.toString(), renderer.render(entity));
 		} catch (EntityUnrenderableException e) {
 			return Mono.just(AccessDecision.entityUnrenderable(e.getMessage()));
@@ -195,7 +203,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch) {
 		Subject subject = SubjectResolutionFilter.subjectOf(request).orElse(Subject.ANONYMOUS);
 		String method = request.getMethodName();
-		String slotKey = subject.isAnonymous() ? ANONYMOUS_IDENTITY : subject.identity();
+		String slotKey = subject.isAnonymous() ? anonymousSlotKey(request) : subject.identity();
 		AtomicInteger unusable = new AtomicInteger();
 		Function<T, Mono<Boolean>> admit = entity -> admit(entity, method, subject, unusable);
 		Mono<PagedResult<T>> listed = properties.getMode() == Mode.OBSERVE
@@ -211,6 +219,14 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		};
 		return listed.doOnSuccess(page -> warnUnusable.run()).doOnError(e -> warnUnusable.run())
 				.doOnCancel(warnUnusable);
+	}
+
+	/**
+	 * Keys an anonymous list by client address, so one anonymous client cannot hold every anonymous caller's slots.
+	 * The address is as trustworthy as the proxy that sets its header; without one, all anonymous lists share a key.
+	 */
+	private String anonymousSlotKey(HttpRequest<?> request) {
+		return ANONYMOUS_SLOT_PREFIX + Objects.toString(clientAddressResolver.resolve(request), ANONYMOUS_IDENTITY);
 	}
 
 	/**
@@ -275,10 +291,24 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 					subject));
 		}
 		String type = resourceType(id, entityClass);
-		// rendering is synchronous and may block on a schema load, and the delegate may emit on the event loop
+		// the delegate may emit on the event loop: keep the resolver's synchronous part off it, too
 		return Mono.defer(() -> decide(entity, type, id, subject))
 				.subscribeOn(Schedulers.boundedElastic())
-				.map(decision -> admits(decision, method, type, id, subject));
+				.map(decision -> {
+					failOnPdpOutage(decision);
+					return admits(decision, method, type, id, subject);
+				});
+	}
+
+	/**
+	 * Ends an enforced list at a PDP call without a verdict: every further entity would cost its own failing call, as
+	 * failures are never cached. With {@code fail-open} it permits, and {@code observe} only logs, so neither ends.
+	 */
+	private void failOnPdpOutage(AccessDecision decision) {
+		if (decision.source() == AccessDecision.Source.PDP_FAILURE && !decision.permitted()
+				&& properties.getMode() == Mode.ENFORCE) {
+			throw new PolicyDecisionPointUnavailableException(decision.policyUid(), decision.reason());
+		}
 	}
 
 	@Override

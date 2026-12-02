@@ -4,7 +4,8 @@ The work needed to build what [ARCHITECTURE.md](./ARCHITECTURE.md) proposes, cut
 each be built, reviewed and merged on their own. Ticket numbers are stable; phases are the ones in
 [ARCHITECTURE.md § Rollout](./ARCHITECTURE.md#rollout).
 
-> :construction: **Status: proposal.** Nothing here is implemented. The tickets were written against
+> :construction: **Status: in progress.** The tickets are implemented one by one; the code is the reference for
+> what has shipped. The tickets were written against
 > `9d309bf2` and **re-validated against `origin/ticket-88/work` at `9b4a6b00`**, which is the base the
 > feature will actually be built on. Six of them exist because the design as written does not compile
 > against it — see [Blocking design corrections](#blocking-design-corrections).
@@ -695,14 +696,21 @@ at most `max-scan` items of its page, only while a list slot is free, and never 
 naming a type outside the endpoint's own answers `400`, in every deployment, since storage would map it into the
 endpoint's class; `QueryParser` currently reads `type` as an extension-attribute filter, so the check is not
 reached today. More than `max-concurrent-lists` decided lists in flight, or `max-concurrent-lists-per-subject`
-for one identity, answer `503` with `Retry-After`. A rate limit in front of the list endpoints is required when
+for one identity (anonymous callers: per client address), answer `503` with `Retry-After`. So does an enforced
+list whose PDP call gets no verdict, unless `fail-open` is set: it ends there instead of asking a failing PDP once
+per entity. A rate limit in front of the list endpoints is required when
 access-policy is enabled, since the caps bound work per identity, not the number of identities.
 
 **Residual risk.** Whether a request answers `400` or `200` past the end of the permitted set tells whether the
-whole match set, hidden entities included, exceeds `max-scan`. A caller who can create entities matching a
-filter can pad it to exactly `max-scan` and learn whether, and with repeated padding how many, hidden
-entities match. This is expensive at the default `2000` and cheaper with a lower `max-scan`; response timing
-carries a weaker form of the same signal. [AP-19](#ap-19--the-cursor-memo) and
+whole match set, hidden entities included, exceeds `max-scan`. On a governed collection larger than `max-scan`
+this needs **no write access**: a read-only caller pages the permitted entities under a filter to learn their
+count P, requests `offset=P`, and sweeps a range bound (`.gt`/`.lt`) until the answer flips, which gives the
+number of hidden matches; ANDing a further predicate (a name, a `relatedParty` id) then tells whether a hidden
+entity with that attribute exists, the existence a `404` hides. A caller who can create matching entities can
+pad any smaller collection the same way. The probe is cheaper with a lower `max-scan`; response timing carries
+a weaker form of the same signal. The `400` body does not name the budget (only the `WARN` log does), so it
+has to be calibrated. This is still strictly less than the lists leaked before AP-12. It is an accepted risk
+that the maintainer has to confirm, until [AP-19](#ap-19--the-cursor-memo) and
 [AP-20](#ap-20--predicate-push-down) reduce it.
 
 ---

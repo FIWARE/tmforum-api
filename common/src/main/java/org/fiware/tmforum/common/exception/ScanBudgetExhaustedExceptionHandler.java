@@ -21,9 +21,9 @@ import org.fiware.tmforum.accesspolicy.ScanBudgetExhaustedException;
 public class ScanBudgetExhaustedExceptionHandler
 		implements ExceptionHandler<ScanBudgetExhaustedException, HttpResponse<ErrorDetails>> {
 
-	/** The {@code ErrorDetails.message} format, filled with offset, limit and budget. */
+	/** The {@code ErrorDetails.message} format, filled with offset and limit; the budget would calibrate a count probe. */
 	public static final String MESSAGE = "The page at offset %d, limit %d could not be filled within the access-policy "
-			+ "scan budget of %d entities. Narrow the filter, or use a smaller offset or limit.";
+			+ "scan budget. Narrow the filter, or use a smaller offset or limit.";
 	private static final String LOG_MESSAGE = "Scan budget of {} entities exhausted for {} at offset {}, limit {}; "
 			+ "raise access-policy.max-scan if such pages must be served.";
 	private static final String UNKNOWN_PATH = "a list outside a request";
@@ -34,7 +34,7 @@ public class ScanBudgetExhaustedExceptionHandler
 				exception.offset(), exception.limit());
 		return HttpResponse.status(HttpStatus.BAD_REQUEST).body(new ErrorDetails(HttpStatus.BAD_REQUEST.toString(),
 				HttpStatus.BAD_REQUEST.getReason(),
-				String.format(MESSAGE, exception.offset(), exception.limit(), exception.budget()),
+				String.format(MESSAGE, exception.offset(), exception.limit()),
 				HttpStatus.BAD_REQUEST.toString(),
 				null));
 	}

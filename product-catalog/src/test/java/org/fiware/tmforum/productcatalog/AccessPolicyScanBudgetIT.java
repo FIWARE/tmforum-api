@@ -116,7 +116,7 @@ public class AccessPolicyScanBudgetIT extends AbstractApiIT implements TestPrope
 		String body = page.getBody(String.class).orElse("");
 		assertEquals(HttpStatus.BAD_REQUEST, page.getStatus(), body);
 		ErrorDetails details = jsonMapper.readValue(body, ErrorDetails.class);
-		assertEquals(String.format(ScanBudgetExhaustedExceptionHandler.MESSAGE, DEEP_OFFSET, LIMIT, MAX_SCAN),
+		assertEquals(String.format(ScanBudgetExhaustedExceptionHandler.MESSAGE, DEEP_OFFSET, LIMIT),
 				details.message(), "The error must tell the caller why the page was not served.");
 	}
 

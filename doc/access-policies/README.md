@@ -4,8 +4,8 @@ Design documentation for an **optional** filter in `tmforum-api` that decides, p
 the calling subject may see or order it — from ODRL policies the entities already carry, with the
 decision delegated to an external Policy Decision Point.
 
-> :construction: **Status: in progress.** Parts are implemented, ticket by ticket; [TICKETS.md](./TICKETS.md)
-> says which. This folder is the analysis, the architecture and the use cases the implementation has to satisfy.
+> :construction: **Status: in progress.** Parts are implemented, ticket by ticket ([TICKETS.md](./TICKETS.md));
+> the code is the reference for what has shipped. This folder is the analysis, the architecture and the use cases the implementation has to satisfy.
 
 ## Where this comes from
 
@@ -63,10 +63,7 @@ from a bearer token, a decorator around the
 [`EntityReadRepository`](../../storage-api/src/main/java/org/fiware/tmforum/storage/EntityReadRepository.java)
 storage port that filters what the port returns, and a client for the Policy Decision Point. With
 `access-policy.enabled` unset, `@Requires` keeps every one of those beans out of the context and the
-APIs behave as they did before, with one exception that applies to every deployment: a list request whose
-`type` filter names a type the endpoint does not serve answers `400` instead of listing those entities under the
-endpoint's type. `QueryParser` currently reads `type` as an extension-attribute filter, so that check is not
-reached yet. With the feature on, a `GET` of a restricted entity answers `404`, a
+APIs behave exactly as they did before. With the feature on, a `GET` of a restricted entity answers `404`, a
 list omits it and still returns a full page (correct counts follow with AP-13), and a `ProductOrder` referencing it
 is refused with `403` before anything is written.
 
@@ -78,3 +75,7 @@ is refused with `403` before anything is written.
 * **Callers must forward the end user's token.** A caller acting on a user's behalf that sends no
   token is, to this filter, anonymous. See
   [ARCHITECTURE.md § Identity](./ARCHITECTURE.md#identity-who-is-calling).
+* **A rate limit in front of the list endpoints.** In `enforce`, one list request may read, render and
+  decide up to `max-scan` entities, and the list caps bound requests in flight per identity, not the
+  number of identities. See
+  [ARCHITECTURE.md § Scan budget and load bound](./ARCHITECTURE.md#scan-budget-and-load-bound-enforce-mode).

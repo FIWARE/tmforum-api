@@ -80,7 +80,7 @@ public class AccessPolicyProperties {
 	private int maxConcurrentLists = DEFAULT_MAX_CONCURRENT_LISTS;
 
 	/**
-	 * Decided lists in flight per identity, anonymous callers counting as one, so a single caller cannot take every
+	 * Decided lists in flight per identity, anonymous callers per client address, so a single caller cannot take every
 	 * slot of {@code max-concurrent-lists}.
 	 */
 	private int maxConcurrentListsPerSubject = DEFAULT_MAX_CONCURRENT_LISTS_PER_SUBJECT;

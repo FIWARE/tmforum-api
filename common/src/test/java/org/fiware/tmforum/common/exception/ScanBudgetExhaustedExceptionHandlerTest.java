@@ -35,7 +35,7 @@ class ScanBudgetExhaustedExceptionHandlerTest {
 
 		assertEquals(HttpStatus.BAD_REQUEST, response.getStatus(), message);
 		assertEquals(new ErrorDetails(BAD_REQUEST, HttpStatus.BAD_REQUEST.getReason(),
-						String.format(ScanBudgetExhaustedExceptionHandler.MESSAGE, OFFSET, LIMIT, BUDGET), BAD_REQUEST,
+						String.format(ScanBudgetExhaustedExceptionHandler.MESSAGE, OFFSET, LIMIT), BAD_REQUEST,
 						null),
 				response.body(), message);
 	}

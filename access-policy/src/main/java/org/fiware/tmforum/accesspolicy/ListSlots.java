@@ -4,8 +4,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Admission of decided lists: a process-wide cap, and a per-subject one so a single caller, anonymous callers counted
- * as one, cannot take every slot. Thread-safe; a slot is held from {@link #acquire} until {@link #release}.
+ * Admission of decided lists: a process-wide cap, and a per-subject one so a single caller, an anonymous one keyed by
+ * client address, cannot take every slot. Thread-safe; a slot is held from {@link #acquire} until {@link #release}.
  */
 final class ListSlots {
 
