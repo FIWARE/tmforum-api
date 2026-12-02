@@ -14,6 +14,21 @@ feature off. Neither `AbstractApiController` nor `PaginationFilter` changes.
 - **Entity id for a list item.** `get` receives its id, but a listed entity does not. `access-policy` must not
   depend on `common` (enforcer rule `below-common`), so it cannot call `EntityWithId#getId`. The carrier that
   already walks the domain object exposes the id (Step 1).
+- **A list read must keep the policy, and Step 1 proves it.** `admit` decides a listed item from the object
+  `findEntities` returns, so `policyResolver.resolve` reads the carried policy from that object.
+  `AP-01_FINDINGS.md` ("Not covered") says AP-12 must not assume a list read keeps it: only reads by id were
+  tested. A lost policy resolves to `ResolvedPolicies.NONE`, and under the shipped `default-decision: allow` a
+  restricted entity would then be listed to everyone, with no error. The paths do differ: on NGSI-LD a list is
+  `queryEntities` mapped by `zipToList`, never the `entities` cache that a `get` reads through. So Step 1 adds a
+  list-read level to both policy round-trip ITs, on every run, before any code relies on it. **Fallback**, if a
+  run's list level loses a policy that its `STORE_READ` level keeps: Step 3 decides each listed item of the
+  affected class on `delegate.get(id, entityClass)`, the object `get` already decides on, and still returns the
+  listed object. An empty re-read (deleted meanwhile) drops the item. This costs one extra storage read per scanned
+  governed item, not counted against `max-scan`. The finding, the affected classes and the chosen fallback go
+  into `AP-01_FINDINGS.md` and the Step 1 commit. Failing closed for the type was rejected, because it makes a
+  governed type unlistable. If no run deviates, which this plan expects (both paths map with the same
+  `EntityVOMapper`, and PostgreSQL reads the same document), Step 3 decides on the listed object, and
+  `AP-01_FINDINGS.md` moves list reads from "Not covered" to the covered levels.
 - **Interim `total`.** AP-13 owns `total-count` (`exact`/`omit`/`upstream`). Until then a refilled list returns
   `null` as its total (the `omit` behaviour). This never leaks the size of the hidden set. `PaginationFilter`
   then leaves out `X-Total-Count` and `last`, keeps `200`, and infers `next` from `returnedCount == limit`.
@@ -60,7 +75,8 @@ feature off. Neither `AbstractApiController` nor `PaginationFilter` changes.
   per-request bound, and Step 4 amends AP-13's criterion to "paging still works for pages that start within
   `max-scan` storage entities; a deeper page answers `400` (AP-12 deviation) until AP-19". An AP-13 IT that pages a
   collection larger than `max-scan` must set `max-scan` above its fixture, or assert the `400` past it.
-  wistefan should confirm this trade-off when merging; option (a) is a small change in Step 3 if preferred.
+  wistefan should confirm this trade-off when merging. If he prefers, a separate `max-refill-scan` property
+  and guard key is a small change in Step 3 (plus the Step 4 doc lines).
 - **Decisions run concurrently, in order.** Each decision may cost a policy resolution and, on a
   `DecisionCache` miss, a PDP round trip of up to `pdp.timeout`. Strictly sequential deciding (`concatMap`) would
   make a sparse or deep request cost up to `max-scan` round trips in series. `PageRefill` therefore decides with
@@ -90,7 +106,7 @@ feature off. Neither `AbstractApiController` nor `PaginationFilter` changes.
 
 ## Steps
 
-### Step 1: Expose the entity id through `PolicyCarrier`
+### Step 1: Expose the entity id through `PolicyCarrier`, and prove list reads keep the policy
 List items need an id for `decide(entity, type, id, subject)` and for `resourceType(id, class)`.
 - `access-policy/.../PolicyCarrier.java`: add the abstract method `URI id(T entity)` with a one-line Javadoc. It
   returns the NGSI-LD id and must only walk the domain object. Do not give it a default, so every carrier has
@@ -103,7 +119,21 @@ List items need an id for `decide(entity, type, id, subject)` and for `resourceT
   and its anonymous carrier, `PolicyResolverTest.NodeCarrier`/`BrokenCarrier`, and
   `PolicyEnforcingEntityRepositoryContextTest.WiringNodeCarrier`.
 - `PolicyCarriersTest`: add a parameterized `idOf` case for each empty outcome and one present outcome.
-- Acceptance: `mvn test -pl access-policy,product-shared-models,service-shared-models -am` is green. No behaviour change.
+- List-read levels (see Decisions, "A list read must keep the policy"): in
+  `product-catalog/.../ProductOfferingPolicyRoundTripIT` (ProductOffering and ProductSpecification) and
+  `service-catalog/.../ServiceSpecificationPolicyRoundTripIT`, add `LIST_READ` and `POLYMORPHIC_LIST_READ` to
+  `Level`. After the `STORE_READ` check, read the created entity through the port with
+  `entityReadRepository.findEntities(0, 1, domainClass, null, id, type)` and with
+  `findEntitiesPolymorphic(0, 1, type, null, id, t -> domainClass)`, assert exactly one item, and run the same
+  probes on it. Expect both levels on `ALL_RUNS` (the list never reads the `entities` cache, so there is no cached
+  list level). Their expected outcome is the case's `STORE_READ` outcome, including its per-run deviations, so a
+  list that loses more than a `get` fails the IT. A run-specific lossy shape is pinned through the existing
+  `OBSERVED_FORMAT` run-and-level files.
+- `doc/access-policies/AP-01_FINDINGS.md`: record the list-read result per run, and remove list reads from
+  "Not covered", or record the deviation and the fallback chosen for it.
+- Acceptance: `mvn test -pl access-policy,product-shared-models,service-shared-models -am` is green. No behaviour
+  change. `mvn integration-test -pl product-catalog,service-catalog -Dit.test='*PolicyRoundTripIT' -DskipTests` is
+  green with the default broker, `-Dbroker=scorpio`, `-Dbroker=postgresql` and `-Dcache=redis`.
 
 ### Step 2: `PageRefill`, the pure refill arithmetic, with `PageRefillTest`
 Put the loop in a package-private, storage-agnostic class so the arithmetic can be unit-tested without a PDP,
@@ -136,6 +166,10 @@ a resolver or a request context. The ticket expects the bugs to be here.
   - Return `new PagedResult<>(collected, offset, limit, null)` and emit a page, an empty one too, whenever the
     collection is exhausted. Errors from `fetch`/`admit` propagate unchanged, so `StorageException(LIST, …)`
     stays intact.
+  - The class Javadoc says that the bounds count `fetch` calls, not backend round trips. On NGSI-LD each window
+    is a `queryEntities` with `count=true`, and an empty page at a storage offset above `0` (the probe, or a
+    last window past the end) makes `NgsiLdEntityRepository.totalCount` send one more count query. Relationship
+    resolution in `zipToList` may add reads per item.
 - New `access-policy/src/test/java/org/fiware/tmforum/accesspolicy/PageRefillTest.java`, heavily
   parameterized (`@MethodSource` cartesian products, `@ParameterizedTest(name = …)`). It uses an in-memory
   collection of N ids with a hiding predicate (none, every k-th, a leading or trailing hidden block, all hidden)
@@ -178,8 +212,14 @@ a resolver or a request context. The ticket expects the bugs to be here.
   unchanged. Both modes share one `admit` function:
   - `admit` takes the id from `policyCarriers.idOf(entity)` and runs
     `decide(entity, resourceType(id, entity.getClass()), id, subject).map(d -> admits(d, method, type, id, subject))`.
-    An entity without an id is **dropped**, because it fails closed, and that is logged at `WARN` with its
-    class only. Observe mode still admits it, through `admits` with an `entityUnrenderable`-style decision;
+    If the Step 1 list levels deviate for the item's class, `decide` gets the re-read object instead (see
+    Decisions, fallback).
+  - an entity without an id never reaches `resourceType`, `policyResolver.resolve` or `decide`, since all three
+    need the id (`resourceType` calls `id.toString()`). Its type is `entity.getClass().getSimpleName()` and its
+    decision is `AccessDecision.entityUnrenderable(MISSING_ID_REASON)` (a named constant). It is logged at `WARN`
+    with its class only, then passed to `admits` with a null id like any other decision: enforce drops it (fails
+    closed), observe admits it and logs `OBSERVED_DENIAL`. `admits` logs the id as
+    `Objects.toString(id, ABSENT_ID)` (`ABSENT_ID = "absent"`), so a null id never throws;
   - the subject is `SubjectResolutionFilter.subjectOf(request).orElse(Subject.ANONYMOUS)`, as in `get`.
   - each decision runs as `Mono.defer(() -> decide(...)).subscribeOn(Schedulers.boundedElastic())` (see
     Decisions, "Rendering runs off the event loop"). An ungoverned polymorphic item is admitted without the
@@ -189,7 +229,9 @@ a resolver or a request context. The ticket expects the bugs to be here.
     only logs), then return that
     `PagedResult` as is, total included.
   - `enforce`: `PageRefill.fill(offset, limit, bounds, fetch, admit)`, where `fetch` calls the delegate's same
-    overload with `(storageOffset, window)` and the unchanged `query`, `ids` and `types`.
+    overload with `(storageOffset, window)` and the unchanged `query`, `ids` and `types`. The delegate still asks
+    for a count on every window (see Step 2), whose result `PageRefill` discards. Turning it off would need a
+    port change and is left to AP-13, which owns the total.
 - `findEntities(offset, limit, entityType, Class, EntityQuery)`: route it through the refilling full overload
   (`findEntities(offset, limit, entityClass, query, null, entityType)`), so the logic exists only once.
 - `findEntitiesPolymorphic(...)`: if there is no request, or none of the classes `typeToClass` yields for the
@@ -231,7 +273,9 @@ capped by `max-window`.
   - observe mode calls the delegate exactly once with the client's `offset`/`limit`, returns its `PagedResult`
     unchanged (same items, same total), and logs `OBSERVED_DENIAL` for each denied item it returned;
   - a polymorphic list with an ungoverned item under `default-decision: deny` keeps that item;
-  - an id-less governed entity is dropped in enforce and kept in observe;
+  - an id-less governed entity is dropped in enforce and kept in observe; in both modes the renderer, the
+    resolver and the PDP stub are never called for it, and in observe `OBSERVED_DENIAL` is logged with its
+    simple class name as the type and `absent` as the id;
   - in enforce, the first window passed to the delegate is
     `max(min((offset + limit) × overfetch-factor, max-window), limit)`;
   - an exhausted scan budget surfaces as `ScanBudgetExhaustedException`;
