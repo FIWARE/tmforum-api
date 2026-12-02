@@ -170,6 +170,11 @@ class PolicyEnforcingEntityRepositoryContextTest {
 		}
 
 		@Override
+		public boolean hasOwnType(WiringNode entity, URI id) {
+			return true;
+		}
+
+		@Override
 		public List<CarriedPolicy> carriedPolicies(WiringNode entity) {
 			return entity.policies().stream().map(policy -> new CarriedPolicy("accessPolicy", policy)).toList();
 		}

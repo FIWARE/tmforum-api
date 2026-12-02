@@ -15,6 +15,12 @@ public interface PolicyCarrier<T> {
 	/** {@code entity}'s NGSI-LD id, so a listed entity can be decided; must only walk the domain object. */
 	URI id(T entity);
 
+	/**
+	 * Whether {@code id}'s NGSI-LD type segment is one that {@code entity}'s class maps. False catches a document a
+	 * client's {@code type} filter listed into another class, which must not be decided as that class.
+	 */
+	boolean hasOwnType(T entity, URI id);
+
 	/** Every raw policy on {@code entity}, at any scope, in a stable order. */
 	List<CarriedPolicy> carriedPolicies(T entity);
 

@@ -29,7 +29,7 @@ public class ScanBudgetExhaustedException extends RuntimeException {
 		return limit;
 	}
 
-	/** The effective budget, {@code max(max-scan, limit)} entities read from storage. */
+	/** The budget, {@code max-scan} entities read from storage. */
 	public int budget() {
 		return budget;
 	}

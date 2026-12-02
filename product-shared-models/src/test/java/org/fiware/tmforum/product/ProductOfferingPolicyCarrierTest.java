@@ -15,6 +15,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -45,6 +46,7 @@ class ProductOfferingPolicyCarrierTest {
 			{"@context": {"odrl": "http://www.w3.org/ns/odrl/2/", "dspace": "https://w3id.org/dspace/2024/1/"},
 			 "odrl:permission": {"dspace:scope": "catalog", "odrl:action": {"@id": "odrl:read"}}}""";
 	private static final String STRING_VALUE = "not a policy";
+	private static final String PLAIN_ID = "plain-id";
 
 	static Stream<Arguments> offerings() {
 		JsonNode uc1Term = uc1Term();
@@ -135,5 +137,18 @@ class ProductOfferingPolicyCarrierTest {
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}
+	}
+
+	static Stream<Arguments> typeSegments() {
+		return Stream.of(
+				Arguments.of("its own type", OFFERING_ID, true),
+				Arguments.of("another type", SPECIFICATION_ID, false),
+				Arguments.of("no type segment", PLAIN_ID, false));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("typeSegments")
+	void hasOwnTypeOnlyForItsTypeSegment(String description, String id, boolean expected) {
+		assertEquals(expected, CARRIER.hasOwnType(new ProductOffering(OFFERING_ID), URI.create(id)));
 	}
 }

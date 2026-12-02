@@ -383,15 +383,27 @@ delegate returns a short page (the match set is exhausted). It then returns
 
 Cost control, in the order it should be built:
 
-1. **Window size.** Fetch `limit × overfetchFactor` per delegate call rather than `limit`, so a
+1. **Window size.** Fetch `limit × overfetch-factor` per delegate call rather than `limit`, so a
    sparsely-permitted collection costs round trips proportional to the hidden fraction, not to the
    number of items. Each window is sized from the work still remaining (offset still to skip plus items
-   still to collect) × `overfetchFactor`, capped by `max-window` (the backend's page cap) but never below
-   the client's `limit`.
+   still to collect) × `overfetch-factor`, capped by `max-window` (the backend's page cap) but never below
+   the client's `limit`, unless the scan budget left is smaller.
+
+   **Scan budget.** One list request reads at most `max-scan` entities from storage, whatever the
+   client's `limit`. If that budget runs out before the page is full and the match set continues, the
+   request answers `400` with an `ErrorDetails` body asking the caller to narrow the filter or use a
+   smaller offset, and a `WARN` log names the path, offset, limit and budget. A short page is never
+   returned, because with no total a client would read it as the last page. If the match set ends
+   exactly at the budget, a one-entity probe detects this and the page is served with `200`. As a
+   result, a page that starts past about `max-scan` storage entities, or a `limit` above `max-scan` on a
+   longer match set, is unreachable until the cursor memo (item 2) exists, even when every entity is
+   permitted. Whether a request fails tells whether its whole match set, hidden entities included,
+   exceeds `max-scan`; a lower `max-scan` makes that count oracle cheaper to probe. In `observe` mode
+   lists are not refilled: one storage call, as with the feature off.
 2. **Cursor memo.** Cache, per `(subject, query fingerprint)`, the storage offset at which each
    filtered offset begins, populated as a client pages forward. Sequential paging — what every UI
    does — then costs one window per page instead of rescanning from zero. A deep random `offset`
-   without a memo entry is the expensive case, and `maxScan` bounds it.
+   without a memo entry is the expensive case, and `max-scan` bounds it.
 3. **Predicate push-down.** When every governing policy for a type reduces to an attribute predicate
    (`relatedParty`, `category`, `lifecycleStatus`), translate it into the NGSI-LD query instead of
    deciding per entity, and let the broker do offset, limit and count. `QueryParser` / `QueryParams`
@@ -487,7 +499,8 @@ one's decision.
 |---|---|---|
 | `enabled` | `false` | the feature is opt-in and its beans do not exist when off |
 | `default-decision` | `allow` | an entity no policy governs behaves as it does today; a deployment with no policies makes zero PDP calls |
-| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. For a list that means an empty page, not an unfiltered one |
+| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. For a list that means an empty page, not an unfiltered one, or `400` once the request has read `max-scan` entities from storage |
+| `max-scan` | `10000` | bounds the storage entities one list request reads. A page that cannot be filled within it answers `400` instead of a short page, so raise it if clients page deep into large governed collections |
 | `mode` | `enforce` | `observe` asks the PDP exactly as `enforce`, logs each would-be drop at `INFO` and filters nothing — how to measure a policy's impact before it bites |
 | `derive-catalog-visibility` | `false` | the upward rule costs an extra query |
 | `total-count` | `exact` | correct headers by default; degrades to `omit` past `max-scan` |
@@ -546,9 +559,9 @@ access-policy:
   default-decision: allow       # allow | deny
   derive-catalog-visibility: false
   total-count: exact            # exact | omit | upstream
-  max-scan: 10000
-  overfetch-factor: 4
-  max-window: 1000
+  max-scan: 10000               # storage entities one list request may read; a page needing more answers 400
+  overfetch-factor: 4           # window = remaining work × this, so sparse collections need fewer round trips
+  max-window: 1000              # largest storage page; Orion-LD and Scorpio reject a limit above 1000, PostgreSQL has no cap
   decision-ttl: 60s             # a unit is mandatory, a unit-less value is silently dropped
   fail-open: false
   pdp:

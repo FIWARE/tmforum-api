@@ -87,6 +87,11 @@ class PolicyResolverTest {
 		}
 
 		@Override
+		public boolean hasOwnType(Node entity, URI id) {
+			return true;
+		}
+
+		@Override
 		public List<CarriedPolicy> carriedPolicies(Node entity) {
 			return IntStream.range(0, entity.policies().size())
 					.mapToObj(i -> new CarriedPolicy("accessPolicy[" + i + "]", entity.policies().get(i)))
@@ -109,6 +114,11 @@ class PolicyResolverTest {
 		@Override
 		public URI id(Broken entity) {
 			return URI.create(entity.id());
+		}
+
+		@Override
+		public boolean hasOwnType(Broken entity, URI id) {
+			return true;
 		}
 
 		@Override

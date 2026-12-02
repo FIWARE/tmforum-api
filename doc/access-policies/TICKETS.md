@@ -72,8 +72,10 @@ a typed field on `ProductOfferingTerm` or a second read, and
 [AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carry) has to be revisited before
 anything else is built.
 
-**AP-01 result:** the gate is passed. All three carriers are preserved on orion-ld, scorpio and
-postgresql, at the API and on the domain object the port returns, cached or not. AP-2 stands
+**AP-01 result:** the gate is passed. All three carriers are preserved on orion-ld and postgresql, at the
+API and on the domain object the port returns, cached or not. On scorpio the offering term comes back
+lossy (a single-element `permission` array is compacted to an object), which `ScopedPolicyResolution`
+still resolves. AP-2 stands
 unchanged and AP-07 is not blocked. The one authoring rule is that the offering term needs a
 `@schemaLocation`, which the UC-1 example now carries. See [AP-01_FINDINGS.md](./AP-01_FINDINGS.md).
 
@@ -685,7 +687,16 @@ not walked: the chain is offering → specification → service specifications.
 <a id="ap-12-known-deviation"></a>**Known deviation.** A page that starts past about `max-scan` storage
 entities answers `400` (`ScanBudgetExhaustedException`), even when everything is permitted, until
 [AP-19](#ap-19--the-cursor-memo). A match set that ends exactly at the budget is not affected: a one-entity
-probe detects the end and answers `200`. `observe` does not refill, so it pages exactly as with the feature off.
+probe detects the end and answers `200`. The budget does not grow with the client's `limit`: a `limit` above
+`max-scan` is served only when the match set ends within it. `observe` does not refill, so it pages exactly as
+with the feature off.
+
+**Residual risk.** Whether a request answers `400` or `200` past the end of the permitted set tells whether the
+whole match set, hidden entities included, exceeds `max-scan`. A caller who can create entities matching a
+filter can pad it to exactly `max-scan` and learn whether, and with repeated padding how many, hidden
+entities match. This is expensive at the default `10000` and cheaper with a lower `max-scan`; response timing
+carries a weaker form of the same signal. [AP-19](#ap-19--the-cursor-memo) and
+[AP-20](#ap-20--predicate-push-down) reduce it.
 
 ---
 
@@ -708,8 +719,10 @@ caller sees it**, or say nothing at all — never something unverified.
   `omit` is the only way to get no total — which also means `exact`'s scan-and-decide replaces a query
   the backend could have answered in one shot, and is the strongest argument for
   [AP-20](#ap-20--predicate-push-down).
-* Until this ticket, AP-12 returns a `null` total for a refilled list. Once a total is back, a page at or past
-  the permitted count makes `PaginationFilter.isPartial` answer `206`, which this ticket must handle.
+* AP-12 returns a `null` total for every refilled list, and this ticket brings the total back. Once it does, a
+  page at or past the permitted count makes `PaginationFilter.isPartial` answer `206` instead of `200`. This
+  ticket decides which status is correct and tests it (see
+  `AccessPolicyPaginationIT.pagePastThePermittedCountIsEmpty`).
 
 **Acceptance criteria.**
 * `exact` over 100 offerings with 40 hidden yields `X-Total-Count: 60`, a `last` link inside the 60

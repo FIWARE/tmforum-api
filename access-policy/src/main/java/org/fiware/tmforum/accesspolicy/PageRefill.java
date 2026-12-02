@@ -12,7 +12,9 @@ import java.util.function.Function;
 /**
  * Refills a list page so that the client's offset and limit index the admitted subsequence of the storage order.
  * The bounds count {@code fetch} calls and the entities they return, not backend round trips: on NGSI-LD an empty
- * page past storage offset 0 costs an extra count query, and relationship resolution may add reads per item.
+ * page past storage offset 0 costs an extra count query, and relationship resolution and the policy resolver's
+ * composition reads may add reads per item. {@code maxScan} is the budget whatever the client's limit, so a limit
+ * above it can only be served when the collection ends within it.
  */
 final class PageRefill {
 
@@ -84,7 +86,7 @@ final class PageRefill {
 			this.bounds = bounds;
 			this.fetch = fetch;
 			this.admit = admit;
-			this.budget = Math.max(bounds.maxScan(), limit);
+			this.budget = bounds.maxScan();
 		}
 
 		private Mono<PagedResult<T>> run() {

@@ -574,19 +574,12 @@ class PolicyEnforcingEntityRepositoryTest {
 		assertEquals(expected, PolicyEnforcingEntityRepository.resourceType(URI.create(id), Offering.class));
 	}
 
-	static Stream<Named<Function<EntityRepository, Mono<?>>>> passThroughCalls() {
-		return Stream.of(
-				Named.of("createDomainEntity", r -> r.createDomainEntity(ENTITY)));
-	}
+	@Test
+	void createPassesThroughUndecided() {
+		Mono<Void> sentinel = Mono.empty();
+		when(delegate.createDomainEntity(ENTITY)).thenReturn(sentinel);
 
-	@SuppressWarnings({"unchecked", "rawtypes"})
-	@ParameterizedTest(name = "{0}")
-	@MethodSource("passThroughCalls")
-	void delegatesUnchanged(Function<EntityRepository, Mono<?>> call) {
-		Mono sentinel = Mono.just(new Object());
-		when(call.apply(delegate)).thenReturn(sentinel);
-
-		assertSame(sentinel, asSubject(CONSUMER, () -> call.apply(repository)));
+		assertSame(sentinel, asSubject(CONSUMER, () -> repository.createDomainEntity(ENTITY)));
 
 		verifyNoInteractions(policyCarriers, policyResolver, decisionCache);
 	}
@@ -739,7 +732,8 @@ class PolicyEnforcingEntityRepositoryTest {
 	private void governsListedOfferings() {
 		rendersWith(new RecordingView(entity -> 0L));
 		when(policyCarriers.idOf(any())).thenAnswer(invocation -> invocation.getArgument(0) instanceof Offering offering
-				&& offering.id() != null ? Optional.of(URI.create(offering.id())) : Optional.empty());
+				&& offering.id() != null ? new PolicyCarriers.ListedId(URI.create(offering.id()), null)
+				: new PolicyCarriers.ListedId(null, PolicyCarriers.NO_ID));
 		when(policyResolver.resolve(any(), any(), eq(PolicyScope.CATALOG))).thenAnswer(invocation -> Mono.just(
 				new ResolvedPolicies(Map.of(denied(invocation.getArgument(0)) ? DENIED_UID : ALLOWED_UID,
 						FIRST_POLICY), List.of())));

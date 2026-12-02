@@ -12,13 +12,13 @@ import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -66,6 +66,11 @@ class PolicyCarriersTest {
 		@Override
 		public URI id(T entity) {
 			return ENTITY_ID;
+		}
+
+		@Override
+		public boolean hasOwnType(T entity, URI id) {
+			return true;
 		}
 
 		@Override
@@ -152,6 +157,11 @@ class PolicyCarriersTest {
 			public URI id(Governed entity) {
 				return ENTITY_ID;
 			}
+
+			@Override
+			public boolean hasOwnType(Governed entity, URI id) {
+				return true;
+			}
 		};
 		PolicyCarriers carriers = new PolicyCarriers(List.of(throwing));
 
@@ -161,8 +171,12 @@ class PolicyCarriersTest {
 		assertEquals(1, resolved.unreadable().size());
 	}
 
-	/** Governs {@link Governed}, carries nothing, and answers its id through {@code id}. */
-	record IdCarrier(Function<Governed, URI> id) implements PolicyCarrier<Governed> {
+	/** Governs {@link Governed}, carries nothing, and answers its id through {@code id} and its type check as given. */
+	record IdCarrier(Function<Governed, URI> id, boolean ownType) implements PolicyCarrier<Governed> {
+
+		IdCarrier(Function<Governed, URI> id) {
+			this(id, true);
+		}
 
 		@Override
 		public Class<Governed> carriedType() {
@@ -175,35 +189,50 @@ class PolicyCarriersTest {
 		}
 
 		@Override
+		public boolean hasOwnType(Governed entity, URI id) {
+			return ownType;
+		}
+
+		@Override
 		public List<CarriedPolicy> carriedPolicies(Governed entity) {
 			return List.of();
 		}
 	}
 
-	record IdCase(List<PolicyCarrier<?>> carriers, Object entity, Optional<URI> expected) {
+	/** The id {@code idOf} must answer, or the start of the reason it must give instead. */
+	record IdCase(List<PolicyCarrier<?>> carriers, Object entity, URI expectedId, String expectedReason) {
 	}
 
 	static Stream<Named<IdCase>> idCases() {
 		return Stream.of(
-				Named.of("a null entity", new IdCase(List.of(new FixedCarrier<>(Governed.class)), null,
-						Optional.empty())),
+				Named.of("a null entity", new IdCase(List.of(new FixedCarrier<>(Governed.class)), null, null,
+						PolicyCarriers.NO_ENTITY)),
 				Named.of("an ungoverned entity", new IdCase(List.of(new FixedCarrier<>(Governed.class)),
-						new Ungoverned(), Optional.empty())),
+						new Ungoverned(), null, PolicyCarriers.UNGOVERNED)),
 				Named.of("an ambiguous carrier match", new IdCase(List.of(new FixedCarrier<>(Visible.class),
-						new FixedCarrier<>(Orderable.class)), new VisibleAndOrderable(), Optional.empty())),
-				Named.of("a null id", new IdCase(List.of(new IdCarrier(entity -> null)), new Governed(),
-						Optional.empty())),
+						new FixedCarrier<>(Orderable.class)), new VisibleAndOrderable(), null, "ambiguous policy carriers")),
+				Named.of("a null id", new IdCase(List.of(new IdCarrier(entity -> null)), new Governed(), null,
+						PolicyCarriers.NO_ID)),
 				Named.of("a throwing carrier", new IdCase(List.of(new IdCarrier(entity -> {
 					throw new IllegalStateException("broken id walk");
-				})), new Governed(), Optional.empty())),
+				})), new Governed(), null, PolicyCarriers.ID_FAILED)),
+				Named.of("an id of another type", new IdCase(List.of(new IdCarrier(entity -> ENTITY_ID, false)),
+						new Governed(), null, PolicyCarriers.FOREIGN_TYPE)),
 				Named.of("a subclass", new IdCase(List.of(new FixedCarrier<>(Governed.class)), new GovernedChild(),
-						Optional.of(ENTITY_ID))));
+						ENTITY_ID, null)));
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("idCases")
 	void idOfNeverThrows(IdCase idCase) {
-		assertEquals(idCase.expected(), new PolicyCarriers(idCase.carriers()).idOf(idCase.entity()));
+		PolicyCarriers.ListedId listed = new PolicyCarriers(idCase.carriers()).idOf(idCase.entity());
+
+		assertEquals(idCase.expectedId(), listed.id());
+		if (idCase.expectedReason() == null) {
+			assertNull(listed.unusableReason());
+		} else {
+			assertTrue(listed.unusableReason().startsWith(idCase.expectedReason()), listed.unusableReason());
+		}
 	}
 
 	@Test

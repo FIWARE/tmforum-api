@@ -36,6 +36,11 @@ class PolicyCarrierTest {
 		}
 
 		@Override
+		public boolean hasOwnType(Offering entity, URI id) {
+			return true;
+		}
+
+		@Override
 		public List<CarriedPolicy> carriedPolicies(Offering entity) {
 			return walk.apply(entity);
 		}

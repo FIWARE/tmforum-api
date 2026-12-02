@@ -13,11 +13,12 @@ dropped, [AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carr
 unchanged, and [AP-07](./TICKETS.md#ap-07--the-policycarrier-spi-and-direct-policy-resolution) is
 **not blocked**.
 
-**Correction (AP-12, 2026-12).** On scorpio (`java-5.0.3`), plain and with Redis, the offering term's
-policy now comes back **lossy** at every level: Scorpio compacts the single-element `permission` array to
-an object. This already happened on the work branch before AP-12 touched the tests. The JSON-LD meaning
-is unchanged, and `ScopedPolicyResolution` still resolves it, since it accepts a rule as an object or a
-list of objects. Any other consumer that reads plain JSON must accept both shapes too. The shape is pinned in
+**Correction (2026-12).** Re-running these ITs against Scorpio `java-5.0.3`, plain and with Redis, shows
+the offering term's policy coming back **lossy** at every level, although the original AP-01 run saw it
+preserved: Scorpio compacts the single-element `permission` array to an object, independently of AP-12. The
+JSON-LD meaning is unchanged, and `ScopedPolicyResolution` still resolves it, because it accepts a rule as an
+object or as a list of objects. Any other consumer that reads the policy as plain JSON must accept both
+shapes. The observed shape is pinned in
 `offering-term-with-schema-{accessPolicy,contractPolicy}-observed-scorpio.json`.
 
 **List reads (AP-12).** A list read through the port (`findEntities`, plain and polymorphic) returns

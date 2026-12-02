@@ -26,6 +26,11 @@ public class PolicyCarriers {
 	private static final String AMBIGUOUS_CARRIERS = "ambiguous policy carriers: ";
 	private static final String NO_COMPOSITION = "the carrier returned no composition list";
 	private static final String INCOMPLETE_REFERENCE = "the carrier returned a composed reference without id or type";
+	static final String NO_ENTITY = "there is no entity";
+	static final String UNGOVERNED = "no carrier governs its class";
+	static final String NO_ID = "its carrier read no id";
+	static final String ID_FAILED = "its carrier failed to read the id: ";
+	static final String FOREIGN_TYPE = "its id names a type its class does not map";
 
 	private final List<PolicyCarrier<?>> registered;
 	private final ClassValue<List<PolicyCarrier<?>>> carriersByType;
@@ -106,24 +111,32 @@ public class PolicyCarriers {
 		return carrier.resolve(carrier.carriedType().cast(entity), scope);
 	}
 
-	/** {@code entity}'s id; empty for null, ungoverned, ambiguous, a null id or a failing carrier, never throws. */
-	public Optional<URI> idOf(Object entity) {
+	/** {@code entity}'s id if it can decide the entity, else why not; never throws. */
+	public ListedId idOf(Object entity) {
 		if (entity == null) {
-			return Optional.empty();
+			return ListedId.unusable(NO_ENTITY);
 		}
 		List<PolicyCarrier<?>> matching = carriersByType.get(entity.getClass());
-		if (matching.size() != 1) {
-			return Optional.empty();
+		if (matching.isEmpty()) {
+			return ListedId.unusable(UNGOVERNED);
+		}
+		if (matching.size() > 1) {
+			return ListedId.unusable(ambiguous(entity, matching).reason());
 		}
 		try {
-			return Optional.ofNullable(id(matching.getFirst(), entity));
+			return idOf(matching.getFirst(), entity);
 		} catch (RuntimeException e) {
-			return Optional.empty();
+			return ListedId.unusable(ID_FAILED + e);
 		}
 	}
 
-	private static <T> URI id(PolicyCarrier<T> carrier, Object entity) {
-		return carrier.id(carrier.carriedType().cast(entity));
+	private static <T> ListedId idOf(PolicyCarrier<T> carrier, Object entity) {
+		T typed = carrier.carriedType().cast(entity);
+		URI id = carrier.id(typed);
+		if (id == null) {
+			return ListedId.unusable(NO_ID);
+		}
+		return carrier.hasOwnType(typed, id) ? new ListedId(id, null) : ListedId.unusable(FOREIGN_TYPE);
 	}
 
 	/** {@code entity}'s unscoped view; {@link View#NONE} for null or ungoverned, never throws for a failing carrier. */
@@ -176,6 +189,14 @@ public class PolicyCarriers {
 
 	static UnreadablePolicy failure(PolicyCarrier<?> carrier, String reason) {
 		return new UnreadablePolicy(carrier.carriedType().getName(), null, reason);
+	}
+
+	/** A listed entity's id, or the reason it cannot decide the entity; exactly one is set. */
+	public record ListedId(URI id, String unusableReason) {
+
+		static ListedId unusable(String reason) {
+			return new ListedId(null, reason);
+		}
 	}
 
 	/** One carrier walk: its values, or empty with the {@code failure} standing in for them. */

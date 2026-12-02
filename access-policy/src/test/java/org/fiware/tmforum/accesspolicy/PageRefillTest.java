@@ -301,8 +301,10 @@ class PageRefillTest {
 						List.of(5, 5, 5, 5, PageRefill.PROBE_WINDOW), true, null),
 				new BudgetCase("last regular window clamped", 100, Hiding.ALL, 0, 5, FACTOR_THREE,
 						List.of(15, 5, PageRefill.PROBE_WINDOW), true, null),
-				new BudgetCase("limit above the budget allows one window of the limit", 100, Hiding.ALL, 0,
-						BUDGET + 10, FACTOR_ONE, List.of(BUDGET + 10, PageRefill.PROBE_WINDOW), true, null),
+				new BudgetCase("limit above the budget is clamped to it", 100, Hiding.NONE, 0, BUDGET + 10,
+						FACTOR_ONE, List.of(BUDGET, PageRefill.PROBE_WINDOW), true, null),
+				new BudgetCase("limit above the budget, collection ends within it", BUDGET - 5, Hiding.NONE, 0,
+						BUDGET + 10, FACTOR_ONE, List.of(BUDGET), false, range(0, BUDGET - 5)),
 				new BudgetCase("probe empty, offset past the permitted count", BUDGET, Hiding.NONE, BUDGET + 5, 5,
 						FACTOR_ONE, List.of(BUDGET, PageRefill.PROBE_WINDOW), true, List.of()),
 				new BudgetCase("probe empty, offset inside", BUDGET, Hiding.NONE, BUDGET - 2, 5, FACTOR_ONE,
@@ -326,7 +328,7 @@ class PageRefillTest {
 						ScanBudgetExhaustedException exhausted = (ScanBudgetExhaustedException) error;
 						assertEquals(budgetCase.offset(), exhausted.offset());
 						assertEquals(budgetCase.limit(), exhausted.limit());
-						assertEquals(Math.max(BUDGET, budgetCase.limit()), exhausted.budget());
+						assertEquals(BUDGET, exhausted.budget());
 					})
 					.verify();
 		} else {
@@ -337,7 +339,7 @@ class PageRefillTest {
 
 		assertEquals(budgetCase.windows(), storage.windows);
 		int requested = storage.windows.stream().mapToInt(Integer::intValue).sum();
-		assertTrue(requested <= Math.max(BUDGET, budgetCase.limit()) + PageRefill.PROBE_WINDOW);
+		assertTrue(requested <= BUDGET + PageRefill.PROBE_WINDOW);
 		if (budgetCase.probed()) {
 			int probedOffset = storage.offsets.getLast();
 			assertFalse(storage.decided.contains(probedOffset), "the probed entity must not be decided");

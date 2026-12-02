@@ -54,7 +54,9 @@ public class AccessPolicyProperties {
 
 	/**
 	 * Maximum number of entities one list request reads from storage, to refill a page or compute an exact total. A
-	 * refill that runs out of it fails rather than return a truncated page.
+	 * refill that runs out of it fails rather than return a truncated page, whatever the client's limit. Whether a
+	 * request fails tells whether its whole match set, hidden entities included, exceeds it: a lower value sharpens
+	 * that count oracle.
 	 */
 	private int maxScan = DEFAULT_MAX_SCAN;
 

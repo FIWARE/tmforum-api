@@ -45,8 +45,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private static final String TYPE_SEPARATOR = ",";
 	// the adapters read a null offset as the first entity
 	private static final int FIRST_OFFSET = 0;
-	static final String MISSING_ID_REASON = "the listed entity has no id";
-	private static final String MISSING_ID_LOG = "A listed {} has no id, so it is denied.";
+	private static final String UNUSABLE_ID_LOG = "The id of a listed {} cannot decide it ({}), so it is denied.";
 	// never claims, token or entity body: they may hold PII and credentials
 	static final String OBSERVED_DENIAL = "Observe mode admits a read enforce would drop: request {}, resource {} {}, "
 			+ "subject {}, source {}, policy {}, reason {}";
@@ -217,19 +216,20 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 			// ResolvedPolicies.NONE would apply default-decision: deny to it
 			return Mono.just(true);
 		}
-		Optional<URI> id = policyCarriers.idOf(entity);
-		if (id.isEmpty()) {
-			// the resource type, the resolver and the PDP all need the id: fail closed without them
+		PolicyCarriers.ListedId listed = policyCarriers.idOf(entity);
+		URI id = listed.id();
+		if (id == null) {
+			// the resource type, the resolver and the PDP all need an id of the entity's own type: fail closed
 			String type = entityClass.getSimpleName();
-			log.warn(MISSING_ID_LOG, entityClass.getName());
-			return Mono.just(admits(AccessDecision.entityUnrenderable(MISSING_ID_REASON), method, type, null,
+			log.warn(UNUSABLE_ID_LOG, entityClass.getName(), listed.unusableReason());
+			return Mono.just(admits(AccessDecision.entityUnrenderable(listed.unusableReason()), method, type, null,
 					subject));
 		}
-		String type = resourceType(id.get(), entityClass);
+		String type = resourceType(id, entityClass);
 		// rendering is synchronous and may block on a schema load, and the delegate may emit on the event loop
-		return Mono.defer(() -> decide(entity, type, id.get(), subject))
+		return Mono.defer(() -> decide(entity, type, id, subject))
 				.subscribeOn(Schedulers.boundedElastic())
-				.map(decision -> admits(decision, method, type, id.get(), subject));
+				.map(decision -> admits(decision, method, type, id, subject));
 	}
 
 	@Override
