@@ -43,9 +43,11 @@ Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PageRefill.j
 - Add an `AccessPolicyProperties.TotalCount` parameter to `PageRefill.fill(...)`, or to `RefillBounds` if that reads
   better. Implement the rules from "Decisions fixed by this plan" inside `Refill`:
   - Record the upstream total from each fetched page and keep the latest non-null one.
-  - In `EXACT`, `decide` must not stop at `limit` (`takeUntil`). Items after the one that fills the page are still
-    decided and counted, just not collected. In `OMIT`/`UPSTREAM` keep today's early stop, so no extra PDP calls
-    are made.
+  - In a counting `EXACT` (`u != null` and `u <= max-scan`), `decide` must not stop at `limit` (`takeUntil`). Items
+    after the one that fills the page are still decided and counted, just not collected. A degraded `EXACT`
+    (`u == null` or `u > max-scan`) has no count to compute and behaves exactly like `OMIT`: it keeps today's
+    `takeUntil` early stop and adds no counting phase. `OMIT`/`UPSTREAM` keep the early stop too, so none of them
+    makes extra PDP calls. `u` is only known after the first fetch, so decide this per window from the latest `u`.
   - Add a counting phase after the page is full. Use `maxWindow`-sized windows clamped to the budget left, reuse
     `admitted(...)` with `DECISION_CONCURRENCY`, and keep the probe semantics for "budget spent, collection
     continues", which leads to a `null` total.
@@ -59,9 +61,11 @@ Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PageRefill.j
   file's existing `Hiding`/`BudgetCase` style. The fake `Storage` must be able to report a total or `null`:
   - `EXACT`, total within budget: the total equals the permitted count over the whole collection, for pages at the
     start, in the middle, at the end and past the end. Every item is decided at most once.
-  - `EXACT`, `u > maxScan`: total `null`, and no fetch beyond what the page needs (assert the fetched windows).
+  - `EXACT`, `u > maxScan`: total `null`, no fetch beyond what the page needs (assert the fetched windows), and the
+    same number of PDP decisions as `OMIT` on the same storage (assert the `admit` counter).
   - `EXACT`, budget spent while counting and the probe finds more: total `null`, no error, and the page is intact.
-  - `EXACT`, `u == null`: total `null` and no counting scan.
+  - `EXACT`, `u == null`: total `null`, no counting scan (assert the fetched windows), and the same number of PDP
+    decisions as `OMIT` (assert the `admit` counter).
   - `OMIT`: total `null`. The fetched windows are identical to the AP-12 behaviour, with no extra decisions.
   - `UPSTREAM`: the total is the storage's unfiltered total, or `null` when the storage reports none.
   - The existing `ScanBudgetExhaustedException` cases still raise only when the page itself cannot be filled.
@@ -119,12 +123,22 @@ helper is needed, add it to `AccessPolicyTestSupport.java`.
   - `UPSTREAM`: `X-Total-Count: 100` and `last` at offset 95, a link into the hidden set. Comment the assertions as
     a deliberate leak check, so nobody enables the mode by accident.
   - `pagePastThePermittedCountIsEmpty`: an empty body, and `206` with `X-Total-Count: 60` under `EXACT`. `200`
-    with no total under `OMIT`. `206` with `X-Total-Count: 100` under `UPSTREAM`. Under the degraded case, assert
-    `400`, or skip with `assumeTrue` when the offset lies past `max-scan`. Rewrite the Javadoc, which currently
+    with no total under `OMIT`. `206` with `X-Total-Count: 100` under `UPSTREAM`. Under the degraded case
+    assert `400`: every offset it requests (60, 61, 160) lies past the 50 scanned entities. Rewrite the Javadoc, which currently
     says "AP-13 brings a total back".
   - Keep `permittedSubjectSeesEveryOffering`, `windowStaysWithinTheBrokerPageCap`, `refillKeepsTheSortOrder` and
-    the category test working in every case, adapting status and size expectations to the bigger fixture. If the
-    runtime grows too much, trim the `limit` values of the paging test (e.g. 5 and 7).
+    the category test working in the three non-degraded cases, adapting status and size expectations to the bigger
+    fixture. Under the degraded case (`max-scan` 50 < 100 offerings) they cannot pass as they are, so state it
+    explicitly per test:
+    - `permittedSubjectSeesEveryOffering` (`limit=OFFERING_COUNT`): the refill reads 50, collects 50 < 100 and the
+      probe finds more, so it asserts `400` (`ScanBudgetExhaustedException`), as TICKETS.md § AP-13 allows.
+    - `refillKeepsTheSortOrder`: its reference list also requests `limit=OFFERING_COUNT`, so it asserts that request
+      answers `400` and skips the order comparison (`assumeTrue` after the assertion).
+    - `windowStaysWithinTheBrokerPageCap` (`limit=300`): skipped with `assumeTrue` under the degraded case. The
+      window is clamped to the 50 budget, below `max-window`, so the test would no longer exercise the broker cap.
+    - `aTypeFilterIsAnAttributeFilterAndListsNoOfferingAsACategory`: unchanged in every case, `200` and an empty
+      body. The category endpoint is ungoverned and its filter matches nothing, so no refill or budget applies.
+    If the runtime grows too much, trim the `limit` values of the paging test (e.g. 5 and 7).
 - Run on all three storages:
   - `mvn integration-test -pl product-catalog -Dit.test=AccessPolicyPaginationIT -DskipTests`, which defaults to
     orion-ld
