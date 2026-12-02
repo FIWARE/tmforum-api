@@ -58,9 +58,15 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getTotalCount,
 						TotalCount.EXACT),
 				Arguments.of("max-scan", (Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxScan,
-						10000),
+						2000),
 				Arguments.of("overfetch-factor",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getOverfetchFactor, 4),
+				Arguments.of("max-window",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxWindow, 1000),
+				Arguments.of("max-concurrent-lists",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxConcurrentLists, 32),
+				Arguments.of("max-concurrent-lists-per-subject", (Function<AccessPolicyProperties, Object>)
+						AccessPolicyProperties::getMaxConcurrentListsPerSubject, 4),
 				Arguments.of("decision-ttl",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDecisionTtl,
 						Duration.ofSeconds(60)),
@@ -123,6 +129,14 @@ class AccessPolicyPropertiesTest {
 						TotalCount.UPSTREAM),
 				Arguments.of("max-scan", "500",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxScan, 500),
+				Arguments.of("overfetch-factor", "1",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getOverfetchFactor, 1),
+				Arguments.of("max-window", "5000",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxWindow, 5000),
+				Arguments.of("max-concurrent-lists", "4",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxConcurrentLists, 4),
+				Arguments.of("max-concurrent-lists-per-subject", "2", (Function<AccessPolicyProperties, Object>)
+						AccessPolicyProperties::getMaxConcurrentListsPerSubject, 2),
 				Arguments.of("decision-ttl", "30s",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDecisionTtl,
 						Duration.ofSeconds(30)),
@@ -165,7 +179,11 @@ class AccessPolicyPropertiesTest {
 	}
 
 	private static Stream<Arguments> invalidValues() {
-		return Stream.of(
+		Stream<Arguments> belowOne = Stream.of("max-scan", "overfetch-factor", "max-window", "max-concurrent-lists",
+				"max-concurrent-lists-per-subject")
+				.flatMap(property -> Stream.of("0", "-1")
+						.map(value -> Arguments.of(Map.of(key(property), value), property)));
+		return Stream.concat(belowOne, Stream.of(
 				Arguments.of(Map.of(key("mode"), "audit"), "mode"),
 				Arguments.of(Map.of(key("default-decision"), "permit"), "default-decision"),
 				Arguments.of(Map.of(key("total-count"), "approximate"), "total-count"),
@@ -177,10 +195,14 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("max-scan"), "many"), "max-scan"),
 				Arguments.of(Map.of(key("fail-open"), "ture"), "fail-open"),
 				Arguments.of(Map.of(key("audit.enabled"), "yes"), "audit.enabled"),
-				Arguments.of(Map.of(key("enabled"), "false", key("decision-ttl"), "60"), "decision-ttl"));
+				Arguments.of(Map.of(key("max-window"), "many"), "max-window"),
+				Arguments.of(Map.of(key("max-concurrent-lists"), "many"), "max-concurrent-lists"),
+				Arguments.of(Map.of(key("max-concurrent-lists-per-subject"), "many"),
+						"max-concurrent-lists-per-subject"),
+				Arguments.of(Map.of(key("enabled"), "false", key("decision-ttl"), "60"), "decision-ttl")));
 	}
 
-	@DisplayName("A value that does not convert fails the startup instead of falling back to the default.")
+	@DisplayName("A value that does not convert, or a refill bound below 1, fails the startup instead of falling back to the default.")
 	@ParameterizedTest(name = "{1}: {0}")
 	@MethodSource("invalidValues")
 	void invalidValuesFailStartup(Map<String, Object> configuration, String property) {

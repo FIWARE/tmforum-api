@@ -13,6 +13,7 @@ import org.fiware.ngsi.api.EntitiesApiClient;
 import org.fiware.ngsi.model.EntityVO;
 import org.fiware.tmforum.common.CommonConstants;
 import org.fiware.tmforum.common.configuration.GeneralProperties;
+import org.fiware.tmforum.common.domain.EntityWithId;
 import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.common.test.TestEntityCleaner;
@@ -22,10 +23,12 @@ import org.fiware.tmforum.product.ProductSpecification;
 import org.fiware.tmforum.product.ProductSpecificationCharacteristic;
 import org.fiware.tmforum.service.CharacteristicValueSpecification;
 import org.fiware.tmforum.storage.EntityReadRepository;
+import org.fiware.tmforum.storage.PagedResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import reactor.core.publisher.Mono;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -50,7 +53,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * AP-01: pins whether an ODRL policy on a product offering term or a product specification characteristic value
- * survives POST -> storage -> GET, and whether it is reachable on the domain object the storage port returns.
+ * survives POST -> storage -> GET, and whether it is reachable on the domain object the storage port returns, read by
+ * id and listed (AP-12 decides a listed item on the listed object).
  * Subtrees compare by {@link JsonNode#equals}: key order is ignored, array order, value types and keys are not.
  * The outcomes below were observed on orion-ld, scorpio, postgresql, orion-ld+redis and scorpio+redis.
  */
@@ -98,6 +102,8 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 	private static final String OFFERING_TERM_CHAIN = "ProductOfferingCreateVO[\\\"productOfferingTerm\\\"]";
 	private static final String PRODUCT_SPEC_CHARACTERISTIC_CHAIN =
 			"ProductSpecificationCreateVO[\\\"productSpecCharacteristic\\\"]";
+	private static final int FIRST_PAGE = 0;
+	private static final int SINGLE_ITEM = 1;
 
 	private final HttpClient httpClient;
 	private final EntityReadRepository entityReadRepository;
@@ -130,7 +136,7 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 
 	/** Where a stored policy is observed. */
 	enum Level {
-		API, STORE_READ, CACHED_READ
+		API, STORE_READ, CACHED_READ, LIST_READ, POLYMORPHIC_LIST_READ
 	}
 
 	/** What a run did to the policy at one level. */
@@ -175,9 +181,10 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 				new RoundTripCase("OFFERING_TERM_VERBATIM", PRODUCT_OFFERING_PATH, ProductOffering.class,
 						offering(verbatimTerm), termProbes, HttpStatus.BAD_REQUEST,
 						List.of(UNKNOWN_PROPERTY_REJECTION, OFFERING_TERM_CHAIN), rejected()),
+				// observed: scorpio compacts the single-element permission array of the term's policy to an object
 				new RoundTripCase("OFFERING_TERM_WITH_SCHEMA", PRODUCT_OFFERING_PATH, ProductOffering.class,
 						offering(termWithSchema), termProbes, null, null,
-						stored(Outcome.PRESERVED, Map.of())),
+						stored(Outcome.PRESERVED, Map.of(SCORPIO, Outcome.LOSSY, SCORPIO + REDIS_SUFFIX, Outcome.LOSSY))),
 				new RoundTripCase("PRODUCT_SPEC_CHARACTERISTIC_VALUE", PRODUCT_SPECIFICATION_PATH,
 						ProductSpecification.class, specification(PRODUCT_CONTAINER), specProbes, null, null,
 						stored(Outcome.PRESERVED, Map.of())),
@@ -230,7 +237,25 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 			assertNotNull(cached, "The cached entity should be readable through the port.");
 			checks.addAll(checkProbes(roundTripCase, Level.CACHED_READ, run, probe -> domainTree(probe, cached)));
 		}
+
+		// a list never reads through the entities cache, so it has no cached level
+		Class<?> domainClass = roundTripCase.domainClass();
+		String type = ((EntityWithId) stored).getType();
+		Object listed = onlyItem(entityReadRepository.findEntities(FIRST_PAGE, SINGLE_ITEM, domainClass, null, id, type),
+				Level.LIST_READ);
+		checks.addAll(checkProbes(roundTripCase, Level.LIST_READ, run, probe -> domainTree(probe, listed)));
+		Object listedPolymorphic = onlyItem(entityReadRepository.<Object>findEntitiesPolymorphic(FIRST_PAGE, SINGLE_ITEM,
+				type, null, id, listedType -> domainClass), Level.POLYMORPHIC_LIST_READ);
+		checks.addAll(checkProbes(roundTripCase, Level.POLYMORPHIC_LIST_READ, run,
+				probe -> domainTree(probe, listedPolymorphic)));
 		assertAll(checks);
+	}
+
+	private static Object onlyItem(Mono<? extends PagedResult<?>> page, Level level) {
+		PagedResult<?> listed = page.block();
+		assertNotNull(listed, "The " + level + " should answer a page.");
+		assertEquals(SINGLE_ITEM, listed.items().size(), "The " + level + " should list exactly the created entity.");
+		return listed.items().getFirst();
 	}
 
 	private List<Executable> checkProbes(RoundTripCase roundTripCase, Level level, String run,
@@ -314,6 +339,8 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 		expected.put(Level.API, everywhere(ALL_RUNS, outcome, deviatingRuns));
 		expected.put(Level.STORE_READ, everywhere(ALL_RUNS, outcome, deviatingRuns));
 		expected.put(Level.CACHED_READ, everywhere(NGSI_LD_RUNS, outcome, deviatingRuns));
+		expected.put(Level.LIST_READ, everywhere(ALL_RUNS, outcome, deviatingRuns));
+		expected.put(Level.POLYMORPHIC_LIST_READ, everywhere(ALL_RUNS, outcome, deviatingRuns));
 		return expected;
 	}
 

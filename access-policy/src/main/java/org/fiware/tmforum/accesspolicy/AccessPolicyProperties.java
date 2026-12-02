@@ -19,8 +19,11 @@ public class AccessPolicyProperties {
 	 */
 	public static final String ENABLED_PROPERTY = PREFIX + ".enabled";
 
-	public static final int DEFAULT_MAX_SCAN = 10000;
+	public static final int DEFAULT_MAX_SCAN = 2000;
 	public static final int DEFAULT_OVERFETCH_FACTOR = 4;
+	public static final int DEFAULT_MAX_WINDOW = 1000;
+	public static final int DEFAULT_MAX_CONCURRENT_LISTS = 32;
+	public static final int DEFAULT_MAX_CONCURRENT_LISTS_PER_SUBJECT = 4;
 	public static final Duration DEFAULT_DECISION_TTL = Duration.ofSeconds(60);
 	public static final String DEFAULT_PDP_PATH = "/validate";
 	public static final Duration DEFAULT_PDP_TIMEOUT = Duration.ofSeconds(2);
@@ -52,7 +55,10 @@ public class AccessPolicyProperties {
 	private TotalCount totalCount = TotalCount.EXACT;
 
 	/**
-	 * Maximum number of entities read to compute an exact total.
+	 * Maximum number of entities one list request reads from storage, to refill a page or compute an exact total, and
+	 * so of the renders and PDP calls it makes. A refill that runs out of it fails rather than return a truncated page,
+	 * whatever the client's limit. Whether a request fails tells whether its whole match set, hidden entities
+	 * included, exceeds it: a lower value sharpens that count oracle.
 	 */
 	private int maxScan = DEFAULT_MAX_SCAN;
 
@@ -62,12 +68,31 @@ public class AccessPolicyProperties {
 	private int overfetchFactor = DEFAULT_OVERFETCH_FACTOR;
 
 	/**
+	 * Largest window one storage call may request, so it stays within the backend's page cap. Never applied below the
+	 * client's {@code limit}.
+	 */
+	private int maxWindow = DEFAULT_MAX_WINDOW;
+
+	/**
+	 * Decided lists in flight across all requests, so total list work is about this times {@code max-scan}. In
+	 * {@code enforce} a list beyond it answers {@code 503} at once rather than queue; {@code observe} returns it undecided.
+	 */
+	private int maxConcurrentLists = DEFAULT_MAX_CONCURRENT_LISTS;
+
+	/**
+	 * Decided lists in flight per identity, anonymous callers per client address, so a single caller cannot take every
+	 * slot of {@code max-concurrent-lists}.
+	 */
+	private int maxConcurrentListsPerSubject = DEFAULT_MAX_CONCURRENT_LISTS_PER_SUBJECT;
+
+	/**
 	 * How long a PDP decision is cached. A unit is mandatory.
 	 */
 	private Duration decisionTtl = DEFAULT_DECISION_TTL;
 
 	/**
-	 * Whether an unreachable PDP allows. Off by default: it denies, a list answers an empty page.
+	 * Whether an unreachable PDP allows. Off by default: it denies, so a governed list answers an empty page, or
+	 * {@code 400} once it has scanned {@code max-scan} entities.
 	 */
 	private boolean failOpen = false;
 

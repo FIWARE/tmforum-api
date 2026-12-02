@@ -4,6 +4,7 @@ import io.micronaut.context.annotation.Primary;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.context.ServerRequestContext;
+import io.micronaut.http.server.util.HttpClientAddressResolver;
 import jakarta.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
@@ -14,17 +15,25 @@ import org.fiware.tmforum.storage.StorageAdapter;
 import org.fiware.tmforum.storage.query.EntityQuery;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.net.URI;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Has the PDP decide every {@code get} of a governed entity in a request, at scope {@code catalog}, over its own and its
  * composed entities' policies, which {@link PolicyResolver} reads from the adapter; a denial is an empty
  * {@code Mono}, so the controller answers the same {@code 404} as for a genuine miss, and {@code mode: observe} logs it
- * instead. A read outside a request (migration, notifications, outbox) passes through unfiltered, and so do lists
- * until AP-12. Writes pass through too: the controller gates them with this read before writing (AP-23).
+ * instead. Lists of a governed type are refilled in {@code enforce}, so offset and limit index the permitted items,
+ * and only logged in {@code observe}. A read outside a request (migration, notifications, outbox) passes through
+ * unfiltered. Writes pass through too: the controller gates them with this read before writing (AP-23).
  */
 @Slf4j
 @Singleton
@@ -36,6 +45,18 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private static final String NGSI_LD_ID_PREFIX = "urn:ngsi-ld:";
 	private static final char ID_SEPARATOR = ':';
 	private static final String ANONYMOUS_IDENTITY = "anonymous";
+	// keeps an anonymous address apart from an identity of the same text in the slot map
+	private static final String ANONYMOUS_SLOT_PREFIX = "anonymous@";
+	private static final String ABSENT_ID = "absent";
+	private static final String TYPE_SEPARATOR = ",";
+	// the adapters read a null offset as the first entity
+	private static final int FIRST_OFFSET = 0;
+	private static final String UNUSABLE_ID_LOG = "The id of a listed {} cannot decide it ({}), so it is denied.";
+	private static final String UNUSABLE_IDS_LOG = "Denied {} listed entities of {} without a usable id; DEBUG logs "
+			+ "each one's class and reason.";
+	private static final String OBSERVE_PARTIAL_LOG = "Observe leaves {} of {} listed entities undecided: past "
+			+ "access-policy.max-scan.";
+	private static final String OBSERVE_UNDECIDED_LOG = "Observe leaves {} listed entities undecided: {}";
 	// never claims, token or entity body: they may hold PII and credentials
 	static final String OBSERVED_DENIAL = "Observe mode admits a read enforce would drop: request {}, resource {} {}, "
 			+ "subject {}, source {}, policy {}, reason {}";
@@ -47,10 +68,13 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private final CompositionCache compositionCache;
 	private final AccessPolicyProperties properties;
 	private final PolicyResourceRenderer renderer;
+	private final HttpClientAddressResolver clientAddressResolver;
+	private final ListSlots listSlots = new ListSlots();
 
 	public PolicyEnforcingEntityRepository(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
 			PolicyResolver policyResolver, DecisionCache decisionCache, CompositionCache compositionCache,
-			AccessPolicyProperties properties, PolicyResourceRenderer renderer) {
+			AccessPolicyProperties properties, PolicyResourceRenderer renderer,
+			HttpClientAddressResolver clientAddressResolver) {
 		this.delegate = delegate;
 		this.policyCarriers = policyCarriers;
 		this.policyResolver = policyResolver;
@@ -58,6 +82,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		this.compositionCache = compositionCache;
 		this.properties = properties;
 		this.renderer = renderer;
+		this.clientAddressResolver = clientAddressResolver;
 	}
 
 	/** The undecorated adapter, exposed so the wiring can be asserted on a running context. */
@@ -92,7 +117,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		if (properties.getMode() != Mode.OBSERVE) {
 			return false;
 		}
-		log.info(OBSERVED_DENIAL, method, type, id, subject.isAnonymous() ? ANONYMOUS_IDENTITY : subject.identity(),
+		log.info(OBSERVED_DENIAL, method, type, Objects.toString(id, ABSENT_ID), subject.isAnonymous() ? ANONYMOUS_IDENTITY : subject.identity(),
 				decision.source(), decision.policyUid(), decision.reason());
 		return true;
 	}
@@ -100,6 +125,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	/** The entity's single outcome: the default, an unrenderable entity, or the first denial, else the last permit. */
 	Mono<AccessDecision> decide(Object entity, String type, URI id, Subject subject) {
 		return policyResolver.resolve(entity, id, PolicyScope.CATALOG)
+				// the composition walk may complete on the adapter's I/O thread, and the render below may block
+				.publishOn(Schedulers.boundedElastic())
 				.flatMap(resolved -> decide(resolved, entity, type, id, subject));
 	}
 
@@ -110,7 +137,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		}
 		ValidationRequest.Resource resource;
 		try {
-			// once per entity, shared by every carried policy; may fetch a @schemaLocation schema synchronously (AP-12)
+			// once per entity, shared by every carried policy; synchronous and may load a @schemaLocation schema, so
+			// decide publishes it on boundedElastic
 			resource = new ValidationRequest.Resource(type, id.toString(), renderer.render(entity));
 		} catch (EntityUnrenderableException e) {
 			return Mono.just(AccessDecision.entityUnrenderable(e.getMessage()));
@@ -140,19 +168,147 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	@Override
 	public <T> Mono<PagedResult<T>> findEntities(Integer offset, Integer limit, Class<T> entityClass,
 			EntityQuery query, String ids, String types) {
-		return delegate.findEntities(offset, limit, entityClass, query, ids, types);
+		Optional<HttpRequest<Object>> request = ServerRequestContext.currentRequest();
+		if (request.isEmpty() || !policyCarriers.isGoverned(entityClass)) {
+			return delegate.findEntities(offset, limit, entityClass, query, ids, types);
+		}
+		return list(request.get(), offset, limit,
+				(storageOffset, window) -> delegate.findEntities(storageOffset, window, entityClass, query, ids, types));
 	}
 
 	@Override
 	public <T> Mono<PagedResult<T>> findEntities(Integer offset, Integer limit, String entityType,
 			Class<T> entityClass, EntityQuery query) {
-		return delegate.findEntities(offset, limit, entityType, entityClass, query);
+		return findEntities(offset, limit, entityClass, query, null, entityType);
 	}
 
 	@Override
 	public <T> Mono<PagedResult<T>> findEntitiesPolymorphic(Integer offset, Integer limit, String types,
 			EntityQuery query, String ids, Function<String, Class<? extends T>> typeToClass) {
-		return delegate.findEntitiesPolymorphic(offset, limit, types, query, ids, typeToClass);
+		Optional<HttpRequest<Object>> request = ServerRequestContext.currentRequest();
+		if (request.isEmpty() || !anyGoverned(types, typeToClass)) {
+			return delegate.findEntitiesPolymorphic(offset, limit, types, query, ids, typeToClass);
+		}
+		return list(request.get(), offset, limit, (storageOffset, window) -> delegate.findEntitiesPolymorphic(
+				storageOffset, window, types, query, ids, typeToClass));
+	}
+
+	private <T> boolean anyGoverned(String types, Function<String, Class<? extends T>> typeToClass) {
+		return types != null && Arrays.stream(types.split(TYPE_SEPARATOR)).map(String::trim).map(typeToClass)
+				.filter(Objects::nonNull).anyMatch(policyCarriers::isGoverned);
+	}
+
+	// called on the request thread, the only one that knows the subject
+	private <T> Mono<PagedResult<T>> list(HttpRequest<?> request, Integer offset, Integer limit,
+			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch) {
+		Subject subject = SubjectResolutionFilter.subjectOf(request).orElse(Subject.ANONYMOUS);
+		String method = request.getMethodName();
+		String slotKey = subject.isAnonymous() ? anonymousSlotKey(request) : subject.identity();
+		AtomicInteger unusable = new AtomicInteger();
+		Function<T, Mono<Boolean>> admit = entity -> admit(entity, method, subject, unusable);
+		Mono<PagedResult<T>> listed = properties.getMode() == Mode.OBSERVE
+				? fetch.apply(offset, limit).flatMap(page -> observed(page, admit, slotKey))
+				: withinListCapacity(slotKey, () -> enforced(offset, limit, fetch, admit));
+		// one line per list, however many of its entities lack a usable id; logged before the page is passed on,
+		// since doFinally would run only after a blocking caller already has it
+		Runnable warnUnusable = () -> {
+			int count = unusable.getAndSet(0);
+			if (count > 0) {
+				log.warn(UNUSABLE_IDS_LOG, count, request.getPath());
+			}
+		};
+		return listed.doOnSuccess(page -> warnUnusable.run()).doOnError(e -> warnUnusable.run())
+				.doOnCancel(warnUnusable);
+	}
+
+	/**
+	 * Keys an anonymous list by client address, so one anonymous client cannot hold every anonymous caller's slots.
+	 * The address is as trustworthy as the proxy that sets its header; without one, all anonymous lists share a key.
+	 */
+	private String anonymousSlotKey(HttpRequest<?> request) {
+		return ANONYMOUS_SLOT_PREFIX + Objects.toString(clientAddressResolver.resolve(request), ANONYMOUS_IDENTITY);
+	}
+
+	/**
+	 * Holds a slot of {@link ListSlots} for the list, so each may read {@code max-scan} entities and ask the PDP for
+	 * every one; a list past either cap fails at once instead of queueing on the shared workers.
+	 */
+	private <T> Mono<T> withinListCapacity(String slotKey, Supplier<Mono<T>> list) {
+		// released on completion, error and cancellation alike
+		return Mono.using(() -> listSlots.acquire(slotKey, properties.getMaxConcurrentLists(),
+				properties.getMaxConcurrentListsPerSubject()), key -> Mono.defer(list), listSlots::release);
+	}
+
+	/**
+	 * Logs the would-be denials of the one page the delegate returned and returns it as is, total included. Never
+	 * fails for capacity: without a slot, or past {@code max-scan} items, the rest stays undecided.
+	 */
+	private <T> Mono<PagedResult<T>> observed(PagedResult<T> page, Function<T, Mono<Boolean>> admit, String slotKey) {
+		List<T> items = page.items();
+		int decided = Math.min(items.size(), properties.getMaxScan());
+		if (decided < items.size()) {
+			log.warn(OBSERVE_PARTIAL_LOG, items.size() - decided, items.size());
+		}
+		return withinListCapacity(slotKey, () -> PageRefill.admitted(items.subList(0, decided), admit).then())
+				.onErrorResume(ListCapacityExceededException.class, e -> {
+					log.warn(OBSERVE_UNDECIDED_LOG, items.size(), e.getMessage());
+					return Mono.empty();
+				})
+				.thenReturn(page);
+	}
+
+	/** Refills the client's page, or filters the one page a null {@code limit} asks for. */
+	private <T> Mono<PagedResult<T>> enforced(Integer offset, Integer limit,
+			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit) {
+		if (limit == null) {
+			// unpaged, or the backend's default page: there is no client page to refill
+			return fetch.apply(offset, null).flatMap(page -> PageRefill.admitted(page.items(), admit).collectList()
+					.map(items -> new PagedResult<>(items, page.offset(), page.limit(), null)));
+		}
+		PageRefill.RefillBounds bounds = new PageRefill.RefillBounds(properties.getOverfetchFactor(),
+				properties.getMaxWindow(), properties.getMaxScan());
+		return PageRefill.fill(Objects.requireNonNullElse(offset, FIRST_OFFSET), limit, bounds, fetch, admit);
+	}
+
+	/**
+	 * Decides one listed entity off the event loop. An ungoverned runtime class passes, as {@code get} never decides it.
+	 * A governed one without a usable id is denied undecided and counted in {@code unusable}.
+	 */
+	private Mono<Boolean> admit(Object entity, String method, Subject subject, AtomicInteger unusable) {
+		Class<?> entityClass = entity.getClass();
+		if (!policyCarriers.isGoverned(entityClass)) {
+			// ResolvedPolicies.NONE would apply default-decision: deny to it
+			return Mono.just(true);
+		}
+		PolicyCarriers.ListedId listed = policyCarriers.idOf(entity);
+		URI id = listed.id();
+		if (id == null) {
+			// the resource type, the resolver and the PDP all need an id of the entity's own type: fail closed
+			String type = entityClass.getSimpleName();
+			unusable.incrementAndGet();
+			log.debug(UNUSABLE_ID_LOG, entityClass.getName(), listed.unusableReason());
+			return Mono.just(admits(AccessDecision.entityUnrenderable(listed.unusableReason()), method, type, null,
+					subject));
+		}
+		String type = resourceType(id, entityClass);
+		// the delegate may emit on the event loop: keep the resolver's synchronous part off it, too
+		return Mono.defer(() -> decide(entity, type, id, subject))
+				.subscribeOn(Schedulers.boundedElastic())
+				.map(decision -> {
+					failOnPdpOutage(decision);
+					return admits(decision, method, type, id, subject);
+				});
+	}
+
+	/**
+	 * Ends an enforced list at a PDP call without a verdict: every further entity would cost its own failing call, as
+	 * failures are never cached. With {@code fail-open} it permits, and {@code observe} only logs, so neither ends.
+	 */
+	private void failOnPdpOutage(AccessDecision decision) {
+		if (decision.source() == AccessDecision.Source.PDP_FAILURE && !decision.permitted()
+				&& properties.getMode() == Mode.ENFORCE) {
+			throw new PolicyDecisionPointUnavailableException(decision.policyUid(), decision.reason());
+		}
 	}
 
 	@Override

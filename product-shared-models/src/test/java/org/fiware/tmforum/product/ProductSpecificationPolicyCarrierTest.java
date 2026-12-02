@@ -18,6 +18,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +50,7 @@ class ProductSpecificationPolicyCarrierTest {
 			{"@context": {"odrl": "http://www.w3.org/ns/odrl/2/", "dspace": "https://w3id.org/dspace/2024/1/"},
 			 "odrl:permission": {"dspace:scope": "catalog", "odrl:action": {"@id": "odrl:read"}}}""";
 	private static final String STRING_VALUE = "not a policy";
+	private static final String PLAIN_ID = "plain-id";
 
 	static Stream<Arguments> specifications() {
 		return Stream.of(
@@ -157,5 +159,18 @@ class ProductSpecificationPolicyCarrierTest {
 
 	private static Map<?, ?> uc6PolicyMap() {
 		return OBJECT_MAPPER.convertValue(uc6PolicyTree(), Map.class);
+	}
+
+	static Stream<Arguments> typeSegments() {
+		return Stream.of(
+				Arguments.of("its own type", SPECIFICATION_ID, true),
+				Arguments.of("another type", FIRST_SERVICE_ID, false),
+				Arguments.of("no type segment", PLAIN_ID, false));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("typeSegments")
+	void hasOwnTypeOnlyForItsTypeSegment(String description, String id, boolean expected) {
+		assertEquals(expected, CARRIER.hasOwnType(new ProductSpecification(SPECIFICATION_ID), URI.create(id)));
 	}
 }

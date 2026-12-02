@@ -7,9 +7,11 @@ import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.CarriedPolicy;
 import org.fiware.tmforum.accesspolicy.ComposedReference;
 import org.fiware.tmforum.accesspolicy.PolicyCarrier;
+import org.fiware.tmforum.common.mapping.IdHelper;
 import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -41,6 +43,16 @@ public class ProductOfferingPolicyCarrier implements PolicyCarrier<ProductOfferi
 	@Override
 	public Class<ProductOffering> carriedType() {
 		return ProductOffering.class;
+	}
+
+	@Override
+	public URI id(ProductOffering entity) {
+		return entity.getId();
+	}
+
+	@Override
+	public boolean hasOwnType(ProductOffering entity, URI id) {
+		return IdHelper.hasTypeSegmentOf(id, entity.getClass());
 	}
 
 	@Override

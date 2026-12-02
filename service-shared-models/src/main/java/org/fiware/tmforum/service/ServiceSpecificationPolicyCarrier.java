@@ -5,9 +5,11 @@ import jakarta.inject.Singleton;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.CarriedPolicy;
 import org.fiware.tmforum.accesspolicy.PolicyCarrier;
+import org.fiware.tmforum.common.mapping.IdHelper;
 import org.fiware.tmforum.servicecatalog.domain.ServiceSpecification;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -27,6 +29,16 @@ public class ServiceSpecificationPolicyCarrier implements PolicyCarrier<ServiceS
 	@Override
 	public Class<ServiceSpecification> carriedType() {
 		return ServiceSpecification.class;
+	}
+
+	@Override
+	public URI id(ServiceSpecification entity) {
+		return entity.getId();
+	}
+
+	@Override
+	public boolean hasOwnType(ServiceSpecification entity, URI id) {
+		return IdHelper.hasTypeSegmentOf(id, entity.getClass());
 	}
 
 	@Override

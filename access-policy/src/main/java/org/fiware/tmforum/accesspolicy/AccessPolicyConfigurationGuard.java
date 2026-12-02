@@ -20,9 +20,10 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Fails the startup on a removed access-policy key, on a value that does not convert, since Micronaut binds any
- * unknown boolean string as {@code false} and the default would win silently, and on an enabled feature without the
- * token settings, without exactly one PDP endpoint, or with a PDP path or timeout every call would fail on.
+ * Fails the startup on a removed access-policy key, on a refill bound below 1, on a value that does not convert, since
+ * Micronaut binds any unknown boolean string as {@code false} and the default would win silently, and on an enabled
+ * feature without the token settings, without exactly one PDP endpoint, or with a PDP path or timeout every call would
+ * fail on.
  */
 @Context
 @Requires(property = AccessPolicyProperties.PREFIX)
@@ -52,10 +53,20 @@ public class AccessPolicyConfigurationGuard {
 			typedKey("total-count", TotalCount.class),
 			typedKey("max-scan", Integer.class),
 			typedKey("overfetch-factor", Integer.class),
+			typedKey("max-window", Integer.class),
+			typedKey("max-concurrent-lists", Integer.class),
+			typedKey("max-concurrent-lists-per-subject", Integer.class),
 			typedKey("decision-ttl", Duration.class),
 			typedKey("fail-open", Boolean.class),
 			Map.entry(PDP_TIMEOUT_KEY, Duration.class),
 			typedKey("audit.enabled", Boolean.class));
+
+	// a window below 1 would loop on empty pages or reach the backend as a negative limit, a capacity below 1 lists nothing
+	private static final int MIN_POSITIVE = 1;
+	private static final Set<String> POSITIVE_KEYS = Set.of(AccessPolicyProperties.PREFIX + ".max-scan",
+			AccessPolicyProperties.PREFIX + ".overfetch-factor", AccessPolicyProperties.PREFIX + ".max-window",
+			AccessPolicyProperties.PREFIX + ".max-concurrent-lists",
+			AccessPolicyProperties.PREFIX + ".max-concurrent-lists-per-subject");
 
 	private static final String OWNER_HINT = "write the owner exemption in the policy over the forwarded entity's "
 			+ "relatedParty, see doc/access-policies/POLICY_EXAMPLES.md";
@@ -215,6 +226,9 @@ public class AccessPolicyConfigurationGuard {
 		}
 		if (converted.isEmpty()) {
 			throw invalid(key, raw, describe(type));
+		}
+		if (POSITIVE_KEYS.contains(key) && (Integer) converted.get() < MIN_POSITIVE) {
+			throw invalid(key, raw, "must be at least " + MIN_POSITIVE);
 		}
 	}
 

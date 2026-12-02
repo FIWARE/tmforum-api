@@ -4,7 +4,8 @@ The work needed to build what [ARCHITECTURE.md](./ARCHITECTURE.md) proposes, cut
 each be built, reviewed and merged on their own. Ticket numbers are stable; phases are the ones in
 [ARCHITECTURE.md § Rollout](./ARCHITECTURE.md#rollout).
 
-> :construction: **Status: proposal.** Nothing here is implemented. The tickets were written against
+> :construction: **Status: in progress.** The tickets are implemented one by one; the code is the reference for
+> what has shipped. The tickets were written against
 > `9d309bf2` and **re-validated against `origin/ticket-88/work` at `9b4a6b00`**, which is the base the
 > feature will actually be built on. Six of them exist because the design as written does not compile
 > against it — see [Blocking design corrections](#blocking-design-corrections).
@@ -61,7 +62,7 @@ None of them should be discovered during Phase 2.
 | **D1** | `PolicyEnforcingEntityRepository` is `@Primary` and injects `NgsiLdEntityRepository` by concrete type | Three ways wrong on `ticket-88/work`. `access-policy` cannot see that class, and **both ArchUnit rules forbid it anyway**: [`StorageBoundaryTest`](../../common/src/test/java/org/fiware/tmforum/common/architecture/StorageBoundaryTest.java) and [`ControllerStorageBoundaryTest`](../../all-in-one/src/test/java/org/fiware/tmforum/architecture/ControllerStorageBoundaryTest.java). There are now **two** adapters, so naming one leaves the other undecorated. And **`@Primary` is already taken**: `PostgresEntityRepository` and `PostgresReferencesRepository` are both `@Singleton @Primary @Requires(env = postgresql)`, which is how an adapter wins over the NGSI-LD one — a third `@Primary` bean makes the injection ambiguous | [AP-02](#ap-02--a-qualifier-for-the-storage-adapter-so-a-decorator-is-possible-at-all) |
 | **D2** | "One seam covers everything … and reads from `ReferenceValidationService` — all of them" ([AP-3](./DECISIONS.md#ap-3--enforce-at-the-storage-port)) | `ReferenceValidationService` reads through [`ReferenceReadRepository`](../../storage-api/src/main/java/org/fiware/tmforum/storage/ReferenceReadRepository.java), a **different port**. A decorator on `EntityRepository` does not see it, which leaves an existence oracle open against [C7](./ANALYSIS.md#constraints-that-shape-any-solution). On `ticket-88/work` the port grew a bulk `findReferences` and `StoredReference.version`, so the oracle now leaks the current version label of a hidden entity too — every governed type is in `VersionedEntity.VERSIONED_TYPES` | [AP-17](#ap-17--close-the-reference-port-existence-oracle) |
 | **D3** | A denied order answers `403` | [`TmForumExceptionReason`](../../common/src/main/java/org/fiware/tmforum/common/exception/TmForumExceptionReason.java) has no `FORBIDDEN`, and [`TmForumExceptionHandler`](../../common/src/main/java/org/fiware/tmforum/common/exception/TmForumExceptionHandler.java)'s `default ->` renders `500` | [AP-15](#ap-15--a-forbidden-exception-reason) |
-| **D4** | "The policy arrives with the entity … `productOfferingTerm.accessPolicy` is deserialised with the offering" | [`ProductOfferingTerm`](../../product-shared-models/src/main/java/org/fiware/tmforum/product/ProductOfferingTerm.java) has four fields and none of them is a policy. The pair survives in `Entity.additionalProperties` as `UnmappedProperty`, through a nested `PROPERTY_LIST` mapping. **Resolved by AP-01: preserved** on all three storages and through the Redis cache, provided the term carries a `@schemaLocation` (without one the POST is a `400`). Both specification carriers are preserved too ([finding](./AP-01_FINDINGS.md)) | [AP-01](#ap-01--prove-the-policy-survives-the-entity-round-trip) |
+| **D4** | "The policy arrives with the entity … `productOfferingTerm.accessPolicy` is deserialised with the offering" | [`ProductOfferingTerm`](../../product-shared-models/src/main/java/org/fiware/tmforum/product/ProductOfferingTerm.java) has four fields and none of them is a policy. The pair survives in `Entity.additionalProperties` as `UnmappedProperty`, through a nested `PROPERTY_LIST` mapping. **Resolved by AP-01: preserved** on all three storages and through the Redis cache, except the offering term on Scorpio, where it is lossy: the single-element `permission` is compacted to an object, which `ScopedPolicyResolution` still resolves ([correction](./AP-01_FINDINGS.md)). This holds provided the term carries a `@schemaLocation` (without one the POST is a `400`). Both specification carriers are preserved too ([finding](./AP-01_FINDINGS.md)) | [AP-01](#ap-01--prove-the-policy-survives-the-entity-round-trip) |
 | **D5** | "Writes pass straight through" | New on `ticket-88/work`: `ControllerStorageBoundaryTest` now fails any class outside the two adapter packages that calls `createDomainEntity`/`updateDomainEntity`/`deleteDomainEntity` without implementing `EntityEventPublisher`. A decorator of `EntityRepository` has to implement those three methods, and delegating them **violates that rule** | [AP-08](#ap-08--the-decorator-get-only) |
 | **D6** | A denied read answers `404`, and the architecture's action model covers `delete` | [`AbstractApiController#delete`](../../common/src/main/java/org/fiware/tmforum/common/rest/AbstractApiController.java) goes straight to `eventPublisher.deleteWithEvent`, which reads nothing first on either backend (`DirectEntityEventPublisher.deleteWithEvent` is `repository.deleteDomainEntity`; the PostgreSQL one delegates straight to its own repository). A read-side decorator therefore lets anyone who learns an id delete a restricted entity. `patch` does read first, so it is covered. **Resolved by AP-23** ([AP-8](./DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it)): `delete` reads through the port first, as `patch` does | [AP-23](#ap-23--deny-writes-to-entities-the-subject-cannot-read) |
 
@@ -72,8 +73,10 @@ a typed field on `ProductOfferingTerm` or a second read, and
 [AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carry) has to be revisited before
 anything else is built.
 
-**AP-01 result:** the gate is passed. All three carriers are preserved on orion-ld, scorpio and
-postgresql, at the API and on the domain object the port returns, cached or not. AP-2 stands
+**AP-01 result:** the gate is passed. All three carriers are preserved on orion-ld and postgresql, at the
+API and on the domain object the port returns, cached or not. On scorpio the offering term comes back
+lossy (a single-element `permission` array is compacted to an object), which `ScopedPolicyResolution`
+still resolves. AP-2 stands
 unchanged and AP-07 is not blocked. The one authoring rule is that the offering term needs a
 `@schemaLocation`, which the UC-1 example now carries. See [AP-01_FINDINGS.md](./AP-01_FINDINGS.md).
 
@@ -679,7 +682,36 @@ not walked: the chain is offering → specification → service specifications.
 * The number of delegate calls for a sparsely-permitted collection is bounded and asserted.
 
 **Tests.** `PageRefillTest`, heavily parameterized; the body half of
-`AccessPolicyPaginationIT` ([UC-12](./USE_CASES.md#uc-12--paging-a-filtered-collection)).
+`AccessPolicyPaginationIT` ([UC-12](./USE_CASES.md#uc-12--paging-a-filtered-collection)), and
+`AccessPolicyScanBudgetIT` for the budget.
+
+<a id="ap-12-known-deviation"></a>**Known deviation.** A page that starts past about `max-scan` storage
+entities answers `400` (`ScanBudgetExhaustedException`), even when everything is permitted, until
+[AP-19](#ap-19--the-cursor-memo). A match set that ends exactly at the budget is not affected: a one-entity
+probe detects the end and answers `200`. The budget does not grow with the client's `limit`: a `limit` above
+`max-scan` is served only when the match set ends within it.
+
+**Also shipped with AP-12.** `observe` does not refill, so it pages exactly as with the feature off; it decides
+at most `max-scan` items of its page, only while a list slot is free, and never answers `503`. A `type` filter
+naming a type outside the endpoint's own answers `400`, in every deployment, since storage would map it into the
+endpoint's class; `QueryParser` currently reads `type` as an extension-attribute filter, so the check is not
+reached today. More than `max-concurrent-lists` decided lists in flight, or `max-concurrent-lists-per-subject`
+for one identity (anonymous callers: per client address), answer `503` with `Retry-After`. So does an enforced
+list whose PDP call gets no verdict, unless `fail-open` is set: it ends there instead of asking a failing PDP once
+per entity. A rate limit in front of the list endpoints is required when
+access-policy is enabled, since the caps bound work per identity, not the number of identities.
+
+**Residual risk.** Whether a request answers `400` or `200` past the end of the permitted set tells whether the
+whole match set, hidden entities included, exceeds `max-scan`. On a governed collection larger than `max-scan`
+this needs **no write access**: a read-only caller pages the permitted entities under a filter to learn their
+count P, requests `offset=P`, and sweeps a range bound (`.gt`/`.lt`) until the answer flips, which gives the
+number of hidden matches; ANDing a further predicate (a name, a `relatedParty` id) then tells whether a hidden
+entity with that attribute exists, the existence a `404` hides. A caller who can create matching entities can
+pad any smaller collection the same way. The probe is cheaper with a lower `max-scan`; response timing carries
+a weaker form of the same signal. The `400` body does not name the budget (only the `WARN` log does), so it
+has to be calibrated. This is still strictly less than the lists leaked before AP-12. It is an accepted risk
+that the maintainer has to confirm, until [AP-19](#ap-19--the-cursor-memo) and
+[AP-20](#ap-20--predicate-push-down) reduce it.
 
 ---
 
@@ -702,11 +734,18 @@ caller sees it**, or say nothing at all — never something unverified.
   `omit` is the only way to get no total — which also means `exact`'s scan-and-decide replaces a query
   the backend could have answered in one shot, and is the strongest argument for
   [AP-20](#ap-20--predicate-push-down).
+* AP-12 returns a `null` total for every refilled list, and this ticket brings the total back. Once it does, a
+  page at or past the permitted count makes `PaginationFilter.isPartial` answer `206` instead of `200`. This
+  ticket decides which status is correct and tests it (see
+  `AccessPolicyPaginationIT.pagePastThePermittedCountIsEmpty`).
 
 **Acceptance criteria.**
 * `exact` over 100 offerings with 40 hidden yields `X-Total-Count: 60`, a `last` link inside the 60
   and `206`.
-* Past `max-scan`, `X-Total-Count` and `last` are omitted, the status is `200`, and paging still works.
+* Past `max-scan`, `X-Total-Count` and `last` are omitted and the status is `200`. Paging still works for
+  pages that start within `max-scan` storage entities; a deeper page answers `400`
+  ([AP-12 known deviation](#ap-12-known-deviation)) until AP-19. An IT that pages a collection larger than
+  `max-scan` sets `max-scan` above its fixture, or asserts the `400` past it.
 * The headers and status are asserted, not only the body — a test that checks the array and not the
   `Link` header passes while the feature is broken.
 
@@ -884,6 +923,8 @@ from offset zero.
 **In scope.** A cache, keyed by subject + query fingerprint, of the storage offset at which each
 filtered offset begins, populated as a client pages forward; short TTL, size-bounded. A deep random
 `offset` without a memo entry stays the expensive case and stays bounded by `max-scan`.
+For sequential paging, the memo lifts the [AP-12 known deviation](#ap-12-known-deviation), the `400` for
+a page that starts past about `max-scan` storage entities.
 
 **Acceptance criteria.** Paging a 10 000-entity filtered collection front to back issues a bounded,
 asserted number of delegate calls; a stale memo entry produces a correct page, never a wrong one — the
