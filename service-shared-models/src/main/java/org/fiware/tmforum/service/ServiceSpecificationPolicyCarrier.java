@@ -8,6 +8,7 @@ import org.fiware.tmforum.accesspolicy.PolicyCarrier;
 import org.fiware.tmforum.servicecatalog.domain.ServiceSpecification;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -27,6 +28,11 @@ public class ServiceSpecificationPolicyCarrier implements PolicyCarrier<ServiceS
 	@Override
 	public Class<ServiceSpecification> carriedType() {
 		return ServiceSpecification.class;
+	}
+
+	@Override
+	public URI id(ServiceSpecification entity) {
+		return entity.getId();
 	}
 
 	@Override

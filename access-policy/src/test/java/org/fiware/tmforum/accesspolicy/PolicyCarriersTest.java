@@ -8,10 +8,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,6 +40,7 @@ class PolicyCarriersTest {
 			"@context", "http://www.w3.org/ns/odrl.jsonld",
 			"odrl:uid", UID,
 			"permission", List.of(Map.of("action", "read", "dspace:scope", "catalog")));
+	private static final URI ENTITY_ID = URI.create("urn:ngsi-ld:governed:1");
 
 	static class Governed {
 	}
@@ -56,8 +60,13 @@ class PolicyCarriersTest {
 	static class VisibleAndOrderable implements Visible, Orderable {
 	}
 
-	/** Carries {@link #CATALOG_POLICY} on every instance of its type. */
+	/** Carries {@link #CATALOG_POLICY} and {@link #ENTITY_ID} on every instance of its type. */
 	record FixedCarrier<T>(Class<T> carriedType) implements PolicyCarrier<T> {
+
+		@Override
+		public URI id(T entity) {
+			return ENTITY_ID;
+		}
 
 		@Override
 		public List<CarriedPolicy> carriedPolicies(T entity) {
@@ -138,6 +147,11 @@ class PolicyCarriersTest {
 			public List<CarriedPolicy> carriedPolicies(Governed entity) {
 				throw new IllegalStateException("broken walk");
 			}
+
+			@Override
+			public URI id(Governed entity) {
+				return ENTITY_ID;
+			}
 		};
 		PolicyCarriers carriers = new PolicyCarriers(List.of(throwing));
 
@@ -145,6 +159,51 @@ class PolicyCarriersTest {
 
 		assertEquals(Map.of(), resolved.policies());
 		assertEquals(1, resolved.unreadable().size());
+	}
+
+	/** Governs {@link Governed}, carries nothing, and answers its id through {@code id}. */
+	record IdCarrier(Function<Governed, URI> id) implements PolicyCarrier<Governed> {
+
+		@Override
+		public Class<Governed> carriedType() {
+			return Governed.class;
+		}
+
+		@Override
+		public URI id(Governed entity) {
+			return id.apply(entity);
+		}
+
+		@Override
+		public List<CarriedPolicy> carriedPolicies(Governed entity) {
+			return List.of();
+		}
+	}
+
+	record IdCase(List<PolicyCarrier<?>> carriers, Object entity, Optional<URI> expected) {
+	}
+
+	static Stream<Named<IdCase>> idCases() {
+		return Stream.of(
+				Named.of("a null entity", new IdCase(List.of(new FixedCarrier<>(Governed.class)), null,
+						Optional.empty())),
+				Named.of("an ungoverned entity", new IdCase(List.of(new FixedCarrier<>(Governed.class)),
+						new Ungoverned(), Optional.empty())),
+				Named.of("an ambiguous carrier match", new IdCase(List.of(new FixedCarrier<>(Visible.class),
+						new FixedCarrier<>(Orderable.class)), new VisibleAndOrderable(), Optional.empty())),
+				Named.of("a null id", new IdCase(List.of(new IdCarrier(entity -> null)), new Governed(),
+						Optional.empty())),
+				Named.of("a throwing carrier", new IdCase(List.of(new IdCarrier(entity -> {
+					throw new IllegalStateException("broken id walk");
+				})), new Governed(), Optional.empty())),
+				Named.of("a subclass", new IdCase(List.of(new FixedCarrier<>(Governed.class)), new GovernedChild(),
+						Optional.of(ENTITY_ID))));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("idCases")
+	void idOfNeverThrows(IdCase idCase) {
+		assertEquals(idCase.expected(), new PolicyCarriers(idCase.carriers()).idOf(idCase.entity()));
 	}
 
 	@Test

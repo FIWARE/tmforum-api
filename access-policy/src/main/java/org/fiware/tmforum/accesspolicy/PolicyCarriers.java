@@ -4,6 +4,7 @@ import io.micronaut.context.annotation.Context;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.exceptions.ConfigurationException;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -103,6 +104,26 @@ public class PolicyCarriers {
 
 	private static <T> ResolvedPolicies resolve(PolicyCarrier<T> carrier, Object entity, PolicyScope scope) {
 		return carrier.resolve(carrier.carriedType().cast(entity), scope);
+	}
+
+	/** {@code entity}'s id; empty for null, ungoverned, ambiguous, a null id or a failing carrier, never throws. */
+	public Optional<URI> idOf(Object entity) {
+		if (entity == null) {
+			return Optional.empty();
+		}
+		List<PolicyCarrier<?>> matching = carriersByType.get(entity.getClass());
+		if (matching.size() != 1) {
+			return Optional.empty();
+		}
+		try {
+			return Optional.ofNullable(id(matching.getFirst(), entity));
+		} catch (RuntimeException e) {
+			return Optional.empty();
+		}
+	}
+
+	private static <T> URI id(PolicyCarrier<T> carrier, Object entity) {
+		return carrier.id(carrier.carriedType().cast(entity));
 	}
 
 	/** {@code entity}'s unscoped view; {@link View#NONE} for null or ungoverned, never throws for a failing carrier. */

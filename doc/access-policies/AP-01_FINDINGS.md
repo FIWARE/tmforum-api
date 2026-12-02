@@ -3,17 +3,29 @@
 Result of [AP-01](./TICKETS.md#ap-01--prove-the-policy-survives-the-entity-round-trip), which resolves
 design correction [D4](./TICKETS.md#blocking-design-corrections).
 
-**Verdict.** Every carrier **preserves** the policy on every storage, at the API, on a store read
-through the storage port and on an `entities`-cache hit (Redis included). The one condition is on the
+**Verdict.** Every carrier **preserves** the policy on every storage (except the offering term on
+scorpio, see the correction below), at the API, on a store read
+through the storage port, on a list read through it (AP-12 decides a listed item on the listed object)
+and on an `entities`-cache hit (Redis included). The one condition is on the
 offering term: it must carry a `@schemaLocation` whose schema admits `accessPolicy`/`contractPolicy`.
 Without one, the API rejects the term with `400`, so nothing is silently dropped. No carrier is
-dropped or lossy, [AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carry) stands
+dropped, [AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carry) stands
 unchanged, and [AP-07](./TICKETS.md#ap-07--the-policycarrier-spi-and-direct-policy-resolution) is
 **not blocked**.
 
+**Correction (AP-12, 2026-12).** On scorpio (`java-5.0.3`), plain and with Redis, the offering term's
+policy now comes back **lossy** at every level: Scorpio compacts the single-element `permission` array to
+an object. This already happened on the work branch before AP-12 touched the tests. The JSON-LD meaning
+is unchanged, but a policy consumer that reads plain JSON must accept both shapes. The shape is pinned in
+`offering-term-with-schema-{accessPolicy,contractPolicy}-observed-scorpio.json`.
+
+**List reads (AP-12).** A list read through the port (`findEntities`, plain and polymorphic) returns
+the same policy as a read by id, on every run, including Scorpio's lossy term. AP-12 therefore decides a
+listed item on the listed object, with no re-read by id.
+
 | Carrier | Verdict |
 |---|---|
-| `ProductOffering.productOfferingTerm[]`, `accessPolicy`/`contractPolicy` | preserved everywhere **with** a term `@schemaLocation`; rejected (`400`) without one |
+| `ProductOffering.productOfferingTerm[]`, `accessPolicy`/`contractPolicy` | preserved **with** a term `@schemaLocation` (lossy on scorpio, see the correction); rejected (`400`) without one |
 | `ProductSpecification.productSpecCharacteristic[].productSpecCharacteristicValue[].value` | preserved everywhere |
 | `ServiceSpecification.specCharacteristic[].characteristicValueSpecification[].value` | preserved everywhere |
 
@@ -33,12 +45,16 @@ unchanged, and [AP-07](./TICKETS.md#ap-07--the-policycarrier-spi-and-direct-poli
   * the UC-6 policy object placed in a product specification characteristic
     ([`uc6-policy.json`](../../product-catalog/src/test/resources/access-policy/uc6-policy.json)),
     because the examples have no product-spec case.
-* Each case is checked at three levels:
+* Each case is checked at five levels:
   * **API**: the raw `GET /{id}` body, read as a string and not through the generated VOs.
   * **Store read**: `EntityReadRepository.get(id, <DomainClass>)`, after the `entities` cache entry
     for the id is invalidated.
   * **Cached read**: the same call again, once the entry is confirmed to be in the cache. This level
     exists on orion-ld and scorpio only. The PostgreSQL adapter does not read through the cache.
+  * **List read**: `EntityReadRepository.findEntities(0, 1, <DomainClass>, null, id, type)`, which must
+    list exactly the created entity. On NGSI-LD a list is a `queryEntities` call and never reads the
+    `entities` cache, so there is no cached list level.
+  * **Polymorphic list read**: the same through `findEntitiesPolymorphic`.
 * Equality is Jackson `JsonNode.equals` between the request subtree and the response or domain
   subtree. Key order and whitespace are ignored. Array order, value types, `@`-prefixed keys and URL
   strings must match exactly.
@@ -47,22 +63,28 @@ unchanged, and [AP-07](./TICKETS.md#ap-07--the-policycarrier-spi-and-direct-poli
 
 ## Outcome matrix
 
-`P` preserved, `R` rejected with `400`, `–` level not reached. The lossy and dropped outcomes did not
+`P` preserved, `L` lossy, `R` rejected with `400`, `–` level not reached. The dropped outcome did not
 occur. The columns are the runs: orion-ld (OL), scorpio (SC), postgresql (PG), and the two Redis runs.
 
 | Case | Level | OL | SC | PG | OL+redis | SC+redis |
 |---|---|---|---|---|---|---|
 | `OFFERING_TERM_VERBATIM` (UC-1 as documented) | API | R | R | R | R | R |
-| `OFFERING_TERM_WITH_SCHEMA` (UC-1 + `@schemaLocation`) | API | P | P | P | P | P |
-| | store read | P | P | P | P | P |
-| | cached read | P | P | – | P | P |
+| `OFFERING_TERM_WITH_SCHEMA` (UC-1 + `@schemaLocation`) | API | P | L | P | P | L |
+| | store read | P | L | P | P | L |
+| | cached read | P | L | – | P | L |
+| | list read | P | L | P | P | L |
+| | polymorphic list read | P | L | P | P | L |
 | `PRODUCT_SPEC_CHARACTERISTIC_VALUE` | API | P | P | P | P | P |
 | | store read | P | P | P | P | P |
 | | cached read | P | P | – | P | P |
+| | list read | P | P | P | P | P |
+| | polymorphic list read | P | P | P | P | P |
 | `PRODUCT_SPEC_WRONG_CONTAINER` | API | R | R | R | R | R |
 | `SERVICE_SPEC_CHARACTERISTIC_VALUE` | API | P | P | P | P | P |
 | | store read | P | P | P | P | P |
 | | cached read | P | P | – | P | P |
+| | list read | P | P | P | P | P |
+| | polymorphic list read | P | P | P | P | P |
 | `SERVICE_SPEC_WRONG_CONTAINER` | API | R | R | R | R | R |
 | `SERVICE_SPEC_WRONG_CHARACTERISTIC_CONTAINER` | API | R | R | R | R | R |
 
@@ -71,12 +93,14 @@ The offering-term rows hold for `accessPolicy` and `contractPolicy` separately.
 What the payloads put at risk, and what survived:
 * `@context` as an array that mixes a URL and an object (UC-1), and as a bare object (UC-6).
 * `@id`, `@type` and `@value` keys.
-* Single-element arrays (`permission` in UC-1). Scorpio did not compact them.
+* Single-element arrays (`permission` in UC-1). Scorpio compacts them in the offering term (see the
+  correction).
 * A single permission object that is not wrapped in an array (`odrl:permission` in UC-6). No backend
   wrapped it.
 * `did:web:` and `https://` strings.
 
-All of these round-trip unchanged on every run, including after `EntityVOSerializer` on a Redis hit.
+Apart from that compaction, all of these round-trip unchanged on every run, including after
+`EntityVOSerializer` on a Redis hit.
 
 ## The accessor paths for `PolicyCarrier` (AP-07)
 
@@ -152,8 +176,6 @@ reference chain to its parent.
 
 ## Not covered
 
-* **List reads** (`findEntities`). Only reads by id are tested, so AP-11/AP-12 must not assume
-  that a list read keeps the policy.
 * **`ProductOfferingPrice.productOfferingTerm`**, which is a second term carrier and is not tested.
 * **PATCH**: both a policy written by PATCH and a PATCH that replaces or removes one.
 * **Redis on postgresql.** The PostgreSQL adapter does not read through the `entities` cache, so there
@@ -179,3 +201,5 @@ mvn integration-test -pl service-catalog -Dit.test=ServiceSpecificationPolicyRou
 ```
 
 Run `mvn clean` on the module between runs. Otherwise the K3S cluster from the previous run is reused.
+If the host's DNS server lies in K3S's default service range `10.43.0.0/16`, the cluster cannot pull
+images; move that range with `-Dk3s.serviceCidr=10.96.0.0/16 -Dk3s.clusterDns=10.96.0.10`.

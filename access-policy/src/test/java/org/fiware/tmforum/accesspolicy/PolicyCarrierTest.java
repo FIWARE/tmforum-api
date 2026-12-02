@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Named;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -27,6 +28,11 @@ class PolicyCarrierTest {
 		@Override
 		public Class<Offering> carriedType() {
 			return Offering.class;
+		}
+
+		@Override
+		public URI id(Offering entity) {
+			return null;
 		}
 
 		@Override
