@@ -1,0 +1,138 @@
+# Implementation Plan: TMForum - Access Policies - 15 - total-count modes
+
+## Overview
+AP-13 (`doc/access-policies/TICKETS.md` § AP-13). Make the `PagedResult.totalCount` the access-policy port decorator
+returns follow `access-policy.total-count`. Then `PaginationFilter`'s `X-Total-Count`, `Link` (`last`/`next`) and
+`200`/`206` describe the collection the caller can see, or say nothing. Today (AP-12) every refilled list returns a
+`null` total. `AccessPolicyProperties.TotalCount {EXACT, OMIT, UPSTREAM}` and `max-scan` already exist and are
+validated by `AccessPolicyConfigurationGuard`. This ticket only applies them. `PaginationFilter` and `storage-api` stay
+unchanged.
+
+### Decisions fixed by this plan
+- **Which total each mode returns** (paged path, `limit != null`). `u` is the total that the delegate's pages report:
+  - `OMIT` → `null`.
+  - `UPSTREAM` → `u`, unchanged, possibly `null`. It leaks the size of the hidden set on purpose.
+  - `EXACT` → the number of admitted entities in the whole match set, under these rules:
+    - `u == null` (NGSI-LD without `general.countHeader`): `null`. Nothing to correct, and no extra scan.
+    - `u > max-scan`: `null` (degrade to `omit`). The scan to count would run out of budget anyway, so do **not**
+      scan past the page.
+    - Otherwise keep reading after the page is full. Use windows of `min(maxWindow, budget left)` and decide every
+      item, all within the **same** `max-scan` budget as the refill. Stop at the first short window, which means
+      the collection is exhausted, and return the admitted count (`skipped + collected + admitted beyond the page`).
+      If the budget runs out and the existing one-entity probe still finds an entity (the collection grew
+      concurrently), return `null`. The counting phase **never** raises `ScanBudgetExhaustedException`. That `400`
+      stays reserved for a page that cannot be filled (AP-12 behaviour, unchanged).
+    - When the refill already ended on an exhausted collection, the count is `skipped + collected.size()` with no
+      extra read. This also covers an offset past the permitted count.
+- **Unpaged path** (`limit == null` in `PolicyEnforcingEntityRepository.enforced`): `UPSTREAM` passes
+  `page.totalCount()`, and `EXACT`/`OMIT` return `null`. There is no client page, and `null` is never wrong.
+- **`observe` mode**: unchanged. The page is returned as is, total included, because nothing is filtered.
+- **Status of a page at or past the permitted count** (`pagePastThePermittedCountIsEmpty`): **`206`**, with
+  `X-Total-Count` set to the permitted count. `PaginationFilter.isPartial` already answers an ungoverned list past its
+  end the same way, so the status does not reveal that filtering is active, and `PaginationFilter` stays unchanged.
+  Under `omit` or a degraded `exact` it is `200`. Under `upstream` it is `206` with the unfiltered total.
+- **Errors**: PDP and fetch errors during the counting scan propagate unchanged, like the rest of the refill.
+
+## Steps
+
+### Step 1: total-count modes in `PageRefill`
+Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PageRefill.java`,
+`PolicyEnforcingEntityRepository.java` (call site only),
+`access-policy/src/test/java/org/fiware/tmforum/accesspolicy/PageRefillTest.java`.
+
+- Add an `AccessPolicyProperties.TotalCount` parameter to `PageRefill.fill(...)`, or to `RefillBounds` if that reads
+  better. Implement the rules from "Decisions fixed by this plan" inside `Refill`:
+  - Record the upstream total from each fetched page and keep the latest non-null one.
+  - In `EXACT`, `decide` must not stop at `limit` (`takeUntil`). Items after the one that fills the page are still
+    decided and counted, just not collected. In `OMIT`/`UPSTREAM` keep today's early stop, so no extra PDP calls
+    are made.
+  - Add a counting phase after the page is full. Use `maxWindow`-sized windows clamped to the budget left, reuse
+    `admitted(...)` with `DECISION_CONCURRENCY`, and keep the probe semantics for "budget spent, collection
+    continues", which leads to a `null` total.
+  - Build the final `PagedResult` with the computed total instead of the hard-coded `null`.
+- Update the class and `fill` Javadoc. "The total is always null" is no longer true. State per mode what the total is
+  and that only an unfillable page errors. Keep the doc short.
+- `PolicyEnforcingEntityRepository.enforced` passes `properties.getTotalCount()` to `fill`. The unpaged branch
+  changes in step 2.
+- Name every new number as a constant, as the class already does.
+- Tests in `PageRefillTest`, parameterized with `@ParameterizedTest`/`@MethodSource` and records, following the
+  file's existing `Hiding`/`BudgetCase` style. The fake `Storage` must be able to report a total or `null`:
+  - `EXACT`, total within budget: the total equals the permitted count over the whole collection, for pages at the
+    start, in the middle, at the end and past the end. Every item is decided at most once.
+  - `EXACT`, `u > maxScan`: total `null`, and no fetch beyond what the page needs (assert the fetched windows).
+  - `EXACT`, budget spent while counting and the probe finds more: total `null`, no error, and the page is intact.
+  - `EXACT`, `u == null`: total `null` and no counting scan.
+  - `OMIT`: total `null`. The fetched windows are identical to the AP-12 behaviour, with no extra decisions.
+  - `UPSTREAM`: the total is the storage's unfiltered total, or `null` when the storage reports none.
+  - The existing `ScanBudgetExhaustedException` cases still raise only when the page itself cannot be filled.
+- Acceptance: `mvn test -pl access-policy` passes. The existing AP-12 assertions keep passing, apart from the
+  "total must be null" one (`PageRefillTest` line ~182), which becomes mode-dependent.
+
+### Step 2: decorator branches, decorator tests and docs
+Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnforcingEntityRepository.java`,
+`access-policy/src/test/java/org/fiware/tmforum/accesspolicy/PolicyEnforcingEntityRepositoryTest.java`,
+`doc/access-policies/ARCHITECTURE.md`.
+
+- `enforced(...)` unpaged branch (`limit == null`): the total is `page.totalCount()` under `UPSTREAM` and `null`
+  otherwise. Leave `observed(...)` unchanged, and pin that with a test.
+- `PolicyEnforcingEntityRepositoryTest`: replace the two `assertNull(page.totalCount())` assertions (lines ~835 and
+  ~889) with a test parameterized over `TotalCount`. Cover both `findEntities` and `findEntitiesPolymorphic`, paged
+  and unpaged. Also check that `observe` returns the delegate's total in every mode.
+- `ARCHITECTURE.md`:
+  - Configuration table row (~line 546): drop "Not applied yet. Until AP-13 …" and describe the applied behaviour,
+    including the `206` decision for a page past the permitted count.
+  - Example YAML comment (~line 603): drop "not applied until AP-13".
+  - Keep the `total-count` table (~line 448) consistent: `exact` with no upstream total → `null`, `upstream` leaks.
+- Acceptance: `mvn test -pl access-policy` passes, and `mvn test -pl common -am` still compiles and passes.
+
+### Step 3: `AccessPolicyPaginationIT` parameterized over `total-count`
+File: `product-catalog/src/test/java/org/fiware/tmforum/productcatalog/AccessPolicyPaginationIT.java`. If a
+helper is needed, add it to `AccessPolicyTestSupport.java`.
+
+- Parameterize the class with `@ParameterizedClass` and `@MethodSource` over a `PaginationCase` record
+  `(TotalCount totalCount, int maxScan)` with four cases:
+  - `EXACT` with the default `max-scan`
+  - `EXACT` with `max-scan` below the fixture, e.g. 50, as a named constant (the degrade case)
+  - `OMIT`
+  - `UPSTREAM`
+
+  `@MicronautTest` does not combine with `@ParameterizedClass`. Follow
+  `product-catalog/.../storage/PolicyEnforcingEntityRepositoryContractIT`: start the context per invocation in
+  `@BeforeParameterizedClassInvocation` with `FirstMatchConfigContextBuilder`, the `AccessPolicyTestSupport`
+  properties, `access-policy.enabled=true`, `access-policy.total-count` and `access-policy.max-scan`. Also start
+  the `EmbeddedServer` and point an `HttpClient` at its URL. If that turns out impractical with `AbstractApiIT`, use
+  an abstract base class plus one thin subclass per case carrying `@Property` values, and say why in the commit
+  message.
+- Fixture: raise `OFFERING_COUNT` to 100 and keep the 40 % deny pattern (`DENIED_SLOTS` {0,2} of 5), which gives 60
+  permitted. The fixture does not depend on the mode, so create it once and reuse it across invocations when
+  possible. Each invocation keeps its own run tag only if reuse is not possible.
+- Assert **headers and status**, not only the body. Read `X-Total-Count`, `Link` (parse `rel="next"`/`rel="last"`
+  and their `offset`) and the status on every page:
+  - `EXACT` (default `max-scan`), limit 5: `X-Total-Count: 60`, `last` at offset 55, status `206`, `next` absent on
+    the last page. The pages join to exactly the permitted set (the existing `pagesIndexThePermittedSubsequence`
+    checks, made mode-aware).
+  - `EXACT` degraded: no `X-Total-Count`, no `last`, status `200`, and `next` present on full pages. Paging works
+    for pages that start within `max-scan` storage entities. A deeper page answers `400` (AP-12 known deviation),
+    which is asserted explicitly.
+  - `OMIT`: no `X-Total-Count`, no `last`, `200`, and `next` inferred from full pages. The pages still join to the
+    permitted set.
+  - `UPSTREAM`: `X-Total-Count: 100` and `last` at offset 95, a link into the hidden set. Comment the assertions as
+    a deliberate leak check, so nobody enables the mode by accident.
+  - `pagePastThePermittedCountIsEmpty`: an empty body, and `206` with `X-Total-Count: 60` under `EXACT`. `200`
+    with no total under `OMIT`. `206` with `X-Total-Count: 100` under `UPSTREAM`. Under the degraded case, assert
+    `400`, or skip with `assumeTrue` when the offset lies past `max-scan`. Rewrite the Javadoc, which currently
+    says "AP-13 brings a total back".
+  - Keep `permittedSubjectSeesEveryOffering`, `windowStaysWithinTheBrokerPageCap`, `refillKeepsTheSortOrder` and
+    the category test working in every case, adapting status and size expectations to the bigger fixture. If the
+    runtime grows too much, trim the `limit` values of the paging test (e.g. 5 and 7).
+- Run on all three storages:
+  - `mvn integration-test -pl product-catalog -Dit.test=AccessPolicyPaginationIT -DskipTests`, which defaults to
+    orion-ld
+  - the same command with `-Dbroker=scorpio`
+  - the same command with `-Dbroker=postgresql`
+
+  Also re-run `PolicyEnforcingEntityRepositoryContractIT` on one storage. With a permit-all PDP, `exact` must equal
+  the adapter's total, which the contract already allows.
+- Acceptance: the AP-13 criteria hold on all three storages. `exact` over 100 with 40 hidden gives `X-Total-Count: 60`,
+  a `last` link inside the 60, and `206`. Past `max-scan` there is no total and no `last`, the status is `200`, and
+  paging within the budget works.
