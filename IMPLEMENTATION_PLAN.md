@@ -70,6 +70,11 @@ Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PageRefill.j
   - `EXACT`, page filled and collection exhausted in the same window, with admitted items after the page: the total
     includes them (`skipped + collected.size() + admittedBeyond`), and only that one window is fetched.
   - `EXACT`, budget spent while counting and the probe finds more: total `null`, no error, and the page is intact.
+  - `EXACT`, `u == maxScan` (storage of exactly `maxScan` items reporting that total): the counting scan spends the
+    whole budget on a full last window, then one probe fetch at offset `maxScan` comes back empty, so the total is
+    the permitted count, not `null`, and there is no error. "Budget spent" must not degrade before the probe runs,
+    and the degrade check is `u > maxScan`, not `u >= maxScan`. AP-12 pins the same edge for the page.
+  - `EXACT`, `u == maxScan + 1`: degrades, total `null`, and the same fetched windows and `admit` count as `OMIT`.
   - `EXACT`, `u == null`: total `null`, no counting scan (assert the fetched windows), and the same number of PDP
     decisions as `OMIT` (assert the `admit` counter).
   - `OMIT`: total `null`. The fetched windows are identical to the AP-12 behaviour, with no extra decisions.
