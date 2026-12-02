@@ -18,12 +18,16 @@ unchanged.
       scan past the page.
     - Otherwise keep reading after the page is full. Use windows of `min(maxWindow, budget left)` and decide every
       item, all within the **same** `max-scan` budget as the refill. Stop at the first short window, which means
-      the collection is exhausted, and return the admitted count (`skipped + collected + admitted beyond the page`).
+      the collection is exhausted, and return the admitted count.
       If the budget runs out and the existing one-entity probe still finds an entity (the collection grew
       concurrently), return `null`. The counting phase **never** raises `ScanBudgetExhaustedException`. That `400`
       stays reserved for a page that cannot be filled (AP-12 behaviour, unchanged).
-    - When the refill already ended on an exhausted collection, the count is `skipped + collected.size()` with no
-      extra read. This also covers an offset past the permitted count.
+    - Every counting path returns one formula: `skipped + collected.size() + admittedBeyond`. `admittedBeyond`
+      counts the items admitted after the page was full, both in the window that filled the page and in the
+      counting windows, and is 0 when the page never filled.
+    - When the refill already hit a short window, no extra read is needed. That window may both fill the page and
+      admit items after it (B at `offset=50&limit=5` reads all 100 in one window of 220: skipped 50, collected 5,
+      `admittedBeyond` 5, total 60). It also covers an offset past the permitted count (`admittedBeyond` 0).
 - **Unpaged path** (`limit == null` in `PolicyEnforcingEntityRepository.enforced`): `UPSTREAM` passes
   `page.totalCount()`, and `EXACT`/`OMIT` return `null`. There is no client page, and `null` is never wrong.
 - **`observe` mode**: unchanged. The page is returned as is, total included, because nothing is filtered.
@@ -63,6 +67,8 @@ Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PageRefill.j
     start, in the middle, at the end and past the end. Every item is decided at most once.
   - `EXACT`, `u > maxScan`: total `null`, no fetch beyond what the page needs (assert the fetched windows), and the
     same number of PDP decisions as `OMIT` on the same storage (assert the `admit` counter).
+  - `EXACT`, page filled and collection exhausted in the same window, with admitted items after the page: the total
+    includes them (`skipped + collected.size() + admittedBeyond`), and only that one window is fetched.
   - `EXACT`, budget spent while counting and the probe finds more: total `null`, no error, and the page is intact.
   - `EXACT`, `u == null`: total `null`, no counting scan (assert the fetched windows), and the same number of PDP
     decisions as `OMIT` (assert the `admit` counter).
