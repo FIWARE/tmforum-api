@@ -832,7 +832,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		assertEquals(permitted.subList(offset, Math.min(offset + limit, permitted.size())), page.items());
 		assertEquals(offset, page.offset());
 		assertEquals(limit, page.limit());
-		assertNull(page.totalCount(), "A refilled total must not leak the size of the hidden set.");
+		assertEquals(permitted.size(), page.totalCount(), "An exact total counts only the permitted items.");
 		// the query, ids and types reach every delegate call untouched
 		listCall.delegateCall().apply(verify(delegate, atLeastOnce()));
 		verifyNoMoreInteractions(delegate);
@@ -886,8 +886,8 @@ class PolicyEnforcingEntityRepositoryTest {
 
 		PagedResult<?> page = pageAsConsumer(listCall, offset, limit);
 
-		assertNull(page.totalCount());
 		if (limit == null) {
+			assertNull(page.totalCount());
 			assertEquals(List.of(Arrays.asList(offset, null)), fetches, "An unpaged list is read once.");
 			assertEquals(permitted(stored.subList(Objects.requireNonNullElse(offset, OFFSET), STORED)), page.items());
 			assertEquals(offset, page.offset());
@@ -896,6 +896,7 @@ class PolicyEnforcingEntityRepositoryTest {
 			assertEquals(OFFSET, fetches.getFirst().getFirst(), "A null offset is refilled from the first entity.");
 			assertEquals(permitted(stored).subList(OFFSET, limit), page.items());
 			assertEquals(OFFSET, page.offset());
+			assertEquals(permitted(stored).size(), page.totalCount());
 		}
 	}
 

@@ -267,7 +267,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		}
 		PageRefill.RefillBounds bounds = new PageRefill.RefillBounds(properties.getOverfetchFactor(),
 				properties.getMaxWindow(), properties.getMaxScan());
-		return PageRefill.fill(Objects.requireNonNullElse(offset, FIRST_OFFSET), limit, bounds, fetch, admit);
+		return PageRefill.fill(Objects.requireNonNullElse(offset, FIRST_OFFSET), limit, bounds,
+				properties.getTotalCount(), fetch, admit);
 	}
 
 	/**
