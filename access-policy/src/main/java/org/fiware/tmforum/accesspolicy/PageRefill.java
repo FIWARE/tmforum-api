@@ -65,6 +65,12 @@ final class PageRefill {
 		return Mono.defer(() -> new Refill<>(offset, limit, bounds, fetch, admit).run());
 	}
 
+	/** The items {@code admit} accepts, decided {@link #DECISION_CONCURRENCY} at a time and kept in their order. */
+	static <T> Flux<T> admitted(Iterable<T> items, Function<T, Mono<Boolean>> admit) {
+		return Flux.fromIterable(items).flatMapSequential(
+				item -> admit.apply(item).filter(Boolean::booleanValue).map(admitted -> item), DECISION_CONCURRENCY);
+	}
+
 	/** The mutable state of one subscription; signals are serial, so no field is shared across threads at once. */
 	private static final class Refill<T> {
 
@@ -116,9 +122,7 @@ final class PageRefill {
 		}
 
 		private Mono<Void> decide(List<T> items) {
-			return Flux.fromIterable(items)
-					.flatMapSequential(item -> admit.apply(item).filter(Boolean::booleanValue).map(admitted -> item),
-							DECISION_CONCURRENCY)
+			return admitted(items, admit)
 					.doOnNext(this::count)
 					.takeUntil(item -> collected.size() >= limit)
 					.then();

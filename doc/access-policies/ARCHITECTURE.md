@@ -388,26 +388,6 @@ Cost control, in the order it should be built:
    number of items. Each window is sized from the work still remaining (offset still to skip plus items
    still to collect) × `overfetch-factor`, capped by `max-window` (the backend's page cap) but never below
    the client's `limit`, unless the scan budget left is smaller.
-
-   **Scan budget.** One list request reads at most `max-scan` entities from storage, whatever the
-   client's `limit`. If that budget runs out before the page is full and the match set continues, the
-   request answers `400` with an `ErrorDetails` body asking the caller to narrow the filter or use a
-   smaller offset, and a `WARN` log names the path, offset, limit and budget. A short page is never
-   returned, because with no total a client would read it as the last page. If the match set ends
-   exactly at the budget, a one-entity probe detects this and the page is served with `200`. As a
-   result, a page that starts past about `max-scan` storage entities, or a `limit` above `max-scan` on a
-   longer match set, is unreachable until the cursor memo (item 2) exists, even when every entity is
-   permitted. Whether a request fails tells whether its whole match set, hidden entities included,
-   exceeds `max-scan`; a lower `max-scan` makes that count oracle cheaper to probe. In `observe` mode
-   lists are not refilled: one storage call, as with the feature off.
-
-   **Load bound.** `max-scan` also bounds the renders and PDP calls of one request, and any caller,
-   anonymous included, can make a list spend it before the `400`. At most `max-concurrent-lists` decided
-   lists run at once across all requests; one more answers `503` at once instead of queueing on the
-   workers that `get` decisions share. That caps the work but not who gets it, so a rate limit in front
-   of the list endpoints is expected when access-policy is enabled. The client's `type` filter may only
-   narrow an endpoint's types (`400` otherwise), so a governed type cannot be listed, ungoverned,
-   through another endpoint.
 2. **Cursor memo.** Cache, per `(subject, query fingerprint)`, the storage offset at which each
    filtered offset begins, populated as a client pages forward. Sequential paging — what every UI
    does — then costs one window per page instead of rescanning from zero. A deep random `offset`
@@ -417,6 +397,35 @@ Cost control, in the order it should be built:
    deciding per entity, and let the broker do offset, limit and count. `QueryParser` / `QueryParams`
    already build that syntax. This is exact and O(1) and is the proper endgame for large catalogs;
    it is a later phase because it only covers policies of a particular shape.
+
+### Scan budget and load bound (enforce mode)
+
+One list request reads at most `max-scan` entities from storage, whatever the
+client's `limit`. If that budget runs out before the page is full and the match set continues, the
+request answers `400` with an `ErrorDetails` body asking the caller to narrow the filter or use a
+smaller offset, and a `WARN` log names the path, offset, limit and budget. A short page is never
+returned, because with no total a client would read it as the last page. If the match set ends
+exactly at the budget, a one-entity probe detects this and the page is served with `200`. As a
+result, a page that starts past about `max-scan` storage entities, or a `limit` above `max-scan` on a
+longer match set, is unreachable until the cursor memo (cost-control item 2) exists, even when every entity is
+permitted. Whether a request fails tells whether its whole match set, hidden entities included,
+exceeds `max-scan`; a lower `max-scan` makes that count oracle cheaper to probe. In `observe` mode
+lists are not refilled: one storage call, as with the feature off.
+
+`max-scan` also bounds the renders and PDP calls of one request, and any caller,
+anonymous included, can make a list spend it before the `400`. At most `max-concurrent-lists` decided
+lists run at once across all requests, and at most `max-concurrent-lists-per-subject` per identity
+(anonymous callers count as one), so one caller cannot take every slot. One more answers `503` with
+`Retry-After` at once instead of queueing on the workers that `get` decisions share. That caps the work
+per identity but not the number of identities, so a rate limit in front of the list endpoints is
+**required**, not optional, when access-policy is enabled. The client's `type` filter may only
+narrow an endpoint's types (`400` otherwise), so a governed type cannot be listed, ungoverned,
+through another endpoint. That check is in the controller and applies with the feature off too, but
+`QueryParser` currently reads `type` as an extension-attribute filter, so it is never reached.
+
+`observe` takes no slot from enforcing lists and never answers `503`: it decides at most `max-scan`
+items of its single page, and only while a slot is free; the rest stays undecided (one `WARN`), and the
+page is returned unchanged.
 
 **`X-Total-Count`.** An exact total means deciding the whole match set, not one page:
 
@@ -509,7 +518,10 @@ one's decision.
 | `default-decision` | `allow` | an entity no policy governs behaves as it does today; a deployment with no policies makes zero PDP calls |
 | `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. For a list that means an empty page, not an unfiltered one, or `400` once the request has read `max-scan` entities from storage |
 | `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls. A page that cannot be filled within it answers `400` instead of a short page, so raise it if clients page deep into large governed collections |
-| `max-concurrent-lists` | `32` | bounds the decided lists in flight across all requests, so list work is at most about this × `max-scan`. One more answers `503` instead of queueing |
+| `max-concurrent-lists` | `32` | bounds the decided lists in flight across all requests, so list work is at most about this × `max-scan`. One more answers `503` instead of queueing in `enforce`; `observe` returns its page undecided |
+| `max-concurrent-lists-per-subject` | `4` | bounds the decided lists in flight per identity, anonymous callers counting as one, so one caller cannot take every slot of `max-concurrent-lists` |
+| `overfetch-factor` | `4` | each storage window is the remaining work × this, so a collection where most entities are hidden needs fewer round trips; higher values read more entities per request (still bounded by `max-scan`) |
+| `max-window` | `1000` | the largest page one storage call asks for. Orion-LD and Scorpio reject a `limit` above 1000, so keep it at or below that on a broker; PostgreSQL has no cap and can take more. Never applied below the client's `limit` |
 | `mode` | `enforce` | `observe` asks the PDP exactly as `enforce`, logs each would-be drop at `INFO` and filters nothing — how to measure a policy's impact before it bites |
 | `derive-catalog-visibility` | `false` | the upward rule costs an extra query |
 | `total-count` | `exact` | correct headers by default; degrades to `omit` past `max-scan` |
@@ -530,6 +542,8 @@ Failure modes that are not settings:
 | the PDP is unreachable, times out or answers garbage | deny, or permit with `fail-open: true` | `PDP_FAILURE` |
 | a carried policy cannot be read | deny, or permit with `fail-open: true` | `UNREADABLE_POLICY` |
 | a governed entity cannot be rendered for the PDP (no `PolicyResourceView` for its type, or the view or mapper throws) | **deny**, whatever `fail-open` is; the PDP is not called | `ENTITY_UNRENDERABLE` |
+| a list page cannot be filled within `max-scan` storage entities and the match set continues | `400`, `ErrorDetails` asks the caller to narrow the filter or use a smaller offset or limit; `WARN` log names path, offset, limit, budget | — |
+| more than `max-concurrent-lists`, or `max-concurrent-lists-per-subject` for one identity, decided lists in flight | `503` with `Retry-After`; `WARN` log names the cap to raise | — |
 
 An unrenderable entity is a code defect, not an operator's policy, so `fail-open` does not apply to
 it; its own source keeps the audit from reporting a broken policy when the policy is fine.
@@ -572,6 +586,7 @@ access-policy:
   overfetch-factor: 4           # window = remaining work × this, so sparse collections need fewer round trips
   max-window: 1000              # largest storage page; Orion-LD and Scorpio reject a limit above 1000, PostgreSQL has no cap
   max-concurrent-lists: 32      # decided lists in flight process-wide; one more answers 503
+  max-concurrent-lists-per-subject: 4  # decided lists in flight per identity, anonymous counting as one
   decision-ttl: 60s             # a unit is mandatory, a unit-less value is silently dropped
   fail-open: false
   pdp:

@@ -65,6 +65,8 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxWindow, 1000),
 				Arguments.of("max-concurrent-lists",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxConcurrentLists, 32),
+				Arguments.of("max-concurrent-lists-per-subject", (Function<AccessPolicyProperties, Object>)
+						AccessPolicyProperties::getMaxConcurrentListsPerSubject, 4),
 				Arguments.of("decision-ttl",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDecisionTtl,
 						Duration.ofSeconds(60)),
@@ -133,6 +135,8 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxWindow, 5000),
 				Arguments.of("max-concurrent-lists", "4",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxConcurrentLists, 4),
+				Arguments.of("max-concurrent-lists-per-subject", "2", (Function<AccessPolicyProperties, Object>)
+						AccessPolicyProperties::getMaxConcurrentListsPerSubject, 2),
 				Arguments.of("decision-ttl", "30s",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDecisionTtl,
 						Duration.ofSeconds(30)),
@@ -175,7 +179,8 @@ class AccessPolicyPropertiesTest {
 	}
 
 	private static Stream<Arguments> invalidValues() {
-		Stream<Arguments> belowOne = Stream.of("max-scan", "overfetch-factor", "max-window", "max-concurrent-lists")
+		Stream<Arguments> belowOne = Stream.of("max-scan", "overfetch-factor", "max-window", "max-concurrent-lists",
+				"max-concurrent-lists-per-subject")
 				.flatMap(property -> Stream.of("0", "-1")
 						.map(value -> Arguments.of(Map.of(key(property), value), property)));
 		return Stream.concat(belowOne, Stream.of(
@@ -192,6 +197,8 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("audit.enabled"), "yes"), "audit.enabled"),
 				Arguments.of(Map.of(key("max-window"), "many"), "max-window"),
 				Arguments.of(Map.of(key("max-concurrent-lists"), "many"), "max-concurrent-lists"),
+				Arguments.of(Map.of(key("max-concurrent-lists-per-subject"), "many"),
+						"max-concurrent-lists-per-subject"),
 				Arguments.of(Map.of(key("enabled"), "false", key("decision-ttl"), "60"), "decision-ttl")));
 	}
 

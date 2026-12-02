@@ -187,19 +187,18 @@ public class AccessPolicyPaginationIT extends AbstractApiIT implements TestPrope
 
 	/**
 	 * Storage maps every listed document into the endpoint's class, so offerings listed through the ungoverned
-	 * category endpoint would pass the policy undecided. Either the filter is an attribute filter or it is rejected.
+	 * category endpoint would pass the policy undecided. QueryParser makes {@code type} an extension-attribute filter
+	 * for every domain class, which no category matches. Should it ever route {@code type} to the listed types,
+	 * AbstractApiController#narrowTypes answers 400 and this test fails, so the change is reviewed.
 	 */
 	@Test
-	public void aForeignTypeFilterCannotListHiddenOfferings() throws Exception {
+	public void aTypeFilterIsAnAttributeFilterAndListsNoOfferingAsACategory() throws Exception {
 		HttpResponse<String> page = callAndCatch(() -> httpClient.toBlocking().exchange(HttpRequest.GET(CATEGORY_PATH
 				+ "?" + TYPE + "=" + ProductOffering.TYPE_PRODUCT_OFFERING + "&" + filter()).bearerAuth(TOKEN_B),
 				String.class));
 
-		if (page.getStatus() == HttpStatus.BAD_REQUEST) {
-			return;
-		}
 		assertEquals(HttpStatus.OK, page.getStatus(), page.body());
-		assertTrue(ids(page).stream().noneMatch(allIds::contains), "No offering may be listed as a category.");
+		assertEquals(List.of(), ids(page), "No offering may be listed as a category.");
 	}
 
 	/** The uncapped window would be 1200, which Orion-LD rejects with 400 and Scorpio with 403. */

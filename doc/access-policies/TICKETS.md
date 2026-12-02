@@ -688,10 +688,15 @@ not walked: the chain is offering → specification → service specifications.
 entities answers `400` (`ScanBudgetExhaustedException`), even when everything is permitted, until
 [AP-19](#ap-19--the-cursor-memo). A match set that ends exactly at the budget is not affected: a one-entity
 probe detects the end and answers `200`. The budget does not grow with the client's `limit`: a `limit` above
-`max-scan` is served only when the match set ends within it. `observe` does not refill, so it pages exactly as
-with the feature off. A `type` filter naming a type outside the endpoint's own answers `400`, since storage would
-map it into the endpoint's class and the policy would see an ungoverned entity. More than
-`max-concurrent-lists` decided lists in flight answer `503`.
+`max-scan` is served only when the match set ends within it.
+
+**Also shipped with AP-12.** `observe` does not refill, so it pages exactly as with the feature off; it decides
+at most `max-scan` items of its page, only while a list slot is free, and never answers `503`. A `type` filter
+naming a type outside the endpoint's own answers `400`, in every deployment, since storage would map it into the
+endpoint's class; `QueryParser` currently reads `type` as an extension-attribute filter, so the check is not
+reached today. More than `max-concurrent-lists` decided lists in flight, or `max-concurrent-lists-per-subject`
+for one identity, answer `503` with `Retry-After`. A rate limit in front of the list endpoints is required when
+access-policy is enabled, since the caps bound work per identity, not the number of identities.
 
 **Residual risk.** Whether a request answers `400` or `200` past the end of the permitted set tells whether the
 whole match set, hidden entities included, exceeds `max-scan`. A caller who can create entities matching a

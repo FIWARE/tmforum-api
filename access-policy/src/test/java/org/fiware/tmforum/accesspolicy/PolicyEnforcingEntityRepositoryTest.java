@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -190,6 +191,11 @@ class PolicyEnforcingEntityRepositoryTest {
 
 	/** The INFO events the repository logs while {@code call} runs. */
 	private static List<ILoggingEvent> infoLogged(Runnable call) {
+		return logged(Level.INFO, call);
+	}
+
+	/** The events of exactly {@code level} the repository logs while {@code call} runs. */
+	private static List<ILoggingEvent> logged(Level level, Runnable call) {
 		Logger logger = (Logger) LoggerFactory.getLogger(PolicyEnforcingEntityRepository.class);
 		Level previousLevel = logger.getLevel();
 		ListAppender<ILoggingEvent> appender = new ListAppender<>();
@@ -202,7 +208,7 @@ class PolicyEnforcingEntityRepositoryTest {
 			logger.detachAppender(appender);
 			logger.setLevel(previousLevel);
 		}
-		return appender.list.stream().filter(event -> event.getLevel() == Level.INFO).toList();
+		return appender.list.stream().filter(event -> event.getLevel() == level).toList();
 	}
 
 	/** Asserts one observed drop per denial and that it names the identity but carries no token or entity body. */
@@ -642,6 +648,8 @@ class PolicyEnforcingEntityRepositoryTest {
 	private static final int DENIED_REMAINDER = 1;
 	private static final int SMALL_MAX_SCAN = 2;
 	private static final int SINGLE_LIST = 1;
+	private static final Subject OTHER_CONSUMER = Subject.of("did:web:other-consumer", Map.of(), Instant.EPOCH,
+			TestTokens.UNVALIDATED_TOKEN);
 	private static final int SMALL_LIMIT = 2;
 	private static final int OBSERVED_OFFSET = 1;
 	private static final int OBSERVED_LIMIT = 6;
@@ -650,6 +658,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	private static final Duration BLOCK_TIMEOUT = Duration.ofSeconds(10);
 	private static final long RENDER_DELAY_MILLIS = 20;
 	private static final Offering ID_LESS = new Offering(null);
+	private static final int UNUSABLE_IN_LIST = 2;
 	/** Listed through a client's {@code type} filter into a class its id's type segment does not map. */
 	private static final Offering FOREIGN_TYPED = new Offering("urn:ngsi-ld:product-specification:hidden");
 	private static final Function<String, Class<? extends Object>> POLYMORPHIC_TYPE_TO_CLASS = type -> Offering.class;
@@ -892,19 +901,24 @@ class PolicyEnforcingEntityRepositoryTest {
 		properties.setMode(mode);
 		governsListedOfferings();
 		Object allowed = offerings(1).getFirst();
-		List<Object> stored = List.of(unusable, allowed);
+		List<Object> stored = List.of(unusable, allowed, unusable);
 		stores(FIND_ENTITIES, stored);
 		AtomicReference<PagedResult<?>> page = new AtomicReference<>();
+		AtomicReference<List<ILoggingEvent>> logged = new AtomicReference<>();
 
-		List<ILoggingEvent> logged = infoLogged(() -> page.set(pageAsConsumer(FIND_ENTITIES, OFFSET, LIMIT)));
+		List<ILoggingEvent> warned = logged(Level.WARN,
+				() -> logged.set(infoLogged(() -> page.set(pageAsConsumer(FIND_ENTITIES, OFFSET, LIMIT)))));
 
 		assertEquals(mode == Mode.OBSERVE ? stored : List.of(allowed), page.get().items());
 		assertEquals(List.of(allowed), recordingView.rendered);
 		verify(policyResolver, never()).resolve(same(unusable), any(), any());
 		verify(decisionCache, times(1)).decide(any(), any(), anyString(), anyString(), any(), any());
-		assertEquals(mode == Mode.OBSERVE ? 1 : 0, logged.size());
-		logged.forEach(event -> assertTrue(event.getFormattedMessage().contains("resource "
+		assertEquals(mode == Mode.OBSERVE ? UNUSABLE_IN_LIST : 0, logged.get().size());
+		logged.get().forEach(event -> assertTrue(event.getFormattedMessage().contains("resource "
 				+ Offering.class.getSimpleName() + " absent"), event.getFormattedMessage()));
+		assertEquals(1, warned.size(), "One WARN per list, however many entities lack a usable id.");
+		assertTrue(warned.getFirst().getFormattedMessage().startsWith("Denied " + UNUSABLE_IN_LIST + " "),
+				warned.getFirst().getFormattedMessage());
 	}
 
 	static Stream<Arguments> firstWindows() {
@@ -942,28 +956,99 @@ class PolicyEnforcingEntityRepositoryTest {
 				.verify(BLOCK_TIMEOUT);
 	}
 
-	@ParameterizedTest(name = "{0}, {1}")
-	@MethodSource("callsAndModes")
-	void aListBeyondTheCapacityIsRejectedUnreadAndItsSlotIsReleased(ListCall listCall, Mode mode) {
-		properties.setMode(mode);
-		properties.setMaxConcurrentLists(SINGLE_LIST);
-		governsListedOfferings();
-		List<Object> stored = offerings(STORED);
+	/** Lets the first delegate call hang, so the list that makes it holds its slot until disposed. */
+	private AtomicInteger firstListHangs(ListCall listCall, List<Object> stored) {
 		AtomicInteger delegateCalls = new AtomicInteger();
-		// the first list hangs in storage and holds the only slot
 		when(listCall.delegateCall().apply(delegate)).thenAnswer(invocation -> delegateCalls.getAndIncrement() == 0
 				? Mono.never()
 				: serve(stored, invocation.getArgument(0), invocation.getArgument(1)));
+		return delegateCalls;
+	}
+
+	static Stream<Arguments> capacities() {
+		// the process cap, the per-subject cap, and the subject a second list is made as
+		return listCalls().flatMap(call -> Stream.of(
+				Arguments.of(call, SINGLE_LIST, AccessPolicyProperties.DEFAULT_MAX_CONCURRENT_LISTS_PER_SUBJECT,
+						OTHER_CONSUMER, ListSlots.PROCESS_CAPACITY_PROPERTY),
+				Arguments.of(call, AccessPolicyProperties.DEFAULT_MAX_CONCURRENT_LISTS, SINGLE_LIST, CONSUMER,
+						ListSlots.SUBJECT_CAPACITY_PROPERTY),
+				Arguments.of(call, SINGLE_LIST, SINGLE_LIST, Subject.ANONYMOUS, ListSlots.PROCESS_CAPACITY_PROPERTY)));
+	}
+
+	@ParameterizedTest(name = "{0}, max {1}, per subject {2}, then as {3}")
+	@MethodSource("capacities")
+	void anEnforcedListBeyondACapIsRejectedUnreadAndItsSlotIsReleased(ListCall listCall, int capacity,
+			int subjectCapacity, Subject second, String exceeded) {
+		properties.setMaxConcurrentLists(capacity);
+		properties.setMaxConcurrentListsPerSubject(subjectCapacity);
+		governsListedOfferings();
+		AtomicInteger delegateCalls = firstListHangs(listCall, offerings(STORED));
 
 		Disposable held = listAsConsumer(listCall, OFFSET, SMALL_LIMIT).subscribe();
-		StepVerifier.create(listAsConsumer(listCall, OFFSET, SMALL_LIMIT))
-				.expectError(ListCapacityExceededException.class)
+		StepVerifier.create(asSubject(second, () -> listCall.client().invoke(repository, OFFSET, SMALL_LIMIT)))
+				.expectErrorSatisfies(error -> assertEquals(exceeded,
+						((ListCapacityExceededException) error).property()))
 				.verify(BLOCK_TIMEOUT);
 		assertEquals(1, delegateCalls.get(), "A rejected list must not read storage.");
 
 		held.dispose();
 		assertEquals(SMALL_LIMIT, pageAsConsumer(listCall, OFFSET, SMALL_LIMIT).items().size(),
 				"A cancelled list must release its slot.");
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listCalls")
+	void anotherSubjectListsWhileOneHoldsItsSubjectCap(ListCall listCall) {
+		properties.setMaxConcurrentListsPerSubject(SINGLE_LIST);
+		governsListedOfferings();
+		firstListHangs(listCall, offerings(STORED));
+
+		Disposable held = listAsConsumer(listCall, OFFSET, SMALL_LIMIT).subscribe();
+		try {
+			PagedResult<?> page = asSubject(OTHER_CONSUMER,
+					() -> listCall.client().invoke(repository, OFFSET, SMALL_LIMIT)).block(BLOCK_TIMEOUT);
+			assertEquals(SMALL_LIMIT, page.items().size());
+		} finally {
+			held.dispose();
+		}
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listCalls")
+	void observeWithoutASlotReturnsTheDelegatePageUndecided(ListCall listCall) {
+		properties.setMaxConcurrentLists(SINGLE_LIST);
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		AtomicInteger delegateCalls = firstListHangs(listCall, stored);
+		// only an enforced list holds a slot while storage hangs, so take the only one in enforce
+		Disposable held = listAsConsumer(listCall, OFFSET, SMALL_LIMIT).subscribe();
+		properties.setMode(Mode.OBSERVE);
+		try {
+			PagedResult<?> page = pageAsConsumer(listCall, OFFSET, SMALL_LIMIT);
+
+			assertEquals(new PagedResult<>(stored.subList(OFFSET, SMALL_LIMIT), OFFSET, SMALL_LIMIT, STORED), page);
+			assertEquals(2, delegateCalls.get(), "Observe reads storage once, as with the feature off.");
+			assertTrue(recordingView.rendered.isEmpty(), "Nothing is decided without a slot.");
+			verifyNoInteractions(decisionCache);
+		} finally {
+			held.dispose();
+		}
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listCalls")
+	void observeDecidesAtMostMaxScanItemsOfThePage(ListCall listCall) {
+		properties.setMode(Mode.OBSERVE);
+		properties.setMaxScan(SMALL_MAX_SCAN);
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		stores(listCall, stored);
+
+		PagedResult<?> page = pageAsConsumer(listCall, OFFSET, STORED);
+
+		assertEquals(new PagedResult<>(stored, OFFSET, STORED, STORED), page);
+		// decided concurrently, so in any order
+		assertEquals(Set.copyOf(stored.subList(OFFSET, SMALL_MAX_SCAN)), Set.copyOf(recordingView.rendered));
 	}
 
 	static Stream<Arguments> callsAndModes() {

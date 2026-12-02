@@ -23,6 +23,7 @@ public class AccessPolicyProperties {
 	public static final int DEFAULT_OVERFETCH_FACTOR = 4;
 	public static final int DEFAULT_MAX_WINDOW = 1000;
 	public static final int DEFAULT_MAX_CONCURRENT_LISTS = 32;
+	public static final int DEFAULT_MAX_CONCURRENT_LISTS_PER_SUBJECT = 4;
 	public static final Duration DEFAULT_DECISION_TTL = Duration.ofSeconds(60);
 	public static final String DEFAULT_PDP_PATH = "/validate";
 	public static final Duration DEFAULT_PDP_TIMEOUT = Duration.ofSeconds(2);
@@ -73,10 +74,16 @@ public class AccessPolicyProperties {
 	private int maxWindow = DEFAULT_MAX_WINDOW;
 
 	/**
-	 * Decided lists in flight across all requests, so total list work is about this times {@code max-scan}. A list
-	 * beyond it answers {@code 503} at once rather than queue.
+	 * Decided lists in flight across all requests, so total list work is about this times {@code max-scan}. In
+	 * {@code enforce} a list beyond it answers {@code 503} at once rather than queue; {@code observe} returns it undecided.
 	 */
 	private int maxConcurrentLists = DEFAULT_MAX_CONCURRENT_LISTS;
+
+	/**
+	 * Decided lists in flight per identity, anonymous callers counting as one, so a single caller cannot take every
+	 * slot of {@code max-concurrent-lists}.
+	 */
+	private int maxConcurrentListsPerSubject = DEFAULT_MAX_CONCURRENT_LISTS_PER_SUBJECT;
 
 	/**
 	 * How long a PDP decision is cached. A unit is mandatory.

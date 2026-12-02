@@ -45,7 +45,7 @@ import static org.fiware.tmforum.common.CommonConstants.DEFAULT_OFFSET;
 public abstract class AbstractApiController<T> {
 
 	protected static final String NO_SUCH_ENTITY = "No such entity exists.";
-	private static final String FOREIGN_TYPE_MESSAGE = "Type %s cannot be listed through this endpoint.";
+	private static final String FOREIGN_TYPE_MESSAGE = "Type %s cannot be listed through this endpoint; it lists %s.";
 
 	protected final QueryParser queryParser;
 	protected final ReferenceValidationService validationService;
@@ -160,7 +160,8 @@ public abstract class AbstractApiController<T> {
 
 	/**
 	 * The client's {@code type} filter, which may narrow the endpoint's types but never widen them: the storage maps
-	 * every listed entity to the endpoint's class, and access policies govern a list by that class (AP-12).
+	 * every listed entity to the endpoint's class, and access policies govern a list by that class (AP-12). Unreachable
+	 * today, as QueryParser makes {@code type} an extension-attribute filter for every domain class.
 	 */
 	private static String narrowTypes(String requestedTypes, String defaultTypes) {
 		if (requestedTypes == null) {
@@ -170,7 +171,7 @@ public abstract class AbstractApiController<T> {
 		List<String> foreign = splitTypes(requestedTypes).filter(type -> !listable.contains(type)).toList();
 		if (!foreign.isEmpty()) {
 			throw new TmForumException(String.format(FOREIGN_TYPE_MESSAGE, String.join(QueryParser.TMFORUM_OR_VALUE,
-					foreign)), TmForumExceptionReason.INVALID_DATA);
+					foreign), defaultTypes), TmForumExceptionReason.INVALID_DATA);
 		}
 		return requestedTypes;
 	}

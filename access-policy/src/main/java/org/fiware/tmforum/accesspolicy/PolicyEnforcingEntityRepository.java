@@ -18,6 +18,7 @@ import reactor.core.scheduler.Schedulers;
 
 import java.net.URI;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -48,6 +49,11 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	// the adapters read a null offset as the first entity
 	private static final int FIRST_OFFSET = 0;
 	private static final String UNUSABLE_ID_LOG = "The id of a listed {} cannot decide it ({}), so it is denied.";
+	private static final String UNUSABLE_IDS_LOG = "Denied {} listed entities of {} without a usable id; DEBUG logs "
+			+ "each one's class and reason.";
+	private static final String OBSERVE_PARTIAL_LOG = "Observe leaves {} of {} listed entities undecided: past "
+			+ "access-policy.max-scan.";
+	private static final String OBSERVE_UNDECIDED_LOG = "Observe leaves {} listed entities undecided: {}";
 	// never claims, token or entity body: they may hold PII and credentials
 	static final String OBSERVED_DENIAL = "Observe mode admits a read enforce would drop: request {}, resource {} {}, "
 			+ "subject {}, source {}, policy {}, reason {}";
@@ -59,7 +65,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private final CompositionCache compositionCache;
 	private final AccessPolicyProperties properties;
 	private final PolicyResourceRenderer renderer;
-	private final AtomicInteger listsInFlight = new AtomicInteger();
+	private final ListSlots listSlots = new ListSlots();
 
 	public PolicyEnforcingEntityRepository(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
 			PolicyResolver policyResolver, DecisionCache decisionCache, CompositionCache compositionCache,
@@ -189,38 +195,54 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch) {
 		Subject subject = SubjectResolutionFilter.subjectOf(request).orElse(Subject.ANONYMOUS);
 		String method = request.getMethodName();
-		Function<T, Mono<Boolean>> admit = entity -> admit(entity, method, subject);
-		return withinListCapacity(() -> decidedList(offset, limit, fetch, admit));
-	}
-
-	/**
-	 * Bounds the decided lists in flight across all requests: each may read {@code max-scan} entities and ask the PDP
-	 * for every one, so one past {@code max-concurrent-lists} fails at once instead of queueing on the shared workers.
-	 */
-	private <T> Mono<T> withinListCapacity(Supplier<Mono<T>> list) {
-		return Mono.defer(() -> {
-			int capacity = properties.getMaxConcurrentLists();
-			if (listsInFlight.incrementAndGet() > capacity) {
-				listsInFlight.decrementAndGet();
-				return Mono.error(new ListCapacityExceededException(capacity));
+		String slotKey = subject.isAnonymous() ? ANONYMOUS_IDENTITY : subject.identity();
+		AtomicInteger unusable = new AtomicInteger();
+		Function<T, Mono<Boolean>> admit = entity -> admit(entity, method, subject, unusable);
+		Mono<PagedResult<T>> listed = properties.getMode() == Mode.OBSERVE
+				? fetch.apply(offset, limit).flatMap(page -> observed(page, admit, slotKey))
+				: withinListCapacity(slotKey, () -> enforced(offset, limit, fetch, admit));
+		// one line per list, however many of its entities lack a usable id
+		return listed.doFinally(signal -> {
+			if (unusable.get() > 0) {
+				log.warn(UNUSABLE_IDS_LOG, unusable.get(), request.getPath());
 			}
-			// released on completion, error and cancellation alike
-			return Mono.defer(list).doFinally(signal -> listsInFlight.decrementAndGet());
 		});
 	}
 
 	/**
-	 * {@code observe} decides and logs the one page the delegate returns and keeps it as is, total included;
-	 * {@code enforce} refills, or filters the one page a null {@code limit} asks for.
+	 * Holds a slot of {@link ListSlots} for the list, so each may read {@code max-scan} entities and ask the PDP for
+	 * every one; a list past either cap fails at once instead of queueing on the shared workers.
 	 */
-	private <T> Mono<PagedResult<T>> decidedList(Integer offset, Integer limit,
-			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit) {
-		if (properties.getMode() == Mode.OBSERVE) {
-			return fetch.apply(offset, limit).flatMap(page -> admitted(page.items(), admit).then(Mono.just(page)));
+	private <T> Mono<T> withinListCapacity(String slotKey, Supplier<Mono<T>> list) {
+		// released on completion, error and cancellation alike
+		return Mono.using(() -> listSlots.acquire(slotKey, properties.getMaxConcurrentLists(),
+				properties.getMaxConcurrentListsPerSubject()), key -> Mono.defer(list), listSlots::release);
+	}
+
+	/**
+	 * Logs the would-be denials of the one page the delegate returned and returns it as is, total included. Never
+	 * fails for capacity: without a slot, or past {@code max-scan} items, the rest stays undecided.
+	 */
+	private <T> Mono<PagedResult<T>> observed(PagedResult<T> page, Function<T, Mono<Boolean>> admit, String slotKey) {
+		List<T> items = page.items();
+		int decided = Math.min(items.size(), properties.getMaxScan());
+		if (decided < items.size()) {
+			log.warn(OBSERVE_PARTIAL_LOG, items.size() - decided, items.size());
 		}
+		return withinListCapacity(slotKey, () -> PageRefill.admitted(items.subList(0, decided), admit).then())
+				.onErrorResume(ListCapacityExceededException.class, e -> {
+					log.warn(OBSERVE_UNDECIDED_LOG, items.size(), e.getMessage());
+					return Mono.empty();
+				})
+				.thenReturn(page);
+	}
+
+	/** Refills the client's page, or filters the one page a null {@code limit} asks for. */
+	private <T> Mono<PagedResult<T>> enforced(Integer offset, Integer limit,
+			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit) {
 		if (limit == null) {
 			// unpaged, or the backend's default page: there is no client page to refill
-			return fetch.apply(offset, null).flatMap(page -> admitted(page.items(), admit).collectList()
+			return fetch.apply(offset, null).flatMap(page -> PageRefill.admitted(page.items(), admit).collectList()
 					.map(items -> new PagedResult<>(items, page.offset(), page.limit(), null)));
 		}
 		PageRefill.RefillBounds bounds = new PageRefill.RefillBounds(properties.getOverfetchFactor(),
@@ -228,14 +250,11 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		return PageRefill.fill(Objects.requireNonNullElse(offset, FIRST_OFFSET), limit, bounds, fetch, admit);
 	}
 
-	private static <T> Flux<T> admitted(Iterable<T> items, Function<T, Mono<Boolean>> admit) {
-		return Flux.fromIterable(items).flatMapSequential(
-				item -> admit.apply(item).filter(Boolean::booleanValue).map(admitted -> item),
-				PageRefill.DECISION_CONCURRENCY);
-	}
-
-	/** Decides one listed entity off the event loop. An ungoverned runtime class passes, as {@code get} never decides it. */
-	private Mono<Boolean> admit(Object entity, String method, Subject subject) {
+	/**
+	 * Decides one listed entity off the event loop. An ungoverned runtime class passes, as {@code get} never decides it.
+	 * A governed one without a usable id is denied undecided and counted in {@code unusable}.
+	 */
+	private Mono<Boolean> admit(Object entity, String method, Subject subject, AtomicInteger unusable) {
 		Class<?> entityClass = entity.getClass();
 		if (!policyCarriers.isGoverned(entityClass)) {
 			// ResolvedPolicies.NONE would apply default-decision: deny to it
@@ -246,7 +265,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		if (id == null) {
 			// the resource type, the resolver and the PDP all need an id of the entity's own type: fail closed
 			String type = entityClass.getSimpleName();
-			log.warn(UNUSABLE_ID_LOG, entityClass.getName(), listed.unusableReason());
+			unusable.incrementAndGet();
+			log.debug(UNUSABLE_ID_LOG, entityClass.getName(), listed.unusableReason());
 			return Mono.just(admits(AccessDecision.entityUnrenderable(listed.unusableReason()), method, type, null,
 					subject));
 		}

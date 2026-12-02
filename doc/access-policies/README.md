@@ -63,7 +63,9 @@ from a bearer token, a decorator around the
 [`EntityReadRepository`](../../storage-api/src/main/java/org/fiware/tmforum/storage/EntityReadRepository.java)
 storage port that filters what the port returns, and a client for the Policy Decision Point. With
 `access-policy.enabled` unset, `@Requires` keeps every one of those beans out of the context and the
-APIs behave exactly as they do today. With it on, a `GET` of a restricted entity answers `404`, a
+APIs behave exactly as they do today. (A list's `type` filter may only narrow the endpoint's own types, in
+every deployment, but `QueryParser` currently reads `type` as an extension-attribute filter, so that check is
+never reached.) With it on, a `GET` of a restricted entity answers `404`, a
 list omits it and still returns a full page (correct counts follow with AP-13), and a `ProductOrder` referencing it
 is refused with `403` before anything is written.
 
