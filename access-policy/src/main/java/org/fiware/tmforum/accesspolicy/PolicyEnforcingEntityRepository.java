@@ -201,12 +201,16 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		Mono<PagedResult<T>> listed = properties.getMode() == Mode.OBSERVE
 				? fetch.apply(offset, limit).flatMap(page -> observed(page, admit, slotKey))
 				: withinListCapacity(slotKey, () -> enforced(offset, limit, fetch, admit));
-		// one line per list, however many of its entities lack a usable id
-		return listed.doFinally(signal -> {
-			if (unusable.get() > 0) {
-				log.warn(UNUSABLE_IDS_LOG, unusable.get(), request.getPath());
+		// one line per list, however many of its entities lack a usable id; logged before the page is passed on,
+		// since doFinally would run only after a blocking caller already has it
+		Runnable warnUnusable = () -> {
+			int count = unusable.getAndSet(0);
+			if (count > 0) {
+				log.warn(UNUSABLE_IDS_LOG, count, request.getPath());
 			}
-		});
+		};
+		return listed.doOnSuccess(page -> warnUnusable.run()).doOnError(e -> warnUnusable.run())
+				.doOnCancel(warnUnusable);
 	}
 
 	/**
