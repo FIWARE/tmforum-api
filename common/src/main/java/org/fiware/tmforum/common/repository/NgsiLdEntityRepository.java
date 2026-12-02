@@ -6,6 +6,7 @@ import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.HttpResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.fiware.ngsi.api.EntitiesApiClient;
+import org.fiware.ngsi.model.EntityListVO;
 import org.fiware.tmforum.common.CommonConstants;
 import org.fiware.tmforum.common.configuration.GeneralProperties;
 import org.fiware.tmforum.common.configuration.NgsiLdBrokerProperties;
@@ -19,6 +20,7 @@ import org.fiware.tmforum.storage.StorageException;
 import org.fiware.tmforum.storage.StorageOperation;
 import org.fiware.tmforum.storage.query.EntityQuery;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Flux;
 
 import jakarta.inject.Singleton;
 import java.net.URI;
@@ -120,6 +122,52 @@ public class NgsiLdEntityRepository extends NgsiLdBaseRepository implements Enti
                         .zipWith(totalCount(response, offset, limit, ids, types, query))
                         .map(page -> new PagedResult<>(page.getT1(), offset, limit, page.getT2().orElse(null))))
                 .onErrorMap(NgsiLdEntityRepository::listFailure);
+    }
+
+    @Override
+    public <T> Mono<PagedResult<T>> findEntitiesAfter(Integer limit, Class<T> entityClass,
+            EntityQuery query, String ids, String types, String token) {
+        return Mono.defer(() -> {
+            String filter = renderFilter(query);
+            CursorPagination cursor = new CursorPagination(renderOrderBy(query), filter, token);
+            return cursorResponse(limit, filter, ids, types, cursor)
+                    .flatMap(response -> {
+                        EntityListVO rows = response.body() == null ? new EntityListVO() : response.body();
+                        String next = cursor.next(rows, limit, extractTotalCount(response));
+                        return zipToList(rows.stream(), entityClass)
+                                .map(entities -> new PagedResult<>(entities, 0, limit, null, next));
+                    });
+        }).onErrorMap(NgsiLdEntityRepository::listFailure);
+    }
+
+    @Override
+    public <T> Mono<PagedResult<T>> findEntitiesPolymorphicAfter(Integer limit, String types,
+            EntityQuery query, String ids, String token, Function<String, Class<? extends T>> typeToClass) {
+        return Mono.defer(() -> {
+            String filter = renderFilter(query);
+            CursorPagination cursor = new CursorPagination(renderOrderBy(query), filter, token);
+            return cursorResponse(limit, filter, ids, types, cursor)
+                    .flatMap(response -> {
+                        EntityListVO rows = response.body() == null ? new EntityListVO() : response.body();
+                        String next = cursor.next(rows, limit, extractTotalCount(response));
+                        return zipToPolymorphicList(rows.stream(), typeToClass)
+                                .map(entities -> new PagedResult<>(entities, 0, limit, null, next));
+                    });
+        }).onErrorMap(NgsiLdEntityRepository::listFailure);
+    }
+
+    private Mono<HttpResponse<EntityListVO>> cursorResponse(Integer limit, String query, String ids, String types,
+            CursorPagination cursor) {
+        return Flux.fromIterable(cursor.requiredProperties())
+                .concatMap(field -> entitiesApi.queryEntities(brokerProperties.getTenant(), ids, null, types, null,
+                                query, field + ";desc", null, null, null, null, null, 1, 0, false, "sysAttrs", getLinkHeader())
+                        .doOnNext(response -> {
+                            if (response.body() != null && !response.body().isEmpty()) {
+                                cursor.value(response.body().getFirst(), field);
+                            }
+                        }))
+                .then(Mono.defer(() -> entitiesApi.queryEntities(brokerProperties.getTenant(), ids, null, types, null,
+                        cursor.query(), cursor.orderBy(), null, null, null, null, null, limit, 0, true, "sysAttrs", getLinkHeader())));
     }
 
     private String renderFilter(EntityQuery query) {
