@@ -75,7 +75,7 @@ Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PageRefill.j
 ### Step 2: decorator branches, decorator tests and docs
 Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnforcingEntityRepository.java`,
 `access-policy/src/test/java/org/fiware/tmforum/accesspolicy/PolicyEnforcingEntityRepositoryTest.java`,
-`doc/access-policies/ARCHITECTURE.md`.
+`doc/access-policies/ARCHITECTURE.md`, `doc/access-policies/TICKETS.md`.
 
 - `enforced(...)` unpaged branch (`limit == null`): the total is `page.totalCount()` under `UPSTREAM` and `null`
   otherwise. Leave `observed(...)` unchanged, and pin that with a test.
@@ -83,10 +83,16 @@ Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnforc
   ~889) with a test parameterized over `TotalCount`. Cover both `findEntities` and `findEntitiesPolymorphic`, paged
   and unpaged. Also check that `observe` returns the delegate's total in every mode.
 - `ARCHITECTURE.md`:
+  - Line ~446, above the `total-count` table: drop "Not implemented yet: until AP-13, a refilled list always behaves
+    as `omit` below."
   - Configuration table row (~line 546): drop "Not applied yet. Until AP-13 …" and describe the applied behaviour,
     including the `206` decision for a page past the permitted count.
   - Example YAML comment (~line 603): drop "not applied until AP-13".
   - Keep the `total-count` table (~line 448) consistent: `exact` with no upstream total → `null`, `upstream` leaks.
+- `TICKETS.md` § AP-13, the bullet "AP-12 returns a `null` total for every refilled list … This ticket decides which
+  status is correct" (~line 737): reword it to state the decision, i.e. a page at or past the permitted count answers
+  `206` with `X-Total-Count` set to the permitted count, like an ungoverned list past its end, and is pinned by
+  `AccessPolicyPaginationIT.pagePastThePermittedCountIsEmpty`.
 - Acceptance: `mvn test -pl access-policy` passes, and `mvn test -pl common -am` still compiles and passes.
 
 ### Step 3: `AccessPolicyPaginationIT` parameterized over `total-count`
