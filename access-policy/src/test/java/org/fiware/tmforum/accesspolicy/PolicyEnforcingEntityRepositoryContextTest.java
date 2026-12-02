@@ -165,6 +165,11 @@ class PolicyEnforcingEntityRepositoryContextTest {
 		}
 
 		@Override
+		public URI id(WiringNode entity) {
+			return URI.create(entity.id());
+		}
+
+		@Override
 		public List<CarriedPolicy> carriedPolicies(WiringNode entity) {
 			return entity.policies().stream().map(policy -> new CarriedPolicy("accessPolicy", policy)).toList();
 		}

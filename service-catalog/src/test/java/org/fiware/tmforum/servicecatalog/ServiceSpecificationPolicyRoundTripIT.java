@@ -18,9 +18,11 @@ import org.fiware.tmforum.service.CharacteristicSpecification;
 import org.fiware.tmforum.service.CharacteristicValueSpecification;
 import org.fiware.tmforum.servicecatalog.domain.ServiceSpecification;
 import org.fiware.tmforum.storage.EntityReadRepository;
+import org.fiware.tmforum.storage.PagedResult;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import reactor.core.publisher.Mono;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -44,7 +46,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * AP-01: pins whether an ODRL policy on a service specification characteristic value survives POST -> storage -> GET,
- * and whether it is reachable on the domain object the storage port returns. Mirrors ProductOfferingPolicyRoundTripIT.
+ * and whether it is reachable on the domain object the storage port returns, read by id and listed. Mirrors
+ * ProductOfferingPolicyRoundTripIT.
  * Subtrees compare by {@link JsonNode#equals}: key order is ignored, array order, value types and keys are not.
  * The outcomes below were observed on orion-ld, scorpio, postgresql, orion-ld+redis and scorpio+redis.
  */
@@ -83,6 +86,8 @@ public class ServiceSpecificationPolicyRoundTripIT extends AbstractApiIT {
 	// observed: a top-level unknown key fails the schema validation, which names the key
 	private static final String TOP_LEVEL_KEY_REJECTION =
 			"Additional properties not allowed: [" + PRODUCT_CHARACTERISTIC + "]";
+	private static final int FIRST_PAGE = 0;
+	private static final int SINGLE_ITEM = 1;
 
 	private final HttpClient httpClient;
 	private final EntityReadRepository entityReadRepository;
@@ -108,7 +113,7 @@ public class ServiceSpecificationPolicyRoundTripIT extends AbstractApiIT {
 
 	/** Where a stored policy is observed. */
 	enum Level {
-		API, STORE_READ, CACHED_READ
+		API, STORE_READ, CACHED_READ, LIST_READ, POLYMORPHIC_LIST_READ
 	}
 
 	/** What a run did to the policy at one level. */
@@ -195,7 +200,23 @@ public class ServiceSpecificationPolicyRoundTripIT extends AbstractApiIT {
 			assertNotNull(cached, "The cached entity should be readable through the port.");
 			checks.addAll(check(roundTripCase, Level.CACHED_READ, run, domainTree(cached)));
 		}
+
+		// a list never reads through the entities cache, so it has no cached level
+		ServiceSpecification listed = onlyItem(entityReadRepository.findEntities(FIRST_PAGE, SINGLE_ITEM,
+				ServiceSpecification.class, null, id, ServiceSpecification.TYPE_SERVICE_SPECIFICATION), Level.LIST_READ);
+		checks.addAll(check(roundTripCase, Level.LIST_READ, run, domainTree(listed)));
+		ServiceSpecification listedPolymorphic = onlyItem(entityReadRepository.findEntitiesPolymorphic(FIRST_PAGE,
+				SINGLE_ITEM, ServiceSpecification.TYPE_SERVICE_SPECIFICATION, null, id,
+				type -> ServiceSpecification.class), Level.POLYMORPHIC_LIST_READ);
+		checks.addAll(check(roundTripCase, Level.POLYMORPHIC_LIST_READ, run, domainTree(listedPolymorphic)));
 		assertAll(checks);
+	}
+
+	private static <T> T onlyItem(Mono<PagedResult<T>> page, Level level) {
+		PagedResult<T> listed = page.block();
+		assertNotNull(listed, "The " + level + " should answer a page.");
+		assertEquals(SINGLE_ITEM, listed.items().size(), "The " + level + " should list exactly the created entity.");
+		return listed.items().getFirst();
 	}
 
 	private List<Executable> check(RoundTripCase roundTripCase, Level level, String run, JsonNode actual) {
@@ -274,6 +295,8 @@ public class ServiceSpecificationPolicyRoundTripIT extends AbstractApiIT {
 		expected.put(Level.API, everywhere(ALL_RUNS, outcome, deviatingRuns));
 		expected.put(Level.STORE_READ, everywhere(ALL_RUNS, outcome, deviatingRuns));
 		expected.put(Level.CACHED_READ, everywhere(NGSI_LD_RUNS, outcome, deviatingRuns));
+		expected.put(Level.LIST_READ, everywhere(ALL_RUNS, outcome, deviatingRuns));
+		expected.put(Level.POLYMORPHIC_LIST_READ, everywhere(ALL_RUNS, outcome, deviatingRuns));
 		return expected;
 	}
 
