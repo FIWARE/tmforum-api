@@ -26,7 +26,7 @@ import java.util.Set;
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
 public class ProductOfferingPolicyCarrier implements PolicyCarrier<ProductOffering> {
 
-	/** The term extension holding the policy that governs catalog visibility. */
+	/** The extension holding the visibility policy: on an offering term, or top-level on a catalog or category. */
 	public static final String ACCESS_POLICY = "accessPolicy";
 	/** The term extension holding the policy offered for contract negotiation. */
 	public static final String CONTRACT_POLICY = "contractPolicy";

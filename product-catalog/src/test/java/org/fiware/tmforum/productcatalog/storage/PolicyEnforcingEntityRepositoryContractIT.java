@@ -54,8 +54,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Runs the entity port contract through the injected repository with access policies off (the adapter) and on (the
- * policy decorator over a permit-all stub PDP), on every storage. Every call is made inside a request, so the
- * decorator acts on the governed reference fixture.
+ * policy decorator over a permit-all stub PDP), on every storage. Every call is made inside a request, and both
+ * fixture types are governed ({@code Catalog} and the policy-carrying offering reference), so with policies on every
+ * contract case goes through the decorator, lists through its page refill.
  */
 @ParameterizedClass(name = "access-policy.enabled={0}")
 @ValueSource(booleans = {false, true})

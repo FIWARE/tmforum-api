@@ -56,9 +56,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * AP-01: pins whether an ODRL policy on a product offering term, a product specification characteristic value or a
- * catalog or category (top-level extension, AP-16)
- * survives POST -> storage -> GET, and whether it is reachable on the domain object the storage port returns, read by
- * id and listed (AP-12 decides a listed item on the listed object).
+ * catalog or category (top-level extension, AP-14) survives POST -> storage -> GET, and whether it is reachable on
+ * the domain object the storage port returns, read by id and listed (AP-12 decides a listed item on the listed object).
  * Subtrees compare by {@link JsonNode#equals}: key order is ignored, array order, value types and keys are not.
  * The outcomes below were observed on orion-ld, scorpio, postgresql, orion-ld+redis and scorpio+redis.
  */
@@ -139,7 +138,7 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 	}
 
 	@BeforeEach
-	public void cleanUpSpecifications() {
+	public void cleanUpEntities() {
 		testEntityCleaner.deleteAll(ProductSpecification.TYPE_PRODUCT_SPECIFICATION);
 		testEntityCleaner.deleteAll(Catalog.TYPE_CATALOG);
 		testEntityCleaner.deleteAll(Category.TYPE_CATEGORY);
@@ -207,9 +206,9 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 						HttpStatus.BAD_REQUEST, List.of(UNKNOWN_PROPERTY_REJECTION, PRODUCT_SPEC_CHARACTERISTIC_CHAIN),
 						rejected()),
 				new RoundTripCase("CATALOG_ACCESS_POLICY", CATALOG_PATH, Catalog.class,
-						withAccessPolicy("AP-16 catalog"), entityProbes, null, null, stored(Outcome.PRESERVED, Map.of())),
+						withAccessPolicy("AP-14 catalog"), entityProbes, null, null, stored(Outcome.PRESERVED, Map.of())),
 				new RoundTripCase("CATEGORY_ACCESS_POLICY", CATEGORY_PATH, Category.class,
-						withAccessPolicy("AP-16 category"), entityProbes, null, null,
+						withAccessPolicy("AP-14 category"), entityProbes, null, null,
 						stored(Outcome.PRESERVED, Map.of())));
 	}
 

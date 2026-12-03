@@ -39,7 +39,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * AP-08, UC-8: {@code default-decision} answers a governed entity without policy (offering, catalog, category) and
- * never asks the PDP; an ungoverned type and an unreadable policy ignore it. One server per decision, as the setting is read at startup.
+ * never asks the PDP; an ungoverned type and an unreadable policy ignore it. One server per decision, as the setting
+ * is read at startup.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class AccessPolicyDefaultsIT {

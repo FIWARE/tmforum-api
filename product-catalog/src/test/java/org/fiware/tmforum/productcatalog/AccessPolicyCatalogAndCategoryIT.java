@@ -39,7 +39,7 @@ import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.uc1Term;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * AP-16, Step 2: a catalog or category is decided by the {@code accessPolicy} it carries as a top-level extension;
+ * AP-14: a catalog or category is decided by the {@code accessPolicy} it carries as a top-level extension;
  * a denied subject gets a 404 and does not see it listed. Runs on every storage backend.
  */
 @MicronautTest(packages = {"org.fiware.tmforum.productcatalog"}, contextBuilder = FirstMatchConfigContextBuilder.class)
@@ -60,7 +60,7 @@ public class AccessPolicyCatalogAndCategoryIT extends AbstractApiIT implements T
 	private static final String CLEANED_TYPES = String.join(",", Catalog.TYPE_CATALOG, Category.TYPE_CATEGORY);
 	private static final String NAME = "name";
 	private static final String ID = "id";
-	private static final String ENTITY_NAME = "AP-16 governed container";
+	private static final String ENTITY_NAME = "AP-14 governed container";
 
 	/** The two subjects of UC-1 and the answer each gets for the governed entity. */
 	enum Caller {
