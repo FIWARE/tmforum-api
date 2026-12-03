@@ -143,12 +143,30 @@ fail-open window.
     `ComposedReference(id, Category.class)` (null-safe).
   * `CatalogPolicyCarrier`: `containedTypes()` = `{Category}`. `containedLinks` returns the `category` entries.
   * `ProductOfferingPolicyCarrier`: none.
-* `ContainerIndex` (new record, plain components so Jackson binds it for Redis):
-  `Map<String, List<CompositionNode.Reference>> containersByChild`, mapping a contained id to the containers that
-  list it. `CompositionCache.index(Mono<ContainerIndex> load)` keeps it in `policy-compositions` under one key,
-  `CONTAINER_INDEX_KEY` (named constant), with the same never-store-empty-or-failed semantics as `node`. The
-  cache's `JacksonObjectSerializer` reads by the requested class, so both value types can share the cache, and no new
-  cache is needed in the 21 modules' yaml files.
+* `ContainerIndex` (new record, plain components so Jackson binds it for Redis): `String stamp` (a random UUID drawn
+  when the load completes) and `Map<String, List<CompositionNode.Reference>> containersByChild`, mapping a contained
+  id to the containers that list it. `CompositionCache.index(Mono<ContainerIndex> load)` keeps it in
+  `policy-compositions` under one key, `CONTAINER_INDEX_KEY` (named constant), with the same
+  never-store-empty-or-failed semantics as `node`. The cache's `JacksonObjectSerializer` reads by the requested
+  class, so both value types can share the cache, and no new cache is needed in the 21 modules' yaml files.
+* Warm index reads stay cheap on Redis. On the `redis` profile `policy-compositions` is a plain `RedisCache` with
+  `JacksonObjectSerializer`, and `ClientTrackingRedisCache` gives it no near-cache, so reading `CONTAINER_INDEX_KEY`
+  means a GET and a deserialize of a map with one entry per contained offering and category. Two measures keep that
+  off the warm path:
+  * `CompositionCache` keeps a process-local copy (`AtomicReference<ContainerIndex>`) and stores a second, tiny entry
+    next to the index, `CONTAINER_INDEX_STAMP_KEY`, holding the index's `stamp`. A store writes the index first,
+    then the stamp, both under the stale-store guard below. `index` reads only the stamp. If it equals the local
+    copy's stamp, the local copy is returned without touching the index entry. Otherwise (no local copy, another
+    stamp, or no stamp at all) it takes the single-flight path, which reads the index entry or loads it, and the
+    local copy is replaced by what that path read from the cache or stored. A result the stale-store guard did not store
+    goes to its callers only. A plain local copy without the stamp would be wrong: a catalog
+    write in another process clears the shared Redis entries through its own `invalidateAll`, and this process would
+    keep serving its old index until a restart. With the stamp gone, the next read here rebuilds. A
+    container-type `evict` in this process also clears the local copy. A stamp left behind by a size eviction of the
+    index entry still names the content of the local copy, so it is still valid. Under Caffeine the stamp read is an
+    in-memory lookup.
+  * The walk fetches the index at most once. `Walk` memoizes the `Mono<ContainerIndex>` (`cache()`d on first use), so
+    the root, each category and each parent category of one decision share one fetch, a failed fetch included.
 * Single-flight loads in `CompositionCache`. List decisions run `PageRefill.DECISION_CONCURRENCY` (8) at a time on
   `boundedElastic`, so with `cached(id).switchIfEmpty(load)` a cold page would start up to 8 full index scans, and
   fetch the same container node several times. `CompositionCache` therefore keeps one in-flight read per key (the
@@ -165,8 +183,14 @@ fail-open window.
   container `get` happens once per key.
 * Building the index (`PolicyResolver`): for each of `policyCarriers.containerTypes()`, page through
   `delegate.findEntities(offset, maxWindow, type, null, null, entityType)`. No query is passed (see the
-  "No filter on a list element" decision). Paging stops at a short page, and every container's `containedLinks` goes
-  into the map. More than the new `access-policy.max-container-scan` containers in total (default 10000; also add it
+  "No filter on a list element" decision), and so no sort either: both brokers ignore `orderBy`
+  (`KnownDeviation.SORT_IS_IGNORED`), so a sort could not make the pages stable anyway. Paging stops at a short page,
+  and every container's `containedLinks` goes into the map. Unsorted offset paging is not pinned by the storage
+  contract, and a container skipped between pages would let its children escape its policy. So a scan of a type is
+  checked for completeness: every page must report the same non-null `totalCount`, and the number of distinct
+  container ids read must equal it. A mismatch, which a container created or deleted during the scan also causes, or
+  a null `totalCount` fails the load like an over-limit scan below. The error log names the type and both numbers.
+  More than the new `access-policy.max-container-scan` containers in total (default 10000; also add it
   to `AccessPolicyProperties`, the guard's `TYPED_KEYS` and `AccessPolicyPropertiesTest`), or a failing page, fails
   the load. Nothing is cached then, and every node that needed the index records an `UnreadablePolicy`, so the entity
   fails closed and the next read retries. The error log names the property.
@@ -208,8 +232,11 @@ fail-open window.
   `ceil(catalogs / max-window) + ceil(categories / max-window)` `findEntities` calls per process and TTL, whatever the
   page size, the number of offerings read or the decision concurrency, because concurrent misses share one load, and
   whatever the write traffic on non-container types, because only a catalog or category write discards a scan. Each
-  distinct container also costs one `get` when its node is not cached. A warm cache costs nothing extra. A catalog or
-  category write costs one rebuild on the next read. Without single-flight, a cold page would cost up to
+  distinct container also costs one `get` when its node is not cached. A warm cache costs no storage call and one
+  read of the small stamp entry per decision (a Redis GET on `redis`, an in-memory lookup otherwise); the index
+  entry is read and deserialized once per process after each rebuild, not per decision or per node. A catalog or
+  category write, in this process or (through a shared Redis) another, costs one rebuild on the next read. A
+  container write during a scan fails that scan's completeness check, and the next read scans again. Without single-flight, a cold page would cost up to
   `DECISION_CONCURRENCY` times the scan.
 * Tests:
   * `PolicyResolverTest`: an offering inherits its catalog's policy through a category and a parent category; the same
@@ -219,14 +246,19 @@ fail-open window.
     catalog fails closed; a cached index is reused; a category node served from the cache gets its containers from the
     index and reads no entity; a link present in both directions visits the container once; a type that is never
     contained (e.g. `ProductSpecification`) does not load the index; every index `findEntities` call carries a null
-    query, which pins the no-filter decision.
+    query, which pins the no-filter decision; a walk over an offering, two categories and a parent category fetches the
+    index once. Completeness (parameterized over the type and the page): a page whose `totalCount` differs from the
+    first page's, a null `totalCount`, fewer distinct ids than `totalCount` (a container skipped between pages) and a
+    duplicate id across pages each make the index unreadable, nothing is cached, and the next read scans again.
   * Query count, in `PolicyEnforcingEntityRepositoryTest`, with the delegate's `findEntities` and `get` calls counted:
     a list page of 100 offerings spread over 3 categories in 1 catalog (all below `max-window`). The delegate answers
     asynchronously (each call completes after a short delay on another scheduler), so up to `DECISION_CONCURRENCY`
     decisions miss the cache at the same time, which is the case single-flight exists for. Cold: 2 index
     `findEntities` and 4 container `get`s on top of today's count for the same page without containers. Warm: 0
-    extra. After a category update through the decorator: 2 + 4 again, once. Assert exact numbers, and repeat the
-    cold run (`@RepeatedTest`) so a race shows up. Step 8 records them in ARCHITECTURE.md.
+    extra. After a category update through the decorator: 2 + 4 again, once. The cache is wrapped so its reads are
+    counted by key as well: warm, the page reads `CONTAINER_INDEX_STAMP_KEY` once per decision and
+    `CONTAINER_INDEX_KEY` not at all; cold and after the update, `CONTAINER_INDEX_KEY` once. Assert exact numbers, and
+    repeat the cold run (`@RepeatedTest`) so a race shows up. Step 8 records them in ARCHITECTURE.md.
   * `CompositionCacheTest` (parameterized): a catalog or category id invalidates all, the index included, through
     both `evict` and `entityChanged`; an offering id evicts `<id>` only and keeps the index. Single-flight and
     generation, with loads the test completes by hand (`Sinks.One`): concurrent `index` (and `node`) misses subscribe
@@ -238,7 +270,10 @@ fail-open window.
     finished joins A's entry; B arriving after A's entry was removed reads A's value from the cache; in both the load
     is subscribed once. An `evict` of an
     unrelated offering id, or of an id of an ungoverned type (e.g. a `ProductOrder`), during an index load leaves the
-    generation unchanged, and the index is stored; an ungoverned id invalidates nothing.
+    generation unchanged, and the index is stored; an ungoverned id invalidates nothing. Local copy: a matching stamp
+    returns the local copy without reading the index entry; a missing stamp (another process's `invalidateAll`) or a
+    different stamp reads or loads again and replaces the local copy; a catalog evict clears the local copy; a store
+    skipped by the guard writes neither the index, the stamp nor the local copy.
   * Carrier tests for `containedTypes`/`containedLinks` (`CatalogAndCategoryPolicyCarrierTest`, parameterized over
     empty, one and several entries).
   * `PolicyEnforcingEntityRepositoryTest` (parameterized over create/update/delete × catalog/category through the
@@ -308,7 +343,8 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
   of the carrier table, drop the "Upward" bullet of "Derived visibility" and the `derive-catalog-visibility` rows of
   the property table and the sample yaml. Update the composition section (category/catalog links in both directions,
   categories inheriting as roots, depth 8, the container index (unfiltered scan because of `MULTI_ELEMENT_LIST_NEVER_MATCHES`,
-  `max-container-scan`, one cache key, single-flight loads (map first, entry removed after the store), the stale-store guard (global generation
+  `max-container-scan`, the per-type completeness check against `totalCount`, one cache key plus its stamp key and the
+  process-local copy, one index fetch per walk, single-flight loads (map first, entry removed after the store), the stale-store guard (global generation
   for catalog and category writes only, a per-entry mark for others, ungoverned ids ignored)),
   invalidate-all on catalog and category writes from both write paths, create notifications). Add a "cost" paragraph with the Step 5 formula and the counted numbers, and add
   `max-container-scan` to the property table and the sample yaml.
@@ -320,6 +356,7 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
   catalog restricted to a named partner": same carrier change, not registered at the PDP, and a precondition that
   membership is any link from either side (an offering listed only in a category's `productOffering` inherits too).
 * `AGENTS.md`: the new carriers and SPI methods (`containedTypes`, `containedLinks`,
-  `ContainerIndex`, `max-container-scan`, single-flight `CompositionCache` with its generation guard) in the
+  `ContainerIndex` with its stamp and process-local copy, `max-container-scan` and the `totalCount` completeness
+  check, single-flight `CompositionCache` with its generation guard) in the
   `access-policy/` entry,
   `EntityChangeListener` now firing on create, and `derive-catalog-visibility` being a removed key.
