@@ -149,6 +149,14 @@ fail-open window.
   `CONTAINER_INDEX_KEY` (named constant), with the same never-store-empty-or-failed semantics as `node`. The
   cache's `JacksonObjectSerializer` reads by the requested class, so both value types can share the cache, and no new
   cache is needed in the 21 modules' yaml files.
+* Single-flight loads in `CompositionCache`. List decisions run `PageRefill.DECISION_CONCURRENCY` (8) at a time on
+  `boundedElastic`, so with `cached(id).switchIfEmpty(load)` a cold page would start up to 8 full index scans, and
+  fetch the same container node several times. `CompositionCache` therefore keeps one in-flight load per key (the
+  index key or a node id) in a `ConcurrentHashMap<String, InFlight>`, where `InFlight` holds the generation it started
+  under and the shared `Mono`. A miss joins the existing entry, or installs one with `putIfAbsent` and runs the load.
+  The entry is removed when the load completes, empties or fails, so a failure is shared by the callers already
+  waiting (they fail closed) and the next read retries. A caller that cancels (a refill that has its page) does not
+  cancel the shared load for the others. This applies to `node` too, so each container `get` happens once per key.
 * Building the index (`PolicyResolver`): for each of `policyCarriers.containerTypes()`, page through
   `delegate.findEntities(offset, maxWindow, type, null, null, entityType)`. No query is passed (see the
   "No filter on a list element" decision). Paging stops at a short page, and every container's `containedLinks` goes
@@ -167,13 +175,25 @@ fail-open window.
   `create`/`update`/`deleteDomainEntity` (direct writers). If `id`'s NGSI-LD type segment is one of
   `PolicyCarriers.containerTypes()` (catalog, category), `evict` runs `invalidateAll`, which drops the index and every
   node: such a write changes the containers of entities it does not name. Any other id evicts `<id>` only. Failures
-  stay logged misses. `CompositionCache` gets `PolicyCarriers` injected for this. Like a node, an index whose load
-  overlaps a write can be stored after the eviction and live until the TTL. That window exists today and this step
-  does not widen it.
+  stay logged misses. `CompositionCache` gets `PolicyCarriers` injected for this.
+* Stale stores. Without a guard, a load that overlaps a write is stored after the eviction and lives until the TTL.
+  For the index that is worse than for a node: the index is shared by every governed read, and the load that can lose
+  the race is a whole multi-page scan. A catalog created mid-scan would be missed by every offering until the TTL,
+  which is the fail-open direction Step 4 closes. So `CompositionCache` keeps an `AtomicLong generation`. Every
+  `evict` first bumps it and removes the in-flight entries it covers (all of them for invalidate-all, else `<id>`'s),
+  then invalidates. A load stores only if the generation is still the one it started under; otherwise its result
+  goes to the callers already waiting on it (their reads overlapped the write) but is not stored, and the next read
+  loads again. The check and the `put` are not atomic, so after a `put` the generation is read again, and if it moved
+  the key is invalidated. This closes the window for nodes as well. Bumping on every evict can drop the store of an
+  unrelated concurrent load, which costs one more miss, never a stale entry. The guard covers writes this process
+  commits. A write in another process reaches a shared Redis through its own invalidation, and an in-flight load here
+  can still store over it until the TTL, as today (the class doc already says so).
 * Cost, which takes over the ticket's "counted in a test" criterion from the retired flag. A cold index costs
   `ceil(catalogs / max-window) + ceil(categories / max-window)` `findEntities` calls per process and TTL, whatever the
-  page size or the number of offerings read. Each distinct container also costs one `get` when its node is not cached.
-  A warm cache costs nothing extra. A catalog or category write costs one rebuild on the next read.
+  page size, the number of offerings read or the decision concurrency, because concurrent misses share one load. Each
+  distinct container also costs one `get` when its node is not cached. A warm cache costs nothing extra. A catalog or
+  category write costs one rebuild on the next read. Without single-flight, a cold page would cost up to
+  `DECISION_CONCURRENCY` times the scan.
 * Tests:
   * `PolicyResolverTest`: an offering inherits its catalog's policy through a category and a parent category; the same
     through links held only by the container (`Category.productOffering`, `Category.subCategory`), with each container
@@ -184,12 +204,19 @@ fail-open window.
     contained (e.g. `ProductSpecification`) does not load the index; every index `findEntities` call carries a null
     query, which pins the no-filter decision.
   * Query count, in `PolicyEnforcingEntityRepositoryTest`, with the delegate's `findEntities` and `get` calls counted:
-    a list page of 100 offerings spread over 3 categories in 1 catalog (all below `max-window`). Cold: 2 index
+    a list page of 100 offerings spread over 3 categories in 1 catalog (all below `max-window`). The delegate answers
+    asynchronously (each call completes after a short delay on another scheduler), so up to `DECISION_CONCURRENCY`
+    decisions miss the cache at the same time, which is the case single-flight exists for. Cold: 2 index
     `findEntities` and 4 container `get`s on top of today's count for the same page without containers. Warm: 0
-    extra. After a category update through the decorator: 2 + 4 again, once. Assert exact numbers. Step 8 records
-    them in ARCHITECTURE.md.
+    extra. After a category update through the decorator: 2 + 4 again, once. Assert exact numbers, and repeat the
+    cold run (`@RepeatedTest`) so a race shows up. Step 8 records them in ARCHITECTURE.md.
   * `CompositionCacheTest` (parameterized): a catalog or category id invalidates all, the index included, through
-    both `evict` and `entityChanged`; an offering id evicts `<id>` only and keeps the index.
+    both `evict` and `entityChanged`; an offering id evicts `<id>` only and keeps the index. Single-flight and
+    generation, with loads the test completes by hand (`Sinks.One`): concurrent `index` (and `node`) misses subscribe
+    the load once and all get its result; a failing or empty load is not stored, reaches every waiting caller, and the
+    next call loads again; a cancelled caller does not cancel the load for the others; a load that completes after an
+    `evict` of a catalog id (for `node`, of its own id) is returned to its callers but not stored, and the next call
+    starts a new load; an `evict` between the generation check and the `put` leaves nothing stored.
   * Carrier tests for `containedTypes`/`containedLinks` (`CatalogAndCategoryPolicyCarrierTest`, parameterized over
     empty, one and several entries).
   * `PolicyEnforcingEntityRepositoryTest` (parameterized over create/update/delete × catalog/category through the
@@ -259,8 +286,8 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
   of the carrier table, drop the "Upward" bullet of "Derived visibility" and the `derive-catalog-visibility` rows of
   the property table and the sample yaml. Update the composition section (category/catalog links in both directions,
   categories inheriting as roots, depth 8, the container index (unfiltered scan because of `MULTI_ELEMENT_LIST_NEVER_MATCHES`,
-  `max-container-scan`, one cache key), invalidate-all on catalog and category writes from both write paths, create
-  notifications). Add a "cost" paragraph with the Step 5 formula and the counted numbers, and add
+  `max-container-scan`, one cache key, single-flight loads, the generation guard against stale stores),
+  invalidate-all on catalog and category writes from both write paths, create notifications). Add a "cost" paragraph with the Step 5 formula and the counted numbers, and add
   `max-container-scan` to the property table and the sample yaml.
 * `DECISIONS.md`: record the decision (policy on the entity, no PDP registration, no upward rule, categories
   inherit, both link directions count) where it currently says target-id matching.
@@ -270,5 +297,6 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
   catalog restricted to a named partner": same carrier change, not registered at the PDP, and a precondition that
   membership is any link from either side (an offering listed only in a category's `productOffering` inherits too).
 * `AGENTS.md`: the new carriers and SPI methods (`containedTypes`, `containedLinks`,
-  `ContainerIndex`, `max-container-scan`) in the `access-policy/` entry,
+  `ContainerIndex`, `max-container-scan`, single-flight `CompositionCache` with its generation guard) in the
+  `access-policy/` entry,
   `EntityChangeListener` now firing on create, and `derive-catalog-visibility` being a removed key.
