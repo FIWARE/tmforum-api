@@ -1,0 +1,448 @@
+package org.fiware.tmforum.accesspolicy;
+
+import io.micronaut.cache.AsyncCache;
+import io.micronaut.cache.CacheManager;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import reactor.core.Disposable;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
+
+import java.net.URI;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
+
+import static org.fiware.tmforum.accesspolicy.CompositionCache.CONTAINER_INDEX_KEY;
+import static org.fiware.tmforum.accesspolicy.CompositionCache.CONTAINER_INDEX_STAMP_KEY;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+
+/**
+ * Tests {@link CompositionCache}'s single-flight loads, its guard against stores that overlap a write, the container
+ * index's stamp and local copy, the failure retry interval and the scope of an eviction. Loads are completed by hand.
+ */
+class CompositionCacheIndexTest {
+
+	private static final String OFFERING_ID = ContainmentFixture.offeringId("offering-1");
+	private static final String OTHER_OFFERING_ID = ContainmentFixture.offeringId("offering-2");
+	private static final String CATEGORY_ID = ContainmentFixture.categoryId("category-1");
+	private static final String CATALOG_ID = ContainmentFixture.catalogId("catalog-1");
+	// no carrier governs this type
+	private static final String ORDER_ID = ContainmentFixture.id("product-order", "order-1");
+	private static final ComposedReference REFERENCE = new ComposedReference(OFFERING_ID, Object.class);
+	private static final CompositionNode NODE = new CompositionNode(List.of(), List.of(), List.of());
+	private static final CompositionNode OTHER_NODE = new CompositionNode(List.of(), List.of(),
+			List.of(new CompositionNode.Reference(OTHER_OFFERING_ID, Object.class.getName())));
+	private static final ContainerIndex INDEX = index("stamp-a");
+	private static final ContainerIndex OTHER_INDEX = index("stamp-b");
+	private static final String LOAD_FAILURE = "broker down";
+	private static final int CALLERS = 3;
+	private static final Duration VERIFY_TIMEOUT = Duration.ofSeconds(5);
+	private static final Duration TICK = Duration.ofMillis(1);
+	private static final Duration WITHIN_INTERVAL = CompositionCache.INDEX_FAILURE_RETRY_INTERVAL.minus(TICK);
+
+	private static final CachedRead INDEX_READ = new CachedRead("index", CONTAINER_INDEX_KEY, INDEX, OTHER_INDEX,
+			(cache, load) -> cache.index(load.cast(ContainerIndex.class)).cast(Object.class));
+	private static final CachedRead NODE_READ = new CachedRead("node", OFFERING_ID, NODE, OTHER_NODE,
+			(cache, load) -> cache.node(REFERENCE, load.cast(CompositionNode.class)).cast(Object.class));
+
+	private final Map<Object, Object> store = new ConcurrentHashMap<>();
+	private final CacheManager<Object> cacheManager = TestCaches.mapBacked(CompositionCache.CACHE_NAME, store);
+	private final AsyncCache<Object> asyncCache = cacheManager.getCache(CompositionCache.CACHE_NAME).async();
+	private final TestCaches.MutableClock clock = new TestCaches.MutableClock();
+	private final CompositionCache cache = TestCaches.compositionCache(cacheManager, clock);
+	private final AtomicInteger loads = new AtomicInteger();
+
+	/** One of the two cached reads, so the single-flight tests run over both. */
+	private record CachedRead(String name, String key, Object value, Object other,
+			BiFunction<CompositionCache, Mono<Object>, Mono<Object>> read) {
+
+		@Override
+		public String toString() {
+			return name;
+		}
+	}
+
+	private static ContainerIndex index(String stamp) {
+		return new ContainerIndex(stamp,
+				Map.of(OFFERING_ID, List.of(new CompositionNode.Reference(CATEGORY_ID, Object.class.getName()))));
+	}
+
+	private CompletableFuture<Object> start(CachedRead read, Mono<Object> load) {
+		return read.read().apply(cache, Mono.defer(() -> {
+			loads.incrementAndGet();
+			return load;
+		})).toFuture();
+	}
+
+	private void evict(String id) {
+		cache.evict(id).block(VERIFY_TIMEOUT);
+	}
+
+	private void failIndexLoad() {
+		assertFailsWith(LOAD_FAILURE, start(INDEX_READ, Mono.error(new IllegalStateException(LOAD_FAILURE))));
+	}
+
+	/** Makes the cache's put of {@code key} wait until the returned future completes, and only then store. */
+	private CompletableFuture<Boolean> holdPut(String key) {
+		CompletableFuture<Boolean> release = new CompletableFuture<>();
+		doAnswer(invocation -> release.thenApply(done -> {
+			store.put(key, invocation.getArgument(1));
+			return done;
+		})).when(asyncCache).put(eq(key), any());
+		return release;
+	}
+
+	private void assertIndexEntryRead(int times) {
+		verify(asyncCache, times(times)).get(eq(CONTAINER_INDEX_KEY), any(Class.class));
+	}
+
+	private static void assertFailsWith(String message, CompletableFuture<Object> caller) {
+		CompletionException thrown = assertThrows(CompletionException.class, caller::join);
+		assertEquals(message, thrown.getCause().getMessage());
+	}
+
+	static Stream<CachedRead> reads() {
+		return Stream.of(INDEX_READ, NODE_READ);
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("reads")
+	void concurrentMissesShareOneLoad(CachedRead read) {
+		Sinks.One<Object> load = Sinks.one();
+		List<CompletableFuture<Object>> callers = Stream.generate(() -> start(read, load.asMono())).limit(CALLERS)
+				.toList();
+
+		load.tryEmitValue(read.value());
+
+		callers.forEach(caller -> assertEquals(read.value(), caller.join()));
+		assertEquals(1, loads.get());
+		assertEquals(read.value(), store.get(read.key()));
+	}
+
+	static Stream<Arguments> unsuccessfulLoads() {
+		return Stream.of(
+				Arguments.of("empty", (Consumer<Sinks.One<Object>>) Sinks.One::tryEmitEmpty, false),
+				Arguments.of("error", (Consumer<Sinks.One<Object>>) load ->
+						load.tryEmitError(new IllegalStateException(LOAD_FAILURE)), true));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("unsuccessfulLoads")
+	void anUnsuccessfulLoadReachesEveryWaitingCallerAndIsNotStored(String name,
+			Consumer<Sinks.One<Object>> completion, boolean errors) {
+		Sinks.One<Object> load = Sinks.one();
+		List<CompletableFuture<Object>> callers = Stream.generate(() -> start(NODE_READ, load.asMono()))
+				.limit(CALLERS).toList();
+
+		completion.accept(load);
+
+		for (CompletableFuture<Object> caller : callers) {
+			if (errors) {
+				assertFailsWith(LOAD_FAILURE, caller);
+			} else {
+				assertNull(caller.join());
+			}
+		}
+		assertTrue(store.isEmpty(), store.toString());
+		assertEquals(NODE, start(NODE_READ, Mono.just(NODE)).join());
+		assertEquals(2, loads.get(), "The next read loads again.");
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("reads")
+	void aCancelledCallerDoesNotCancelTheLoad(CachedRead read) {
+		Sinks.One<Object> load = Sinks.one();
+		AtomicBoolean cancelled = new AtomicBoolean();
+		Disposable first = read.read().apply(cache, load.asMono().doOnCancel(() -> cancelled.set(true))).subscribe();
+		CompletableFuture<Object> second = start(read, load.asMono());
+
+		first.dispose();
+		load.tryEmitValue(read.value());
+
+		assertFalse(cancelled.get());
+		assertEquals(read.value(), second.join());
+		assertEquals(read.value(), store.get(read.key()));
+	}
+
+	static Stream<Arguments> overlappingWrites() {
+		return Stream.of(
+				Arguments.of(INDEX_READ, CATALOG_ID),
+				Arguments.of(INDEX_READ, CATEGORY_ID),
+				Arguments.of(NODE_READ, OFFERING_ID),
+				Arguments.of(NODE_READ, CATALOG_ID));
+	}
+
+	@ParameterizedTest(name = "{0} load, write to {1}")
+	@MethodSource("overlappingWrites")
+	void aLoadOverlappingAWriteIsReturnedButNotStored(CachedRead read, String writtenId) {
+		Sinks.One<Object> load = Sinks.one();
+		CompletableFuture<Object> caller = start(read, load.asMono());
+
+		evict(writtenId);
+		load.tryEmitValue(read.value());
+
+		assertEquals(read.value(), caller.join());
+		assertTrue(store.isEmpty(), store.toString());
+		assertEquals(read.other(), start(read, Mono.just(read.other())).join());
+		assertEquals(2, loads.get(), "The next read loads again.");
+	}
+
+	@ParameterizedTest(name = "{0} load, write to {1}")
+	@MethodSource("overlappingWrites")
+	void aWriteBetweenTheStoreCheckAndThePutLeavesNothingStored(CachedRead read, String writtenId) {
+		CompletableFuture<Boolean> put = holdPut(read.key());
+		CompletableFuture<Object> caller = start(read, Mono.just(read.value()));
+
+		evict(writtenId);
+		put.complete(true);
+
+		assertEquals(read.value(), caller.join());
+		assertTrue(store.isEmpty(), store.toString());
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("reads")
+	void aReadDuringTheStoreJoinsTheLoad(CachedRead read) {
+		CompletableFuture<Boolean> put = holdPut(read.key());
+		CompletableFuture<Object> first = start(read, Mono.just(read.value()));
+		CompletableFuture<Object> second = start(read, Mono.just(read.other()));
+		assertFalse(second.isDone(), "The second read waits for the first one's store.");
+
+		put.complete(true);
+
+		assertEquals(read.value(), first.join());
+		assertEquals(read.value(), second.join());
+		assertEquals(1, loads.get());
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("reads")
+	void aReadAfterTheStoreReadsTheCache(CachedRead read) {
+		start(read, Mono.just(read.value())).join();
+
+		assertEquals(read.value(), start(read, Mono.just(read.other())).join());
+		assertEquals(1, loads.get());
+	}
+
+	static Stream<String> unrelatedWrites() {
+		return Stream.of(OFFERING_ID, ORDER_ID);
+	}
+
+	@ParameterizedTest
+	@MethodSource("unrelatedWrites")
+	void anUnrelatedWriteDuringAnIndexLoadKeepsItsStore(String writtenId) {
+		Sinks.One<Object> load = Sinks.one();
+		CompletableFuture<Object> caller = start(INDEX_READ, load.asMono());
+
+		evict(writtenId);
+		load.tryEmitValue(INDEX);
+
+		assertEquals(INDEX, caller.join());
+		assertEquals(INDEX, store.get(CONTAINER_INDEX_KEY));
+		assertEquals(INDEX.stamp(), store.get(CONTAINER_INDEX_STAMP_KEY));
+	}
+
+	static Stream<Arguments> evictionScopes() {
+		Set<Object> everything = Set.of(OFFERING_ID, OTHER_OFFERING_ID, CONTAINER_INDEX_KEY, CONTAINER_INDEX_STAMP_KEY);
+		Map<String, BiFunction<CompositionCache, String, Mono<Void>>> ways = Map.of(
+				"evict", CompositionCache::evict,
+				"entityChanged", (cache, id) -> cache.entityChanged(URI.create(id)));
+		Map<String, Set<Object>> remaining = Map.of(
+				CATALOG_ID, Set.of(),
+				CATEGORY_ID, Set.of(),
+				OFFERING_ID, Set.of(OTHER_OFFERING_ID, CONTAINER_INDEX_KEY, CONTAINER_INDEX_STAMP_KEY),
+				ORDER_ID, everything);
+		return ways.entrySet().stream().flatMap(way -> remaining.entrySet().stream()
+				.map(scope -> Arguments.of(way.getKey(), scope.getKey(), way.getValue(), scope.getValue())));
+	}
+
+	@ParameterizedTest(name = "{0} {1}")
+	@MethodSource("evictionScopes")
+	void anEvictionDropsWhatTheWriteCanMakeStale(String way, String writtenId,
+			BiFunction<CompositionCache, String, Mono<Void>> eviction, Set<Object> remaining) {
+		store.putAll(Map.of(OFFERING_ID, NODE, OTHER_OFFERING_ID, OTHER_NODE, CONTAINER_INDEX_KEY, INDEX,
+				CONTAINER_INDEX_STAMP_KEY, INDEX.stamp()));
+
+		eviction.apply(cache, writtenId).block(VERIFY_TIMEOUT);
+
+		assertEquals(remaining, store.keySet());
+	}
+
+	@Test
+	void aMatchingStampServesTheLocalCopyWithoutReadingTheIndexEntry() {
+		start(INDEX_READ, Mono.just(INDEX)).join();
+		clearInvocations(asyncCache);
+
+		assertEquals(INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
+		assertIndexEntryRead(0);
+		assertEquals(1, loads.get());
+	}
+
+	static Stream<Arguments> changesInAnotherProcess() {
+		return Stream.of(
+				Arguments.of("invalidated", (Consumer<Map<Object, Object>>) Map::clear, 2),
+				Arguments.of("rebuilt", (Consumer<Map<Object, Object>>) store -> store.putAll(Map.of(
+						CONTAINER_INDEX_KEY, OTHER_INDEX, CONTAINER_INDEX_STAMP_KEY, OTHER_INDEX.stamp())), 1));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("changesInAnotherProcess")
+	void aMissingOrDifferentStampReplacesTheLocalCopy(String name, Consumer<Map<Object, Object>> change,
+			int expectedLoads) {
+		start(INDEX_READ, Mono.just(INDEX)).join();
+		change.accept(store);
+		clearInvocations(asyncCache);
+
+		assertEquals(OTHER_INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
+		assertIndexEntryRead(1);
+		assertEquals(expectedLoads, loads.get());
+
+		clearInvocations(asyncCache);
+		assertEquals(OTHER_INDEX, start(INDEX_READ, Mono.just(INDEX)).join());
+		assertIndexEntryRead(0);
+	}
+
+	@Test
+	void aContainerEvictClearsTheLocalCopy() {
+		start(INDEX_READ, Mono.just(INDEX)).join();
+		evict(CATALOG_ID);
+		// a stamp naming the old index would otherwise serve the old local copy
+		store.put(CONTAINER_INDEX_STAMP_KEY, INDEX.stamp());
+
+		assertEquals(OTHER_INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
+		assertEquals(2, loads.get());
+	}
+
+	@Test
+	void aSkippedStoreWritesNoIndexStampOrLocalCopy() {
+		Sinks.One<Object> load = Sinks.one();
+		CompletableFuture<Object> caller = start(INDEX_READ, load.asMono());
+		evict(CATALOG_ID);
+		load.tryEmitValue(INDEX);
+		caller.join();
+
+		assertTrue(store.isEmpty(), store.toString());
+		store.put(CONTAINER_INDEX_STAMP_KEY, INDEX.stamp());
+		assertEquals(OTHER_INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
+	}
+
+	static Stream<Arguments> strayStamps() {
+		return Stream.of(Arguments.of("another index's stamp", OTHER_INDEX.stamp()), Arguments.of("no stamp", null));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("strayStamps")
+	void aStrayStampIsRepairedByTheFirstRead(String name, String stamp) {
+		store.put(CONTAINER_INDEX_KEY, INDEX);
+		Optional.ofNullable(stamp).ifPresent(value -> store.put(CONTAINER_INDEX_STAMP_KEY, value));
+
+		assertEquals(INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
+		assertIndexEntryRead(1);
+		assertEquals(INDEX.stamp(), store.get(CONTAINER_INDEX_STAMP_KEY));
+
+		clearInvocations(asyncCache);
+		assertEquals(INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
+		assertIndexEntryRead(0);
+		assertEquals(0, loads.get());
+	}
+
+	@Test
+	void aRepairOverlappingAWriteWritesNoStamp() {
+		store.putAll(Map.of(CONTAINER_INDEX_KEY, INDEX, CONTAINER_INDEX_STAMP_KEY, OTHER_INDEX.stamp()));
+		CompletableFuture<Optional<Object>> indexRead = new CompletableFuture<>();
+		doReturn(indexRead).when(asyncCache).get(eq(CONTAINER_INDEX_KEY), any(Class.class));
+		CompletableFuture<Object> caller = start(INDEX_READ, Mono.just(OTHER_INDEX));
+
+		evict(CATALOG_ID);
+		indexRead.complete(Optional.of(INDEX));
+
+		assertEquals(INDEX, caller.join());
+		assertFalse(store.containsKey(CONTAINER_INDEX_STAMP_KEY), store.toString());
+	}
+
+	@Test
+	void aFailedIndexLoadIsRetriedOnlyAfterTheInterval() {
+		failIndexLoad();
+
+		clock.advance(WITHIN_INTERVAL);
+		assertFailsWith(CompositionCache.INDEX_RECENTLY_FAILED, start(INDEX_READ, Mono.just(INDEX)));
+		assertEquals(1, loads.get(), "No load starts within the interval.");
+		assertTrue(store.isEmpty(), store.toString());
+
+		clock.advance(TICK);
+		assertEquals(INDEX, start(INDEX_READ, Mono.just(INDEX)).join());
+		assertEquals(2, loads.get());
+	}
+
+	static Stream<Arguments> writesAfterAFailure() {
+		return Stream.of(
+				Arguments.of(CATALOG_ID, true),
+				Arguments.of(CATEGORY_ID, true),
+				Arguments.of(OFFERING_ID, false),
+				Arguments.of(ORDER_ID, false));
+	}
+
+	@ParameterizedTest(name = "write to {0}")
+	@MethodSource("writesAfterAFailure")
+	void onlyAContainerWriteClearsTheRememberedFailure(String writtenId, boolean loadsAgain) {
+		failIndexLoad();
+
+		evict(writtenId);
+
+		CompletableFuture<Object> next = start(INDEX_READ, Mono.just(INDEX));
+		if (loadsAgain) {
+			assertEquals(INDEX, next.join());
+			assertEquals(2, loads.get());
+		} else {
+			assertFailsWith(CompositionCache.INDEX_RECENTLY_FAILED, next);
+			assertEquals(1, loads.get());
+		}
+	}
+
+	@Test
+	void anIndexAnotherProcessStoredIsServedWithinTheInterval() {
+		failIndexLoad();
+		store.putAll(Map.of(CONTAINER_INDEX_KEY, OTHER_INDEX, CONTAINER_INDEX_STAMP_KEY, OTHER_INDEX.stamp()));
+
+		assertEquals(OTHER_INDEX, start(INDEX_READ, Mono.just(INDEX)).join());
+		assertEquals(1, loads.get());
+	}
+
+	@Test
+	void aFailureOverlappingAWriteIsNotRemembered() {
+		Sinks.One<Object> load = Sinks.one();
+		CompletableFuture<Object> caller = start(INDEX_READ, load.asMono());
+
+		evict(CATALOG_ID);
+		load.tryEmitError(new IllegalStateException(LOAD_FAILURE));
+
+		assertFailsWith(LOAD_FAILURE, caller);
+		assertEquals(INDEX, start(INDEX_READ, Mono.just(INDEX)).join());
+		assertEquals(2, loads.get());
+	}
+}

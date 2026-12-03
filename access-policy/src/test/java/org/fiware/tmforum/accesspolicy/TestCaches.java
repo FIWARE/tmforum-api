@@ -5,10 +5,15 @@ import io.micronaut.cache.CacheManager;
 import io.micronaut.cache.SyncCache;
 
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -35,7 +40,36 @@ final class TestCaches {
 
 	/** A {@link CompositionCache} over {@code cacheManager}, governing the {@link ContainmentFixture} types. */
 	static CompositionCache compositionCache(CacheManager<?> cacheManager) {
-		return new CompositionCache(cacheManager, ContainmentFixture.policyCarriers(), Clock.systemUTC());
+		return compositionCache(cacheManager, Clock.systemUTC());
+	}
+
+	static CompositionCache compositionCache(CacheManager<?> cacheManager, Clock clock) {
+		return new CompositionCache(cacheManager, ContainmentFixture.policyCarriers(), clock);
+	}
+
+	/** A clock a test moves by hand. */
+	static final class MutableClock extends Clock {
+
+		private final AtomicReference<Instant> now = new AtomicReference<>(Instant.EPOCH);
+
+		void advance(Duration duration) {
+			now.updateAndGet(instant -> instant.plus(duration));
+		}
+
+		@Override
+		public ZoneId getZone() {
+			return ZoneOffset.UTC;
+		}
+
+		@Override
+		public Clock withZone(ZoneId zone) {
+			return this;
+		}
+
+		@Override
+		public Instant instant() {
+			return now.get();
+		}
 	}
 
 	/** A cache manager holding the single cache {@code name}, whose entries live in {@code store}. */
