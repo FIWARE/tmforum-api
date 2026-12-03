@@ -45,6 +45,8 @@ public class CompositionCache implements EntityChangeListener {
 	static final Duration INDEX_FAILURE_RETRY_INTERVAL = Duration.ofSeconds(5);
 	static final String INDEX_RECENTLY_FAILED = "the container index failed to load less than "
 			+ INDEX_FAILURE_RETRY_INTERVAL + " ago";
+	// ends a read in flight that never terminates (a hung storage or cache call), so its key does not stay wedged
+	static final Duration LOAD_TIMEOUT = Duration.ofSeconds(60);
 	private static final String NO_CACHE_CONFIGURED = "No cache configured for name: ";
 
 	private final AsyncCache<?> cache;
@@ -52,6 +54,7 @@ public class CompositionCache implements EntityChangeListener {
 	private final Clock clock;
 	// bounds how long a copy is served while the stamp cannot be read, like the TTL bounds a cache entry
 	private final Duration localIndexTtl;
+	private final Duration loadTimeout;
 	// moved by a container write, which changes the containers of entities it does not name
 	private final AtomicLong generation = new AtomicLong();
 	private final ConcurrentHashMap<String, InFlight<?>> inFlight = new ConcurrentHashMap<>();
@@ -62,11 +65,11 @@ public class CompositionCache implements EntityChangeListener {
 	@Inject
 	public CompositionCache(AccessPolicyConfigurationGuard guard, AccessPolicyProperties properties,
 			CacheManager<?> cacheManager, PolicyCarriers policyCarriers) {
-		this(cacheManager, policyCarriers, Clock.systemUTC(), properties.getDecisionTtl());
+		this(cacheManager, policyCarriers, Clock.systemUTC(), properties.getDecisionTtl(), LOAD_TIMEOUT);
 	}
 
 	CompositionCache(CacheManager<?> cacheManager, PolicyCarriers policyCarriers, Clock clock,
-			Duration localIndexTtl) {
+			Duration localIndexTtl, Duration loadTimeout) {
 		// Caffeine's dynamic cache manager would otherwise create an unconfigured cache silently
 		if (!cacheManager.getCacheNames().contains(CACHE_NAME)) {
 			throw new ConfigurationException(NO_CACHE_CONFIGURED + CACHE_NAME);
@@ -75,6 +78,7 @@ public class CompositionCache implements EntityChangeListener {
 		this.policyCarriers = policyCarriers;
 		this.clock = clock;
 		this.localIndexTtl = localIndexTtl;
+		this.loadTimeout = loadTimeout;
 	}
 
 	/**
@@ -155,7 +159,7 @@ public class CompositionCache implements EntityChangeListener {
 	// index first, then the stamp naming it, so a stamp never names an index that was not written
 	private Mono<Void> storeIndex(InFlight<ContainerIndex> entry, ContainerIndex index) {
 		return guardedPut(entry, CONTAINER_INDEX_KEY, index)
-				.then(guardedPut(entry, CONTAINER_INDEX_STAMP_KEY, index.stamp()))
+				.flatMap(stored -> stored ? guardedPut(entry, CONTAINER_INDEX_STAMP_KEY, index.stamp()) : Mono.just(false))
 				.doOnNext(stampStored -> {
 					if (adopt(entry, index, stampStored)) {
 						indexFailedAt.set(null);
@@ -231,6 +235,7 @@ public class CompositionCache implements EntityChangeListener {
 	/**
 	 * Joins the read of {@code key} in flight, or starts one running {@code sequence}. The entry stays until the
 	 * sequence, its store included, has terminated, so no later read loads while a result is on its way into the cache.
+	 * A sequence still running after {@link #LOAD_TIMEOUT} errors, so its callers fail closed and the next read loads.
 	 */
 	@SuppressWarnings("unchecked")
 	private <V> Mono<V> singleFlight(String key, Function<InFlight<V>, Mono<V>> sequence) {
@@ -322,7 +327,8 @@ public class CompositionCache implements EntityChangeListener {
 
 		// runs to the end whoever cancels, so a caller that has its page does not cancel the load for the others
 		private void start(Mono<V> sequence, Runnable done) {
-			sequence.doFinally(signal -> done.run())
+			sequence.timeout(loadTimeout)
+					.doFinally(signal -> done.run())
 					.subscribe(result::tryEmitValue, result::tryEmitError, result::tryEmitEmpty);
 		}
 	}
