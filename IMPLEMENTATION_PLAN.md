@@ -10,7 +10,8 @@ policy. Inheritance runs downwards only (union, never override):
 
 A link counts from either side: `ProductOffering.category` or `Category.productOffering`, `Category.parentId` or the
 parent's `Category.subCategory`, and `Catalog.category`. Links held by the child are followed forwards. Links held by
-the container are reverse lookups, cached in `policy-compositions`. There is no upward derivation from a container's
+the container come from a container index: every catalog and category is scanned once, unfiltered, and the scan is
+cached in `policy-compositions`. There is no upward derivation from a container's
 contents, and `access-policy.derive-catalog-visibility` is retired.
 
 **This replaces the mechanism that TICKETS.md AP-14, ARCHITECTURE.md §3, DECISIONS.md and POLICY_EXAMPLES.md
@@ -27,7 +28,7 @@ Design decisions this plan fixes (from the owner's answers on PR #3 and the code
   one), with each link held by either side, is "the offering's catalog". There can be several, and their policies
   are a union.
 * **The API extracts the links.** The TMForum API finds the categories and catalogs of an offering (forward walk plus
-  reverse lookup) and sends their policies. The PDP/PAP is not asked to resolve them.
+  container index) and sends their policies. The PDP/PAP is not asked to resolve them.
 * **No upward rule.** A catalog is visible unless its own policy (or, without one, `default-decision`) prevents it.
   Each offering's visibility depends on its own policies and inherited ones. An empty catalog stays visible.
 * **Categories inherit too.** A category in the "Partner Preview" catalog is as hidden as the catalog (UC-3). The
@@ -42,8 +43,14 @@ Design decisions this plan fixes (from the owner's answers on PR #3 and the code
   `product-shared-models` and keeps its package `org.fiware.tmforum.productcatalog.domain`, following the precedent of
   `service-shared-models/.../service/ServiceSpecification.java` (package `servicecatalog.domain`). `all-in-one`
   compiles `product-catalog/src/main/java` and also depends on `product-shared-models`, so it needs no change.
-* **Carriers never read storage.** A reverse link is declared as a query. The carrier returns a storage-neutral
-  `EntityQuery`, and `PolicyResolver` runs it on the `@StorageAdapter` delegate (undecorated, like the forward walk).
+* **Carriers never read storage.** A container carrier only reports the links its entity holds. `PolicyResolver`
+  reads the containers on the `@StorageAdapter` delegate (undecorated, like the forward walk).
+* **No filter on a list element.** The obvious reverse lookup (`Category` by `productOffering.id=<id>`) does not
+  work on Orion-LD 1.9.0. The storage contract records this as `KnownDeviation.MULTI_ELEMENT_LIST_NEVER_MATCHES`
+  (case `REFERENCE_ID_IN_A_LONGER_LIST`): a list longer than one element is never matched, so a category listing two
+  offerings would answer `[]` and the offerings would escape its catalog's policy. Reverse links are therefore found
+  by scanning the container types without a filter and reading each container's lists in memory. That gives the same
+  answer on every storage, and it is cheap because containers are few (see the counts in Step 5).
 * **The PDP request is unchanged.** Inherited catalog/category policies are decided against the root entity's
   `resource` (the offering, or the category when a category is read), exactly like AP-11 composed policies. There is no `resource.catalog` field.
 * **Depth.** Category parent chains count toward `PolicyResolver.MAX_COMPOSITION_DEPTH`. It is raised from 4 to 8, so
@@ -103,7 +110,7 @@ Each governs its type by its own top-level `accessPolicy` extension.
 ### Step 4: Tell `EntityChangeListener`s about creates
 A newly created catalog changes which catalogs contain an existing category, and a newly created category with
 `productOffering` or `subCategory` entries changes the containers of existing offerings and categories. Today listeners only hear about updates
-and deletes, so a cached reverse lookup (Step 5) would miss the new catalog's policy until the TTL runs out. That is a
+and deletes, so a cached container index (Step 5) would miss the new catalog's policy until the TTL runs out. That is a
 fail-open window.
 * `storage-api/.../EntityChangeListener.java`: change the contract (doc) to "after a create, update or delete of
   `id` committed".
@@ -121,62 +128,76 @@ fail-open window.
   create notifies nothing), and `PolicyEnforcingEntityRepositoryTest` for the create eviction.
 
 ### Step 5: Reverse containment: links held by the container
-* New SPI types in `access-policy`:
-  * `record ContainerQuery(Class<?> type, String entityType, EntityQuery query)`: the containers of an entity,
-    expressed as a port query (`EntityQuery` from `storage-api`).
-  * `PolicyCarrier.containedBy(String id)`, default `List.of()`: the queries for the entities that contain the entity
-    `id` and whose policies it inherits. It takes the **id, not the entity**: a walked node usually comes from
-    `CompositionCache` as a `CompositionNode`, with no domain object to pass, and every query here needs the id only.
-    It must only build queries, never read storage.
-  * `PolicyCarrier.containerEntityTypes()`, default `Set.of()`: the NGSI-LD types `containedBy` can return. It is
-    static, so a write of such a type can invalidate cached lookups in every process. `PolicyCarriers` exposes their
-    union, and a `containedBy(Class<?> type, String id)` dispatch by the governed type (the root's class, or a
-    reference's type).
-* The queries (each is exactly what `QueryParser` produces for the matching `GET`; build them through `QueryParser`
-  if it is reachable from the carrier, else construct the same `QueryFilter.Comparison` and assert in the test that
-  it equals the parser's output):
-  * `ProductOfferingPolicyCarrier.containedBy(id)`: `Category` by `productOffering.id=<id>`. `containerEntityTypes()`
-    = `{Category.TYPE_CATEGORY}`.
-  * `CategoryPolicyCarrier.containedBy(id)`: `Catalog` by `category.id=<id>`, and `Category` by `subCategory.id=<id>`.
-    `containerEntityTypes()` = `{Catalog.TYPE_CATALOG, Category.TYPE_CATEGORY}`.
-  * `CatalogPolicyCarrier`: none.
-* `PolicyResolver`: for every visited governed node, the root included, look up its containers by its id and type:
-  * through `compositionCache.node(CONTAINED_BY_PREFIX + id, load)`, where `load` runs each of
-    `policyCarriers.containedBy(type, id)` through `delegate.findEntities(0, MAX_CONTAINERS + 1, type, query, null,
-    entityType)` and returns a `CompositionNode` with no carried policies and the containers found as `composedOf`
-    references. No entity is read, so a node cached under `<id>` while `containedBy:<id>` is not (TTL, independent
-    eviction) still gets its containers. `CompositionCache.node` gets an overload taking the key and the type name,
-    since there is no `ComposedReference` for this entry;
-  * each container found is visited like a composed node (own policies prefixed by its id, cached under its own id,
-    one depth level deeper), so its own containers are followed in turn (a catalog has none);
-  * more than `MAX_CONTAINERS` (named constant, 100) results, or a failing query, fails the load. The resolver records
-    an `UnreadablePolicy` for the node, so the entity fails closed, and nothing is cached, so the next read retries.
-    An empty result is cached and adds nothing;
-  * the walk's `visited` set dedups a container reached both forwards and in reverse (an offering whose
-    `category` and whose category's `productOffering` both hold the link).
-  Storing the lookup in `policy-compositions` under the prefixed key needs no new cache in the 21 modules' yaml files,
-  and the Redis codec keeps working. Name the prefix as a constant.
-* Eviction: `CompositionCache.evict(String id)` is the one method both write paths reach: `entityChanged` (API writes
-  through an `EntityEventPublisher`) delegates to it, and so do `PolicyEnforcingEntityRepository`'s
-  `create`/`update`/`deleteDomainEntity` (direct writers). If `id`'s NGSI-LD type segment is in
-  `PolicyCarriers.containerEntityTypes()` (catalog, category), `evict` runs `invalidateAll`: such a write changes the
-  containers of entities it does not name. Any other id evicts `<id>` and `containedBy:<id>`. Failures stay logged
-  misses. `CompositionCache` gets `PolicyCarriers` injected for this.
+* New SPI in `access-policy`:
+  * `PolicyCarrier.containedTypes()`, default `Set.of()`: the governed types whose entities this type lists and
+    passes its policies to. It is static, so it can tell which types are containers (non-empty) and which types can be
+    contained, without reading anything.
+  * `PolicyCarrier.containedLinks(T entity)`, default `List.of()`: the `ComposedReference`s this container entity
+    holds, read from the entity only.
+  * `PolicyCarriers` exposes `containerTypes()` (classes and NGSI-LD types of the carriers with non-empty
+    `containedTypes()`), `isContained(Class<?>)` (union of every `containedTypes()`) and a
+    `containedLinks(Object entity)` dispatch.
+* The carriers:
+  * `CategoryPolicyCarrier`: `containedTypes()` = `{ProductOffering, Category}`. `containedLinks` returns
+    `productOffering` entries as `ComposedReference(id, ProductOffering.class)` and `subCategory` entries as
+    `ComposedReference(id, Category.class)` (null-safe).
+  * `CatalogPolicyCarrier`: `containedTypes()` = `{Category}`. `containedLinks` returns the `category` entries.
+  * `ProductOfferingPolicyCarrier`: none.
+* `ContainerIndex` (new record, plain components so Jackson binds it for Redis):
+  `Map<String, List<CompositionNode.Reference>> containersByChild`, mapping a contained id to the containers that
+  list it. `CompositionCache.index(Mono<ContainerIndex> load)` keeps it in `policy-compositions` under one key,
+  `CONTAINER_INDEX_KEY` (named constant), with the same never-store-empty-or-failed semantics as `node`. The
+  cache's `JacksonObjectSerializer` reads by the requested class, so both value types can share the cache, and no new
+  cache is needed in the 21 modules' yaml files.
+* Building the index (`PolicyResolver`): for each of `policyCarriers.containerTypes()`, page through
+  `delegate.findEntities(offset, maxWindow, type, null, null, entityType)`. No query is passed (see the
+  "No filter on a list element" decision). Paging stops at a short page, and every container's `containedLinks` goes
+  into the map. More than the new `access-policy.max-container-scan` containers in total (default 10000; also add it
+  to `AccessPolicyProperties`, the guard's `TYPED_KEYS` and `AccessPolicyPropertiesTest`), or a failing page, fails
+  the load. Nothing is cached then, and every node that needed the index records an `UnreadablePolicy`, so the entity
+  fails closed and the next read retries. The error log names the property.
+* Walking: for every visited governed node whose type `isContained`, the root included, look up its id in the
+  index. Each container found is visited like a composed node: its own policies are prefixed by its id, it is cached
+  under its own id, it sits one depth level deeper, and its own containers are looked up in turn (a catalog has
+  none). A node of a type that no carrier contains never loads the index. The node comes from the cache or from the
+  entity, and only its id is needed, so a node served by `CompositionCache` gets its containers without a read. The
+  walk's `visited` set dedups a container reached both forwards and through the index.
+* Eviction: `CompositionCache.evict(String id)` is the one method both write paths reach. `entityChanged` (API
+  writes through an `EntityEventPublisher`) delegates to it, and so do `PolicyEnforcingEntityRepository`'s
+  `create`/`update`/`deleteDomainEntity` (direct writers). If `id`'s NGSI-LD type segment is one of
+  `PolicyCarriers.containerTypes()` (catalog, category), `evict` runs `invalidateAll`, which drops the index and every
+  node: such a write changes the containers of entities it does not name. Any other id evicts `<id>` only. Failures
+  stay logged misses. `CompositionCache` gets `PolicyCarriers` injected for this. Like a node, an index whose load
+  overlaps a write can be stored after the eviction and live until the TTL. That window exists today and this step
+  does not widen it.
+* Cost, which takes over the ticket's "counted in a test" criterion from the retired flag. A cold index costs
+  `ceil(catalogs / max-window) + ceil(categories / max-window)` `findEntities` calls per process and TTL, whatever the
+  page size or the number of offerings read. Each distinct container also costs one `get` when its node is not cached.
+  A warm cache costs nothing extra. A catalog or category write costs one rebuild on the next read.
 * Tests:
   * `PolicyResolverTest`: an offering inherits its catalog's policy through a category and a parent category; the same
-    through links held only by the container (`Category.productOffering`, `Category.subCategory`); a category root
-    inherits its parent's and its catalog's policy; two catalogs are a union; an over-limit result or a failing query
-    is unreadable and not cached; a uid collision between offering and catalog fails closed; the cached lookup is
-    reused; **a category node cached under `<id>` while `containedBy:<id>` is missing** runs the container queries by
-    id and reads no entity; a link present in both directions visits the container once.
-  * `CompositionCacheTest` (parameterized): a catalog or category id invalidates all through both `evict` and
-    `entityChanged`; an offering id evicts `<id>` and `containedBy:<id>` only.
-  * Carrier tests for the query shapes (`CategoryPolicyCarrierTest`, `ProductOfferingPolicyCarrierTest`).
+    through links held only by the container (`Category.productOffering`, `Category.subCategory`), with each container
+    list holding **two or more** ids; a category root inherits its parent's and its catalog's policy; two catalogs are
+    a union; an over-limit scan or a failing page is unreadable and not cached; a uid collision between offering and
+    catalog fails closed; a cached index is reused; a category node served from the cache gets its containers from the
+    index and reads no entity; a link present in both directions visits the container once; a type that is never
+    contained (e.g. `ProductSpecification`) does not load the index; every index `findEntities` call carries a null
+    query, which pins the no-filter decision.
+  * Query count, in `PolicyEnforcingEntityRepositoryTest`, with the delegate's `findEntities` and `get` calls counted:
+    a list page of 100 offerings spread over 3 categories in 1 catalog (all below `max-window`). Cold: 2 index
+    `findEntities` and 4 container `get`s on top of today's count for the same page without containers. Warm: 0
+    extra. After a category update through the decorator: 2 + 4 again, once. Assert exact numbers. Step 8 records
+    them in ARCHITECTURE.md.
+  * `CompositionCacheTest` (parameterized): a catalog or category id invalidates all, the index included, through
+    both `evict` and `entityChanged`; an offering id evicts `<id>` only and keeps the index.
+  * Carrier tests for `containedTypes`/`containedLinks` (`CatalogAndCategoryPolicyCarrierTest`, parameterized over
+    empty, one and several entries).
   * `PolicyEnforcingEntityRepositoryTest` (parameterized over create/update/delete × catalog/category through the
-    decorator): a cached `containedBy:<id>` entry of another entity is gone afterwards.
+    decorator): a cached index is gone afterwards.
 * Acceptance: an offering without a policy, in a category listed by a catalog whose policy denies the subject, answers
-  `404` by id and is absent from `/productOffering` lists, whichever side holds each link. So does the category on
-  `/category`. The catalog's policy is sent to the PDP with the offering (or category) as `resource`.
+  `404` by id and is absent from `/productOffering` lists. That holds whichever side holds each link, and also when
+  the container's list has several entries, on every storage. So does the category on `/category`. The catalog's
+  policy is sent to the PDP with the offering (or category) as `resource`.
 
 ### Step 6: Retire `derive-catalog-visibility`
 The owner ruled out the upward rule (PR #3 review): a catalog is visible unless its own policy prevents it, and each
@@ -196,26 +217,28 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
 * Fixture (UC-3). The IT's `default-decision` permits an entity without a policy (set it in the IT's properties if
   the test default differs). A third identity, `outsider`, is permitted by nothing below except where named.
   * a "Partner Preview" catalog with an `accessPolicy` permitting only the partner identity (rules in
-    `StubPolicyDecisionPoint`), listing category `preview`. `preview` lists a sub-category `preview-sub` in its
-    `subCategory` only (`preview-sub` has no `parentId`). Two offerings without a policy name `preview` in their own
-    `category`. A third offering without a policy is listed only in `preview-sub`'s `productOffering` (its own
-    `category` is empty). Neither category has a policy;
+    `StubPolicyDecisionPoint`), listing categories `preview` and `preview-extra`. `preview` lists `preview-sub` and
+    `preview-extra` in its `subCategory` only (neither has a `parentId`). Two offerings without a policy name
+    `preview` in their own `category`. A third offering without a policy is listed only in `preview-sub`'s
+    `productOffering`, next to the first offering (its own `category` is empty). No preview category has a policy.
+    Every container list here holds two ids, the shape Orion-LD's `q` never matches, so the IT proves on every
+    storage that the index does not depend on it;
   * a public catalog with no policy, listing category `public` (no policy), with 1 offering whose own policy permits
     the partner and denies the non-partner.
   JSON fixtures go under `src/test/resources/access-policy/` and use the `entity-access-policy-schema.json` key from
   Step 2.
 * Assertions:
-  * Partner: lists and reads both catalogs, all three categories and all 4 offerings.
-  * Non-partner: the preview catalog is absent from `/catalog` and `404` by id. `preview` and `preview-sub` are absent
-    from `/category` and `404` by id. The 3 preview offerings, including the one linked only from `preview-sub`, are
+  * Partner: lists and reads both catalogs, all four categories and all 4 offerings.
+  * Non-partner: the preview catalog is absent from `/catalog` and `404` by id. `preview`, `preview-sub` and
+    `preview-extra` are absent from `/category` and `404` by id. The 3 preview offerings, including the one linked only from `preview-sub`, are
     absent from `/productOffering` and `404` by id.
   * Non-partner: the public catalog and `public` are listed and readable although no offering in them is visible to
     them (no upward rule). The public offering is absent and `404` by id.
 * Eviction, each as its own test with a fresh fixture. Both revoke access, the fail-open direction:
-  * PATCH (update path, Step 5's invalidate-all): **as the partner**, read the preview catalog, both preview
-    categories and the 3 preview offerings, so their nodes and lookups are cached. PATCH the preview catalog's
+  * PATCH (update path, Step 5's invalidate-all): **as the partner**, read the preview catalog, the three preview
+    categories and the 3 preview offerings, so their nodes and the index are cached. PATCH the preview catalog's
     `accessPolicy` to permit only `outsider`. Right after the PATCH returns, the partner gets `404` on the catalog,
-    both categories and the 3 offerings, and none of them is in the partner's lists.
+    the three categories and the 3 offerings, and none of them is in the partner's lists.
   * Create (Step 4's create notification): **as the partner**, read `public` and the public offering, which are
     visible and now cached. Create a second catalog listing `public` with an `accessPolicy` permitting only
     `outsider`. Right after the create returns, the partner gets `404` on `public` and on the public offering, and
@@ -226,7 +249,7 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
 
 ### Step 8: Design docs and context file
 * `doc/access-policies/TICKETS.md` AP-14: replace "registered at the PDP / target-id matching" with the carrier-based
-  design and the reverse lookup, citing the owner's decision. Reverse the note on L772-774: catalog and category
+  design and the container index, citing the owner's decision. Reverse the note on L772-774: catalog and category
   policies are composed in by the API, and the request still carries no `resource.catalog`. Replace the upward-rule
   bullet, its acceptance criterion and the "parameterized over `derive-catalog-visibility`" test line with "a catalog's
   visibility is its own policy's; a category and an offering inherit from their containers". State that a link counts
@@ -235,8 +258,10 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
 * `ARCHITECTURE.md`: close open question 3, rewrite §"3 — on a catalog or category" and the `Catalog`, `Category` row
   of the carrier table, drop the "Upward" bullet of "Derived visibility" and the `derive-catalog-visibility` rows of
   the property table and the sample yaml. Update the composition section (category/catalog links in both directions,
-  categories inheriting as roots, depth 8, `containedBy:` cache keys, invalidate-all on catalog and category writes
-  from both write paths, create notifications).
+  categories inheriting as roots, depth 8, the container index (unfiltered scan because of `MULTI_ELEMENT_LIST_NEVER_MATCHES`,
+  `max-container-scan`, one cache key), invalidate-all on catalog and category writes from both write paths, create
+  notifications). Add a "cost" paragraph with the Step 5 formula and the counted numbers, and add
+  `max-container-scan` to the property table and the sample yaml.
 * `DECISIONS.md`: record the decision (policy on the entity, no PDP registration, no upward rule, categories
   inherit, both link directions count) where it currently says target-id matching.
 * `USE_CASES.md` UC-3: preconditions (the policy is carried on the catalog as `accessPolicy` with `@schemaLocation`),
@@ -244,5 +269,6 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
   point and the flag parameterization; add that the catalog's categories are hidden with it. `POLICY_EXAMPLES.md` "a
   catalog restricted to a named partner": same carrier change, not registered at the PDP, and a precondition that
   membership is any link from either side (an offering listed only in a category's `productOffering` inherits too).
-* `AGENTS.md`: the new carriers and SPI methods (`containedBy`, `containerEntityTypes`) in the `access-policy/` entry,
+* `AGENTS.md`: the new carriers and SPI methods (`containedTypes`, `containedLinks`,
+  `ContainerIndex`, `max-container-scan`) in the `access-policy/` entry,
   `EntityChangeListener` now firing on create, and `derive-catalog-visibility` being a removed key.
