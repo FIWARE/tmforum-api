@@ -233,6 +233,9 @@ class PolicyResolverTest {
 						List.of(SHARED_UID)),
 				Arguments.of("cycle", node(ROOT, List.of(policy(ROOT_UID)), A),
 						List.of(node(A, List.of(policy(A_UID)), ROOT)), List.of(ROOT_UID, A_UID)),
+				Arguments.of("parent cycle below the root", node(ROOT, A),
+						List.of(node(A, List.of(policy(A_UID)), B), node(B, List.of(policy(B_UID)), A)),
+						List.of(A_UID, B_UID)),
 				Arguments.of("an equal body on two levels", node(ROOT, List.of(policy(SHARED_UID)), A),
 						List.of(node(A, List.of(policy(SHARED_UID)))), List.of(SHARED_UID)));
 	}

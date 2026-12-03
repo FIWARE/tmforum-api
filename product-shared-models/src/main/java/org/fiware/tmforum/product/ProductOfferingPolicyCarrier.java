@@ -19,8 +19,8 @@ import java.util.Set;
 
 /**
  * Reads the policies a {@link ProductOffering} carries as {@code accessPolicy}/{@code contractPolicy} on its terms, and
- * its {@code productSpecification} as its composition. {@code ProductOfferingPrice.productOfferingTerm} is not read
- * (AP-01).
+ * its {@code productSpecification} and {@code category} entries as its composition.
+ * {@code ProductOfferingPrice.productOfferingTerm} is not read (AP-01).
  */
 @Singleton
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
@@ -80,11 +80,19 @@ public class ProductOfferingPolicyCarrier implements PolicyCarrier<ProductOfferi
 
 	@Override
 	public List<ComposedReference> composedOf(ProductOffering entity) {
+		List<ComposedReference> composed = new ArrayList<>();
 		ProductSpecificationRef specification = entity.getProductSpecification();
-		if (specification == null) {
-			return List.of();
+		if (specification != null) {
+			composed.add(new ComposedReference(Objects.toString(specification.getId(), null),
+					ProductSpecification.class));
 		}
-		return List.of(new ComposedReference(Objects.toString(specification.getId(), null),
-				ProductSpecification.class));
+		List<CategoryRef> categories = entity.getCategory();
+		if (categories != null) {
+			categories.stream()
+					.filter(Objects::nonNull)
+					.map(category -> new ComposedReference(Objects.toString(category.getId(), null), Category.class))
+					.forEach(composed::add);
+		}
+		return composed;
 	}
 }

@@ -16,10 +16,12 @@ import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.common.test.TestEntityCleaner;
 import org.fiware.tmforum.product.Category;
+import org.fiware.tmforum.product.ProductOffering;
 import org.fiware.tmforum.product.ProductOfferingPolicyCarrier;
 import org.fiware.tmforum.productcatalog.domain.Catalog;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -31,16 +33,20 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
+import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.PRODUCT_OFFERING_PATH;
 import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.UC1_ACCESS_POLICY_UID;
 import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.uc1Term;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * AP-14: a catalog or category is decided by the {@code accessPolicy} it carries as a top-level extension;
- * a denied subject gets a 404 and does not see it listed. Runs on every storage backend.
+ * AP-14: a catalog or category is decided by the {@code accessPolicy} it carries as a top-level extension, and an
+ * offering or sub-category also by the policies of its categories and their parents; a denied subject gets a 404 and
+ * does not see it listed. Runs on every storage backend.
  */
 @MicronautTest(packages = {"org.fiware.tmforum.productcatalog"}, contextBuilder = FirstMatchConfigContextBuilder.class)
 @Property(name = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
@@ -57,7 +63,13 @@ public class AccessPolicyCatalogAndCategoryIT extends AbstractApiIT implements T
 	private static final String TOKEN_A = AccessPolicyTestSupport.token(IDENTITY_A);
 	private static final String TOKEN_B = AccessPolicyTestSupport.token(IDENTITY_B);
 	private static final String STUB_DENY_REASON = "stub: denied by the IT";
-	private static final String CLEANED_TYPES = String.join(",", Catalog.TYPE_CATALOG, Category.TYPE_CATEGORY);
+	private static final String CLEANED_TYPES = String.join(",", Catalog.TYPE_CATALOG, Category.TYPE_CATEGORY,
+			ProductOffering.TYPE_PRODUCT_OFFERING);
+	private static final String OTHER_POLICY_UID = "urn:policy:ap-14:category-for-everyone";
+	private static final String ODRL_UID = "odrl:uid";
+	private static final String CATEGORY = "category";
+	private static final String PARENT_ID = "parentId";
+	private static final String INHERITING_NAME = "AP-14 inheriting entity";
 	private static final String NAME = "name";
 	private static final String ID = "id";
 	private static final String ENTITY_NAME = "AP-14 governed container";
@@ -115,7 +127,9 @@ public class AccessPolicyCatalogAndCategoryIT extends AbstractApiIT implements T
 		cacheManager.getCache(DecisionCache.CACHE_NAME).invalidateAll();
 		support.pdp().reset();
 		support.pdp().permit(UC1_ACCESS_POLICY_UID, IDENTITY_A)
-				.deny(UC1_ACCESS_POLICY_UID, IDENTITY_B, STUB_DENY_REASON);
+				.deny(UC1_ACCESS_POLICY_UID, IDENTITY_B, STUB_DENY_REASON)
+				.permit(OTHER_POLICY_UID, IDENTITY_A)
+				.permit(OTHER_POLICY_UID, IDENTITY_B);
 	}
 
 	static Stream<Arguments> pathsAndCallers() {
@@ -139,10 +153,92 @@ public class AccessPolicyCatalogAndCategoryIT extends AbstractApiIT implements T
 		assertEquals(expected, ids(list), "The list must follow the PDP's decision.");
 	}
 
+	/** The entity that inherits the governed category's policy, and the path it is read under. */
+	enum Inheritance {
+		OFFERING_IN_CATEGORY(PRODUCT_OFFERING_PATH),
+		OFFERING_IN_SUB_CATEGORY(PRODUCT_OFFERING_PATH),
+		SUB_CATEGORY(CATEGORY_PATH);
+
+		private final String path;
+
+		Inheritance(String path) {
+			this.path = path;
+		}
+	}
+
+	static Stream<Arguments> inheritancesAndCallers() {
+		return Stream.of(Inheritance.values())
+				.flatMap(inheritance -> Stream.of(Caller.values()).map(caller -> Arguments.of(inheritance, caller)));
+	}
+
+	@ParameterizedTest(name = "{0} as {1}")
+	@MethodSource("inheritancesAndCallers")
+	public void categoryPolicyIsInherited(Inheritance inheritance, Caller caller) throws Exception {
+		String governed = create(CATEGORY_PATH);
+		String id = switch (inheritance) {
+			case OFFERING_IN_CATEGORY -> createOffering(governed, UnaryOperator.identity());
+			case OFFERING_IN_SUB_CATEGORY -> createOffering(createSubCategory(governed), UnaryOperator.identity());
+			case SUB_CATEGORY -> createSubCategory(governed);
+		};
+
+		assertReadAndListed(inheritance.path, id, caller);
+	}
+
+	@Test
+	public void theOfferingsOwnPolicyIsDecidedNextToItsCategorys() throws Exception {
+		ObjectNode everyonesPolicy = (ObjectNode) uc1Term().get(ProductOfferingPolicyCarrier.ACCESS_POLICY).deepCopy();
+		everyonesPolicy.put(ODRL_UID, OTHER_POLICY_UID);
+		String category = create(CATEGORY_PATH, everyonesPolicy);
+		String offering = createOffering(category, AccessPolicyTestSupport::withUc1Term);
+
+		// the category admits B, so only the offering's own policy can hide it
+		assertReadAndListed(PRODUCT_OFFERING_PATH, offering, Caller.B);
+		assertReadAndListed(PRODUCT_OFFERING_PATH, offering, Caller.A);
+		assertTrue(support.pdp().requestCount(UC1_ACCESS_POLICY_UID, IDENTITY_A) > 0,
+				"The offering's own policy must be decided.");
+		assertTrue(support.pdp().requestCount(OTHER_POLICY_UID, IDENTITY_A) > 0,
+				"The category's policy must be decided.");
+	}
+
+	private void assertReadAndListed(String path, String id, Caller caller) throws Exception {
+		HttpResponse<String> read = callAndCatch(() -> httpClient.toBlocking()
+				.exchange(HttpRequest.GET(path + "/" + id).bearerAuth(caller.token), String.class));
+		assertEquals(caller.readStatus, read.getStatus(), "The read must follow the inherited decision.");
+
+		HttpResponse<String> list = callAndCatch(() -> httpClient.toBlocking()
+				.exchange(HttpRequest.GET(path).bearerAuth(caller.token), String.class));
+		assertEquals(HttpStatus.OK, list.getStatus(), list.body());
+		assertEquals(caller.readStatus == HttpStatus.OK, ids(list).contains(id),
+				"The list must follow the inherited decision.");
+	}
+
+	/** A policy-less category below {@code parent}. */
+	private String createSubCategory(String parent) throws Exception {
+		ObjectNode body = JsonNodeFactory.instance.objectNode().put(NAME, INHERITING_NAME);
+		body.putObject(PARENT_ID).put(ID, parent);
+		return post(CATEGORY_PATH, body);
+	}
+
+	private String createOffering(String category, UnaryOperator<ObjectNode> ownPolicy) {
+		return AccessPolicyTestSupport.createOffering(httpClient, jsonMapper, INHERITING_NAME,
+				request -> request.bearerAuth(TOKEN_A), body -> {
+					body.putArray(CATEGORY).addObject().put(ID, category);
+					return ownPolicy.apply(body);
+				});
+	}
+
 	private String create(String path) throws Exception {
+		return create(path, uc1Term().get(ProductOfferingPolicyCarrier.ACCESS_POLICY));
+	}
+
+	private String create(String path, JsonNode policy) throws Exception {
 		ObjectNode body = JsonNodeFactory.instance.objectNode().put(NAME, ENTITY_NAME);
 		body.put(SCHEMA_LOCATION, ENTITY_SCHEMA_LOCATION);
-		body.set(ProductOfferingPolicyCarrier.ACCESS_POLICY, uc1Term().get(ProductOfferingPolicyCarrier.ACCESS_POLICY));
+		body.set(ProductOfferingPolicyCarrier.ACCESS_POLICY, policy);
+		return post(path, body);
+	}
+
+	private String post(String path, ObjectNode body) throws Exception {
 		HttpResponse<String> created = callAndCatch(() -> httpClient.toBlocking()
 				.exchange(HttpRequest.POST(path, body.toString()).bearerAuth(TOKEN_A), String.class));
 		assertEquals(HttpStatus.CREATED, created.getStatus(), "The entity must be created: " + created.body());
