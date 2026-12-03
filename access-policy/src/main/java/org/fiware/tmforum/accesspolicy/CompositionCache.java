@@ -26,10 +26,11 @@ import java.util.function.Supplier;
 /**
  * The {@value #CACHE_NAME} cache of {@link PolicyResolver}'s walk: one {@link CompositionNode} per composed entity id
  * and the {@link ContainerIndex}, bounded by {@code decision-ttl}. Eager, so a deployment without the cache fails at
- * startup. Every cache failure is logged and treated as a miss, never as an error; a failed stamp read keeps the local
- * index copy instead, for at most {@code decision-ttl} after it was adopted. Concurrent misses of one key share one load. As an {@link EntityChangeListener} it evicts what a write this process commits can make stale (see
- * {@link #evict(String)}), and a load that overlaps such a write is not stored; a write in another process is only seen
- * through a shared Redis, else after the TTL.
+ * startup. Every cache failure is logged and treated as a miss, never as an error; a failed stamp read, or a missing
+ * stamp this process failed to write, keeps the local index copy instead, for at most {@code decision-ttl} after it
+ * was adopted. Concurrent misses of one key share one load. As an {@link EntityChangeListener} it evicts what a write
+ * this process commits can make stale (see {@link #evict(String)}), and a load that overlaps such a write is not
+ * stored; a write in another process is only seen through a shared Redis, else after the TTL.
  */
 @Slf4j
 @Context
@@ -88,8 +89,9 @@ public class CompositionCache implements EntityChangeListener {
 
 	/**
 	 * The cached container index, else {@code load}'s, which is stored like a node. A warm read costs one read of the
-	 * small stamp entry; when that read fails, the local copy is served while younger than {@code decision-ttl}. Within {@link #INDEX_FAILURE_RETRY_INTERVAL} of
-	 * a failed load no load starts: it errors unless another process stored an index meanwhile.
+	 * small stamp entry; when that read fails, the local copy is served while younger than {@code decision-ttl}.
+	 * Within {@link #INDEX_FAILURE_RETRY_INTERVAL} of a failed load no load starts: it errors unless another process
+	 * stored an index meanwhile.
 	 */
 	public Mono<ContainerIndex> index(Mono<ContainerIndex> load) {
 		return cachedStamp().flatMap(stamp -> localMatching(stamp).map(Mono::just)
@@ -134,10 +136,10 @@ public class CompositionCache implements EntityChangeListener {
 		// read again: a load that finished after the caller's read has replaced the local copy
 		return cachedStamp().flatMap(stamp -> localMatching(stamp).map(Mono::just)
 				.orElseGet(() -> cached(CONTAINER_INDEX_KEY, ContainerIndex.class)
-						.flatMap(found -> repairStamp(entry, found, stamp).then(Mono.fromSupplier(() -> {
-							adopt(entry, found);
+						.flatMap(found -> repairStamp(entry, found, stamp).map(confirmed -> {
+							adopt(entry, found, confirmed);
 							return found;
-						})))
+						}))
 						.switchIfEmpty(Mono.defer(() -> loadIndex(entry, load)))));
 	}
 
@@ -154,27 +156,34 @@ public class CompositionCache implements EntityChangeListener {
 	private Mono<Void> storeIndex(InFlight<ContainerIndex> entry, ContainerIndex index) {
 		return guardedPut(entry, CONTAINER_INDEX_KEY, index)
 				.then(guardedPut(entry, CONTAINER_INDEX_STAMP_KEY, index.stamp()))
-				.then(Mono.fromRunnable(() -> {
-					if (adopt(entry, index)) {
+				.doOnNext(stampStored -> {
+					if (adopt(entry, index, stampStored)) {
 						indexFailedAt.set(null);
 					}
-				}));
+				})
+				.then();
 	}
 
-	// concurrent rebuilds can leave the stamp naming another index; every process would then miss it on each read
-	private Mono<Void> repairStamp(InFlight<ContainerIndex> entry, ContainerIndex found, StampRead stamp) {
+	/**
+	 * Rewrites a stamp that concurrent rebuilds left naming another index, else every process would miss it on each
+	 * read. False when the stamp should name {@code found} but could not be written.
+	 */
+	private Mono<Boolean> repairStamp(InFlight<ContainerIndex> entry, ContainerIndex found, StampRead stamp) {
 		if (stamp.failed() || found.stamp() == null || stamp.value().filter(found.stamp()::equals).isPresent()) {
-			return Mono.empty();
+			return Mono.just(true);
 		}
 		return guardedPut(entry, CONTAINER_INDEX_STAMP_KEY, found.stamp());
 	}
 
-	/** Makes {@code index} the local copy unless a write overlapped; true when it did. */
-	private boolean adopt(InFlight<?> entry, ContainerIndex index) {
+	/**
+	 * Makes {@code index} the local copy unless a write overlapped; true when it did. {@code confirmed} is false when
+	 * the stamp naming it could not be written, so a missing stamp is not another process's invalidation.
+	 */
+	private boolean adopt(InFlight<?> entry, ContainerIndex index, boolean confirmed) {
 		if (!entry.current()) {
 			return false;
 		}
-		LocalCopy copy = new LocalCopy(index, clock.instant());
+		LocalCopy copy = new LocalCopy(index, clock.instant(), confirmed);
 		localIndex.set(copy);
 		// a container evict between the check and the set has cleared the copy already
 		if (!entry.current()) {
@@ -195,16 +204,18 @@ public class CompositionCache implements EntityChangeListener {
 		}
 	}
 
-	// an unreadable stamp keeps a young local copy: rebuilding on every decision would only add scans, but another
-	// process's container write cannot arrive through a broken cache, so past the TTL the copy is rebuilt
+	// an unreadable stamp, or a missing one this process could not write, keeps a young local copy: rebuilding on every
+	// decision would only add scans, but another process's container write cannot arrive through a broken cache (and
+	// its invalidation looks like the unwritten stamp), so past the TTL the copy is rebuilt
 	private Optional<ContainerIndex> localMatching(StampRead stamp) {
 		LocalCopy local = localIndex.get();
 		if (local == null) {
 			return Optional.empty();
 		}
-		boolean valid = stamp.failed()
-				? clock.instant().isBefore(local.adoptedAt().plus(localIndexTtl))
-				: stamp.value().filter(local.index().stamp()::equals).isPresent();
+		boolean valid = stamp.value()
+				.map(local.index().stamp()::equals)
+				.orElseGet(() -> (stamp.failed() || !local.confirmed())
+						&& clock.instant().isBefore(local.adoptedAt().plus(localIndexTtl)));
 		return valid ? Optional.of(local.index()) : Optional.empty();
 	}
 
@@ -237,12 +248,15 @@ public class CompositionCache implements EntityChangeListener {
 		});
 	}
 
-	/** Stores unless a write overlapped the load; a write between the check and the put invalidates it again. */
-	private Mono<Void> guardedPut(InFlight<?> entry, String key, Object value) {
+	/**
+	 * Stores unless a write overlapped the load; a write between the check and the put invalidates it again. True when
+	 * the value was stored and still stands.
+	 */
+	private Mono<Boolean> guardedPut(InFlight<?> entry, String key, Object value) {
 		return Mono.defer(() -> entry.current()
-				? put(key, value).then(Mono.defer(() -> entry.current() ? Mono.<Void>empty()
-						: invalidating(key, () -> cache.invalidate(key))))
-				: Mono.empty());
+				? put(key, value).flatMap(stored -> entry.current() ? Mono.just(stored)
+						: invalidating(key, () -> cache.invalidate(key)).thenReturn(false))
+				: Mono.just(false));
 	}
 
 	private <V> Mono<V> cached(String key, Class<V> type) {
@@ -258,13 +272,13 @@ public class CompositionCache implements EntityChangeListener {
 		log.warn("Reading {} from the {} cache failed, reading it from storage: {}", key, CACHE_NAME, error.toString());
 	}
 
-	private Mono<Void> put(String key, Object value) {
+	private Mono<Boolean> put(String key, Object value) {
 		return Mono.defer(() -> Mono.fromFuture(cache.put(key, value)))
+				.thenReturn(true)
 				.onErrorResume(error -> {
 					log.warn("Writing {} to the {} cache failed: {}", key, CACHE_NAME, error.toString());
-					return Mono.empty();
-				})
-				.then();
+					return Mono.just(false);
+				});
 	}
 
 	private Mono<Void> invalidating(String id, Supplier<CompletableFuture<Boolean>> invalidation) {
@@ -287,8 +301,8 @@ public class CompositionCache implements EntityChangeListener {
 		}
 	}
 
-	/** The process-local index copy and when it was adopted. */
-	private record LocalCopy(ContainerIndex index, Instant adoptedAt) {
+	/** The process-local index copy, when it was adopted, and whether the stamp entry was written to name it. */
+	private record LocalCopy(ContainerIndex index, Instant adoptedAt, boolean confirmed) {
 	}
 
 	/** One read in flight: the generation it started under, whether a write has made it stale, and its result. */

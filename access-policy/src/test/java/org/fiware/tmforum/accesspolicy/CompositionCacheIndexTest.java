@@ -351,6 +351,7 @@ class CompositionCacheIndexTest {
 		return Stream.of(
 				Arguments.of("get fails", getFails),
 				Arguments.of("get throws", getThrows),
+				Arguments.of("put fails", putFails),
 				Arguments.of("get and put fail", getFails.andThen(putFails)));
 	}
 
@@ -374,6 +375,17 @@ class CompositionCacheIndexTest {
 			assertEquals(OTHER_INDEX, start(INDEX_READ, Mono.just(call == 0 ? OTHER_INDEX : INDEX)).join());
 		}
 		assertEquals(2, loads.get(), "A copy as old as the TTL is rebuilt once, and the new one is served.");
+	}
+
+	@Test
+	void aCopyWhoseStampWasNotWrittenGivesWayToAnotherProcesssStamp() {
+		doReturn(CompletableFuture.failedFuture(new IllegalStateException(CACHE_DOWN)))
+				.when(asyncCache).put(any(), any());
+		start(INDEX_READ, Mono.just(INDEX)).join();
+		store.put(CONTAINER_INDEX_STAMP_KEY, OTHER_INDEX.stamp());
+
+		assertEquals(OTHER_INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
+		assertEquals(2, loads.get(), "A stamp naming another index is a rebuild, whether this one's stamp was written.");
 	}
 
 	@Test
