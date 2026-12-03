@@ -64,8 +64,10 @@ from a bearer token, a decorator around the
 storage port that filters what the port returns, and a client for the Policy Decision Point. With
 `access-policy.enabled` unset, `@Requires` keeps every one of those beans out of the context and the
 APIs behave exactly as they did before. With the feature on, a `GET` of a restricted entity answers `404`, a
-list omits it and still returns a full page (correct counts follow with AP-13), and a `ProductOrder` referencing it
-is refused with `403` before anything is written.
+list omits it and still returns a full page, with `X-Total-Count`, the `Link` relations and the `206` status
+describing only what the caller may see (see `access-policy.total-count` in
+[ARCHITECTURE.md § Configuration](./ARCHITECTURE.md#configuration)), and a `ProductOrder` referencing it is refused
+with `403` before anything is written.
 
 ## Prerequisites outside this project
 

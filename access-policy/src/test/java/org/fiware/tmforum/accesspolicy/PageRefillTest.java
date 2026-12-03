@@ -56,6 +56,7 @@ class PageRefillTest {
 	private static final Duration DECISION_DELAY_STEP = Duration.ofMillis(10);
 	private static final Duration VIRTUAL_HORIZON = Duration.ofHours(1);
 	private static final Duration LOOP_GUARD = Duration.ofSeconds(10);
+	private static final Runnable NO_DEGRADE = () -> { };
 
 	/** Which items of a collection of a given size the PDP denies. */
 	enum Hiding {
@@ -99,6 +100,7 @@ class PageRefillTest {
 		private final List<Integer> windows = new ArrayList<>();
 		private final List<Integer> returned = new ArrayList<>();
 		private final List<Integer> decided = Collections.synchronizedList(new ArrayList<>());
+		private int degradations;
 		private int shortOnCall;
 		private IntFunction<Duration> decisionDelay;
 
@@ -154,7 +156,8 @@ class PageRefillTest {
 		}
 
 		private Mono<PagedResult<Integer>> fill(int offset, int limit, RefillBounds bounds, TotalCount totalCount) {
-			return PageRefill.fill(offset, limit, bounds, totalCount, this::fetch, this::admit);
+			return PageRefill.fill(offset, limit, bounds, totalCount, this::fetch, this::admit,
+					() -> degradations++);
 		}
 
 		private PagedResult<Integer> page(int offset, int limit, RefillBounds bounds) {
@@ -295,6 +298,8 @@ class PageRefillTest {
 		PagedResult<Integer> page = storage.page(exactCase.offset(), exactCase.limit(), bounds, TotalCount.EXACT);
 
 		assertEquals(exactCase.total(), page.totalCount());
+		assertEquals(exactCase.total() == null && exactCase.reported() != null ? 1 : 0, storage.degradations,
+				"degrades once iff a reported total could not be matched");
 		assertEquals(exactCase.windows(), storage.windows);
 		assertEquals(expectedPage(storage.permitted(), exactCase.offset(), exactCase.limit()), page.items());
 		storage.assertContiguous();
@@ -335,6 +340,7 @@ class PageRefillTest {
 				new RefillBounds(FACTOR_ONE, SMALL_MAX_WINDOW, SMALL_SCAN), TotalCount.EXACT);
 
 		assertEquals(shiftingCase.total(), page.totalCount());
+		assertEquals(shiftingCase.total() == null ? 1 : 0, storage.degradations);
 		assertEquals(shiftingCase.windows(), storage.windows);
 		assertEquals(range(0, SHIFT_LIMIT), page.items());
 		storage.assertContiguous();
@@ -634,7 +640,7 @@ class PageRefillTest {
 		Mono<PagedResult<Integer>> refill = PageRefill.fill(0, SMALL_LIMIT,
 				new RefillBounds(FACTOR_ONE, DEFAULT_MAX_WINDOW, BUDGET), TotalCount.OMIT,
 				(offset, window) -> fetchFails ? Mono.error(failure) : storage.fetch(offset, window),
-				item -> fetchFails ? Mono.just(true) : Mono.error(failure));
+				item -> fetchFails ? Mono.just(true) : Mono.error(failure), NO_DEGRADE);
 
 		StepVerifier.create(refill).expectErrorSatisfies(error -> assertSame(failure, error)).verify();
 	}
@@ -649,7 +655,7 @@ class PageRefillTest {
 				new RefillBounds(FACTOR_ONE, DEFAULT_MAX_WINDOW, UNBOUNDED_SCAN), TotalCount.EXACT,
 				(offset, window) -> fetchFails && offset >= SMALL_LIMIT
 						? Mono.error(failure) : storage.fetch(offset, window),
-				item -> !fetchFails && item >= SMALL_LIMIT ? Mono.error(failure) : Mono.just(true));
+				item -> !fetchFails && item >= SMALL_LIMIT ? Mono.error(failure) : Mono.just(true), NO_DEGRADE);
 
 		StepVerifier.create(refill).expectErrorSatisfies(error -> assertSame(failure, error)).verify();
 	}
@@ -658,7 +664,7 @@ class PageRefillTest {
 	void fetchWithoutPageFails() {
 		Mono<PagedResult<Integer>> refill = PageRefill.fill(0, SMALL_LIMIT,
 				new RefillBounds(FACTOR_ONE, DEFAULT_MAX_WINDOW, BUDGET), TotalCount.OMIT,
-				(offset, window) -> Mono.empty(), item -> Mono.just(true));
+				(offset, window) -> Mono.empty(), item -> Mono.just(true), NO_DEGRADE);
 
 		StepVerifier.create(refill).expectError(IllegalStateException.class).verify();
 	}

@@ -58,15 +58,17 @@ final class PageRefill {
 	 * Reads windows through {@code fetch(storageOffset, window)} and keeps the items {@code admit} accepts. The total
 	 * is null for {@code omit}, the fetched pages' unfiltered total for {@code upstream}, and for {@code exact} the
 	 * admitted count of the whole collection, or null when the storage reports no total, reports one above
-	 * {@code maxScan}, or the budget runs out while counting. Errors with {@link ScanBudgetExhaustedException} only
-	 * when the budget is spent before the page is full and the collection continues; other errors propagate unchanged.
+	 * {@code maxScan}, or the budget runs out while counting; {@code degraded} runs once for the last two. Errors with
+	 * {@link ScanBudgetExhaustedException} only when the budget is spent before the page is full and the collection
+	 * continues; other errors, including those of the counting scan, propagate unchanged.
 	 */
 	static <T> Mono<PagedResult<T>> fill(int offset, int limit, RefillBounds bounds, TotalCount totalCount,
-			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit) {
+			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit,
+			Runnable degraded) {
 		if (offset < MIN_OFFSET || limit < MIN_LIMIT) {
 			throw new IllegalArgumentException(String.format(INVALID_PAGE, offset, limit));
 		}
-		return Mono.defer(() -> new Refill<>(offset, limit, bounds, totalCount, fetch, admit).run());
+		return Mono.defer(() -> new Refill<>(offset, limit, bounds, totalCount, fetch, admit, degraded).run());
 	}
 
 	/** The items {@code admit} accepts, decided {@link #DECISION_CONCURRENCY} at a time and kept in their order. */
@@ -84,6 +86,7 @@ final class PageRefill {
 		private final TotalCount totalCount;
 		private final BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch;
 		private final Function<T, Mono<Boolean>> admit;
+		private final Runnable degraded;
 		private final int budget;
 		private final List<T> collected = new ArrayList<>();
 		private int scanned;
@@ -99,13 +102,15 @@ final class PageRefill {
 		private boolean done;
 
 		private Refill(int offset, int limit, RefillBounds bounds, TotalCount totalCount,
-				BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit) {
+				BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit,
+				Runnable degraded) {
 			this.offset = offset;
 			this.limit = limit;
 			this.bounds = bounds;
 			this.totalCount = totalCount;
 			this.fetch = fetch;
 			this.admit = admit;
+			this.degraded = degraded;
 			this.budget = bounds.maxScan();
 		}
 
@@ -113,7 +118,16 @@ final class PageRefill {
 			// repeat resubscribes iteratively, so a long run of small windows cannot overflow the stack
 			return Mono.defer(this::nextWindow)
 					.repeat(() -> !done)
-					.then(Mono.fromSupplier(() -> new PagedResult<>(List.copyOf(collected), offset, limit, total())));
+					.then(Mono.fromSupplier(this::result));
+		}
+
+		private PagedResult<T> result() {
+			Integer total = total();
+			// a storage total that exact cannot match means the match set exceeds the budget
+			if (totalCount == TotalCount.EXACT && total == null && upstream != null) {
+				degraded.run();
+			}
+			return new PagedResult<>(List.copyOf(collected), offset, limit, total);
 		}
 
 		private Mono<Void> nextWindow() {

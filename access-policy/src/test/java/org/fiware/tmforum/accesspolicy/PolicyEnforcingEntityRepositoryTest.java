@@ -655,6 +655,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	private static final int DENIED_EVERY = 3;
 	private static final int DENIED_REMAINDER = 1;
 	private static final int SMALL_MAX_SCAN = 2;
+	private static final int DEGRADING_MAX_SCAN = STORED - 1;
 	private static final int SINGLE_LIST = 1;
 	private static final Subject OTHER_CONSUMER = Subject.of("did:web:other-consumer", Map.of(), Instant.EPOCH,
 			TestTokens.UNVALIDATED_TOKEN);
@@ -919,6 +920,29 @@ class PolicyEnforcingEntityRepositoryTest {
 		stores(listCall, offerings(STORED));
 
 		assertEquals(expected, pageAsConsumer(listCall, OFFSET, limit).totalCount());
+	}
+
+	static Stream<Arguments> exactDegrades() {
+		// a budget below the stored total drops the exact total; the page itself still fills within it
+		return listCalls().flatMap(call -> Stream.of(Arguments.of(call, DEGRADING_MAX_SCAN, true),
+				Arguments.of(call, STORED, false)));
+	}
+
+	@ParameterizedTest(name = "{0}, max-scan {1}, degrades: {2}")
+	@MethodSource("exactDegrades")
+	void aDegradedExactTotalIsLoggedOncePerList(ListCall listCall, int maxScan, boolean degrades) {
+		properties.setMaxScan(maxScan);
+		governsListedOfferings();
+		stores(listCall, offerings(STORED));
+		AtomicReference<PagedResult<?>> page = new AtomicReference<>();
+
+		List<ILoggingEvent> degraded = infoLogged(() -> page.set(pageAsConsumer(listCall, OFFSET, SMALL_LIMIT)))
+				.stream().filter(event -> event.getFormattedMessage().startsWith("No exact total")).toList();
+
+		assertEquals(degrades, page.get().totalCount() == null);
+		assertEquals(degrades ? 1 : 0, degraded.size(), "One INFO line per degraded list, none otherwise.");
+		degraded.forEach(event -> assertTrue(event.getFormattedMessage().contains(PATH),
+				event.getFormattedMessage()));
 	}
 
 	static Stream<Arguments> observedTotalCounts() {

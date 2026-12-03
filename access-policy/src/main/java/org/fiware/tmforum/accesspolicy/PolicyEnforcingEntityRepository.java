@@ -57,6 +57,9 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 			+ "each one's class and reason.";
 	private static final String OBSERVE_PARTIAL_LOG = "Observe leaves {} of {} listed entities undecided: past "
 			+ "access-policy.max-scan.";
+	// path and page only, like the 400 path: a sweep for the degrade point probes the same count oracle
+	private static final String EXACT_DEGRADED_LOG = "No exact total for {} at offset {}, limit {}: the match set "
+			+ "exceeds access-policy.max-scan of {} entities.";
 	private static final String OBSERVE_UNDECIDED_LOG = "Observe leaves {} listed entities undecided: {}";
 	// never claims, token or entity body: they may hold PII and credentials
 	static final String OBSERVED_DENIAL = "Observe mode admits a read enforce would drop: request {}, resource {} {}, "
@@ -209,7 +212,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		Function<T, Mono<Boolean>> admit = entity -> admit(entity, method, subject, unusable);
 		Mono<PagedResult<T>> listed = properties.getMode() == Mode.OBSERVE
 				? fetch.apply(offset, limit).flatMap(page -> observed(page, admit, slotKey))
-				: withinListCapacity(slotKey, () -> enforced(offset, limit, fetch, admit));
+				: withinListCapacity(slotKey, () -> enforced(offset, limit, fetch, admit,
+						() -> log.info(EXACT_DEGRADED_LOG, request.getPath(), offset, limit, properties.getMaxScan())));
 		// one line per list, however many of its entities lack a usable id; logged before the page is passed on,
 		// since doFinally would run only after a blocking caller already has it
 		Runnable warnUnusable = () -> {
@@ -258,9 +262,13 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 				.thenReturn(page);
 	}
 
-	/** Refills the client's page, or filters the one page a null {@code limit} asks for. */
+	/**
+	 * Refills the client's page, or filters the one page a null {@code limit} asks for. {@code degraded} runs when an
+	 * exact total is dropped because the match set exceeds {@code max-scan}.
+	 */
 	private <T> Mono<PagedResult<T>> enforced(Integer offset, Integer limit,
-			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit) {
+			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit,
+			Runnable degraded) {
 		if (limit == null) {
 			// unpaged, or the backend's default page: there is no client page to refill, and no count to correct
 			boolean upstream = properties.getTotalCount() == TotalCount.UPSTREAM;
@@ -271,7 +279,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		PageRefill.RefillBounds bounds = new PageRefill.RefillBounds(properties.getOverfetchFactor(),
 				properties.getMaxWindow(), properties.getMaxScan());
 		return PageRefill.fill(Objects.requireNonNullElse(offset, FIRST_OFFSET), limit, bounds,
-				properties.getTotalCount(), fetch, admit);
+				properties.getTotalCount(), fetch, admit, degraded);
 	}
 
 	/**

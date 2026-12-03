@@ -331,7 +331,8 @@ body untouched.
 as it pages an unfiltered one.
 
 **Preconditions.** 100 offerings, 40 of them restricted from this consumer. `total-count: exact`,
-and a broker profile where `general.countHeader` is configured so a total exists at all.
+and a storage that reports a total: PostgreSQL always does, and on Orion-LD or Scorpio
+`general.countHeader` must be set (it is by default).
 
 **Main flow.**
 1. `GET …/productOffering?limit=20&offset=0` returns **20** offerings, all permitted.
@@ -339,7 +340,8 @@ and a broker profile where `general.countHeader` is configured so a total exists
 3. The `Link` header's `next` and `last` point into the 60, not the 100. The status is
    `206 Partial Content`.
 4. `offset=20`, `offset=40` return the next twenty and the last twenty. Pages neither overlap nor
-   skip. `offset=60` returns an empty array and `200`.
+   skip. `offset=60` returns an empty array with `206` and `X-Total-Count: 60`, as an unfiltered list
+   past its end does, so the status does not reveal the filtering.
 5. The provider, permitted by the policies' owner clause, pages the same collection and sees 100 in
    five pages.
 
@@ -362,6 +364,6 @@ and a broker profile where `general.countHeader` is configured so a total exists
 * `Link` relations and the `200`/`206` status are consistent with the filtered total.
 * Sorting is preserved: a filtered page of a sorted collection is still correctly sorted.
 
-**Integration test** — `AccessPolicyPaginationIT`, parameterized over `total-count` and over both
-broker profiles. It asserts headers and status, not only the body — a test that checks the array and
-not the `Link` header would pass while the feature is broken.
+**Integration test** — `AccessPolicyPaginationIT`, parameterized over `total-count` (including
+`exact` with `max-scan` below the collection size) and run on Orion-LD, Scorpio and PostgreSQL. It asserts headers and status, not only the body — a
+test that checks the array and not the `Link` header would pass while the feature is broken.
