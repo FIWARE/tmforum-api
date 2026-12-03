@@ -4,6 +4,7 @@ import org.fiware.tmforum.common.notification.EntityChangeNotifier;
 import org.fiware.tmforum.common.notification.EventTypes;
 import org.fiware.tmforum.storage.EntityChangeListener;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -22,15 +23,17 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
-/** The change notification of {@link OutboxEntityEventPublisher}: told after a committed update or delete only. */
+/** The change notification of {@link OutboxEntityEventPublisher}: told after a committed create, update or delete. */
 class OutboxEntityEventPublisherTest {
 
-    private static final String ID = "urn:ngsi-ld:catalog:1";
+    private static final String ID = "urn:ngsi-ld:" + DocumentTestEntities.TestCatalog.TYPE + ":1";
     private static final URI ID_URI = URI.create(ID);
     private static final Object PATCH = new Object();
     private static final Object UPDATED = new Object();
+    private static final DocumentTestEntities.TestCatalog CREATED = new DocumentTestEntities.TestCatalog(ID);
 
     private PostgresEntityRepository repository;
     private EntityChangeListener changeListener;
@@ -57,6 +60,9 @@ class OutboxEntityEventPublisherTest {
     @SuppressWarnings("unchecked")
     static Stream<Arguments> writes() {
         return Stream.of(
+                Arguments.of(new Write("create",
+                        repository -> repository.createWithEvent(eq(CREATED), any()),
+                        publisher -> publisher.createWithEvent(CREATED), null)),
                 Arguments.of(new Write("update",
                         repository -> repository.updateWithEvent(eq(ID), eq(PATCH), eq(Object.class), any()),
                         publisher -> publisher.updateWithEvent(ID, PATCH, Object.class), UPDATED)),
@@ -76,6 +82,17 @@ class OutboxEntityEventPublisherTest {
         var order = inOrder(repository, changeListener);
         write.repositoryCall().apply(order.verify(repository));
         order.verify(changeListener).entityChanged(ID_URI);
+        verifyNoMoreInteractions(changeListener);
+    }
+
+    @Test
+    void aCreateOfAnEntityWithoutIdNotifiesNoListener() {
+        Object idLess = new Object();
+        when(repository.createWithEvent(eq(idLess), any())).thenReturn(Mono.empty());
+
+        publisher.createWithEvent(idLess).block();
+
+        verifyNoInteractions(changeListener);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

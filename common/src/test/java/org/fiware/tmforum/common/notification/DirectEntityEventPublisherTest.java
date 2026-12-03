@@ -52,16 +52,18 @@ class DirectEntityEventPublisherTest {
 	}
 
 	@Test
-	void createWritesThenFiresTheCreateEvent() {
+	void createWritesNotifiesThenFiresTheCreateEvent() {
 		CharacterizationEntity entity = new CharacterizationEntity(ENTITY_ID);
 		when(repository.createDomainEntity(entity)).thenReturn(Mono.empty());
 		when(eventHandler.handleCreateEvent(entity)).thenReturn(Mono.empty());
 
 		publisher.createWithEvent(entity).block();
 
-		InOrder order = inOrder(repository, eventHandler);
+		InOrder order = inOrder(repository, changeListener, eventHandler);
 		order.verify(repository).createDomainEntity(entity);
+		order.verify(changeListener).entityChanged(ENTITY_URI);
 		order.verify(eventHandler).handleCreateEvent(entity);
+		verifyNoMoreInteractions(changeListener);
 	}
 
 	@Test
@@ -126,6 +128,8 @@ class DirectEntityEventPublisherTest {
 	private static Stream<Arguments> failedWrites() {
 		CharacterizationEntity patch = new CharacterizationEntity(ENTITY_ID);
 		return Stream.of(
+				Arguments.of("create", (Function<DirectEntityEventPublisher, Mono<?>>) publisher ->
+						publisher.createWithEvent(new CharacterizationEntity(ENTITY_ID))),
 				Arguments.of("update", (Function<DirectEntityEventPublisher, Mono<?>>) publisher ->
 						publisher.updateWithEvent(ENTITY_ID, patch, CharacterizationEntity.class)),
 				Arguments.of("delete", (Function<DirectEntityEventPublisher, Mono<?>>) publisher ->
@@ -139,6 +143,7 @@ class DirectEntityEventPublisherTest {
 		IllegalStateException failure = new IllegalStateException("write failed");
 		when(repository.get(ENTITY_URI, CharacterizationEntity.class))
 				.thenReturn(Mono.just(new CharacterizationEntity(ENTITY_ID)));
+		when(repository.createDomainEntity(any())).thenReturn(Mono.error(failure));
 		when(repository.updateDomainEntity(any(), any())).thenReturn(Mono.error(failure));
 		when(repository.deleteDomainEntity(any())).thenReturn(Mono.error(failure));
 

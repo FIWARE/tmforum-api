@@ -37,6 +37,7 @@ public class DirectEntityEventPublisher implements EntityEventPublisher {
 	@Override
 	public <T> Mono<Void> createWithEvent(T entity) {
 		return repository.createDomainEntity(entity)
+				.then(Mono.defer(() -> changeNotifier.created(entity)))
 				.doOnSuccess(v -> fireAndForget(eventHandler.handleCreateEvent(entity), "create"));
 	}
 

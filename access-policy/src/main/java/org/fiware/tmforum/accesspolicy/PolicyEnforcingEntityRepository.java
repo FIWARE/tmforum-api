@@ -336,14 +336,14 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		}
 	}
 
-	@Override
-	public <T> Mono<Void> createDomainEntity(T domainEntity) {
-		return delegate.createDomainEntity(domainEntity);
-	}
-
 	// For direct EntityRepository writers only: API writes go through an EntityEventPublisher straight to the adapter
 	// and evict through CompositionCache's EntityChangeListener instead. Evicted after the write succeeded, and
 	// awaited; evict never errors, so a committed write never reports a failure.
+	@Override
+	public <T> Mono<Void> createDomainEntity(T domainEntity) {
+		return delegate.createDomainEntity(domainEntity).then(Mono.defer(() -> evictCreated(domainEntity)));
+	}
+
 	@Override
 	public <T> Mono<Void> updateDomainEntity(String id, T domainEntity) {
 		return delegate.updateDomainEntity(id, domainEntity).then(compositionCache.evict(id));
@@ -352,5 +352,11 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	@Override
 	public Mono<Void> deleteDomainEntity(URI id) {
 		return delegate.deleteDomainEntity(id).then(compositionCache.evict(id.toString()));
+	}
+
+	// only a governed entity with a usable id can have a cached node
+	private Mono<Void> evictCreated(Object entity) {
+		URI id = policyCarriers.idOf(entity).id();
+		return id == null ? Mono.empty() : compositionCache.evict(id.toString());
 	}
 }

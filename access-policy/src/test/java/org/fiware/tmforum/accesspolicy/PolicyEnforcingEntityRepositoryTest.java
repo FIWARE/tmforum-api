@@ -593,18 +593,26 @@ class PolicyEnforcingEntityRepositoryTest {
 		assertEquals(expected, PolicyEnforcingEntityRepository.resourceType(URI.create(id), Offering.class));
 	}
 
-	@Test
-	void createPassesThroughUndecided() {
-		Mono<Void> sentinel = Mono.empty();
-		when(delegate.createDomainEntity(ENTITY)).thenReturn(sentinel);
+	static Stream<Arguments> unusableCreatedIds() {
+		return Stream.of(PolicyCarriers.UNGOVERNED, PolicyCarriers.NO_ID, PolicyCarriers.FOREIGN_TYPE)
+				.map(Arguments::of);
+	}
 
-		assertSame(sentinel, asSubject(CONSUMER, () -> repository.createDomainEntity(ENTITY)));
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("unusableCreatedIds")
+	void aCreateWithoutUsableIdEvictsNothing(String unusableReason) {
+		cachedNodes.put(IDS, CACHED_NODE);
+		when(policyCarriers.idOf(ENTITY)).thenReturn(new PolicyCarriers.ListedId(null, unusableReason));
+		when(delegate.createDomainEntity(ENTITY)).thenReturn(Mono.empty());
 
-		verifyNoInteractions(policyCarriers, policyResolver, decisionCache);
+		StepVerifier.create(asSubject(CONSUMER, () -> repository.createDomainEntity(ENTITY))).verifyComplete();
+
+		assertTrue(cachedNodes.containsKey(IDS));
 	}
 
 	static Stream<Named<Function<EntityRepository, Mono<Void>>>> writes() {
 		return Stream.of(
+				Named.of("createDomainEntity", r -> r.createDomainEntity(ENTITY)),
 				Named.of("updateDomainEntity", r -> r.updateDomainEntity(IDS, ENTITY)),
 				Named.of("deleteDomainEntity", r -> r.deleteDomainEntity(ID)));
 	}
@@ -613,18 +621,20 @@ class PolicyEnforcingEntityRepositoryTest {
 	@MethodSource("writes")
 	void aSuccessfulWriteEvictsTheId(Function<EntityRepository, Mono<Void>> write) {
 		cachedNodes.put(IDS, CACHED_NODE);
+		identifiesTheCreatedEntity();
 		when(write.apply(delegate)).thenReturn(Mono.empty());
 
 		StepVerifier.create(asSubject(CONSUMER, () -> write.apply(repository))).verifyComplete();
 
 		assertFalse(cachedNodes.containsKey(IDS));
-		verifyNoInteractions(policyCarriers, policyResolver, decisionCache);
+		verifyNoInteractions(policyResolver, decisionCache);
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("writes")
 	void aFailedWriteKeepsItsErrorAndDoesNotEvict(Function<EntityRepository, Mono<Void>> write) {
 		cachedNodes.put(IDS, CACHED_NODE);
+		identifiesTheCreatedEntity();
 		IllegalStateException failure = new IllegalStateException("write failed");
 		when(write.apply(delegate)).thenReturn(Mono.error(failure));
 
@@ -636,6 +646,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("writes")
 	void aFailingEvictionDoesNotFailTheWrite(Function<EntityRepository, Mono<Void>> write) {
+		identifiesTheCreatedEntity();
 		var cacheManager = TestCaches.mapBacked(CompositionCache.CACHE_NAME, cachedNodes);
 		when(cacheManager.getCache(CompositionCache.CACHE_NAME).async().invalidate(any()))
 				.thenReturn(CompletableFuture.failedFuture(new IllegalStateException("cache down")));
@@ -648,6 +659,11 @@ class PolicyEnforcingEntityRepositoryTest {
 		StepVerifier.create(write.apply(repository)).verifyComplete();
 
 		assertEquals(1, writes.get());
+	}
+
+	/** A create evicts by the carrier's id, an update or delete by its argument. */
+	private void identifiesTheCreatedEntity() {
+		when(policyCarriers.idOf(ENTITY)).thenReturn(new PolicyCarriers.ListedId(ID, null));
 	}
 
 	private static final String ALLOWED_UID = "urn:policy:allowed";
