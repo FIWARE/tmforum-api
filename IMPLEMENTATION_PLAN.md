@@ -216,7 +216,24 @@ fail-open window.
   More than the new `access-policy.max-container-scan` containers in total (default 10000; also add it
   to `AccessPolicyProperties`, the guard's `TYPED_KEYS` and `AccessPolicyPropertiesTest`), or a failing page, fails
   the load. Nothing is cached then, and every node that needed the index records an `UnreadablePolicy`, so the entity
-  fails closed and the next read retries. The error log names the property.
+  fails closed. The error log names the property. The limit is checked before any page past the first: the scan
+  fetches the first page of each container type in turn and keeps a running sum of their `totalCount`s, and fails as
+  soon as that sum exceeds `max-container-scan`. Only then does it page through the rest. An over-limit deployment
+  therefore costs at most one call per container type per attempt, not a scan of up to `max-container-scan`
+  containers.
+* Failed loads are retried at a bounded rate. Some failures persist: an over-limit deployment, or a broker whose
+  count header disagrees with its pages. Without a bound, every governed decision would start a new scan and still
+  answer `404`, and single-flight only merges loads that overlap. So `CompositionCache` remembers a failed index load
+  (an error, a completeness failure, over-limit) process-locally, with the time it failed, for
+  `INDEX_FAILURE_RETRY_INTERVAL` (named constant, 5 s, measured on an injected `Clock`). Within that interval `index`
+  starts no load: it still serves an index another process has stored (the stamp/local-copy path above), and
+  otherwise it fails at once, so the entities stay fail-closed. The next read after the interval loads again. A
+  container-type `evict` clears the remembered failure, so a catalog or category write that fixes the cause takes
+  effect on the next read, and a successful store clears it as well. A failure is remembered under the same
+  stale-store guard as a store: a load whose generation moved (a container write overlapped it, which is also what
+  fails a scan's completeness check mid-scan) leaves no failure behind, and the next read scans again. Only the index is covered: a failed node load is
+  one `get` and keeps today's retry-on-next-read. A transient outage also keeps contained entities at `404` for up to
+  the interval after the broker recovers, which is the fail-closed direction.
 * Walking: for every visited governed node whose type `isContained`, the root included, look up its id in the
   index. Each container found is visited like a composed node: its own policies are prefixed by its id, it is cached
   under its own id, it sits one depth level deeper, and its own containers are looked up in turn (a catalog has
@@ -262,7 +279,10 @@ fail-open window.
   category write, in this process or (through a shared Redis) another, costs one rebuild on the next read, and a
   stamp left mismatched by concurrent rebuilds costs one more index read per process before it is repaired. A
   container write during a scan fails that scan's completeness check, and the next read scans again. Without single-flight, a cold page would cost up to
-  `DECISION_CONCURRENCY` times the scan.
+  `DECISION_CONCURRENCY` times the scan. While the index cannot be loaded (over the limit, a persistent completeness
+  failure, a storage outage), a process makes at most one load attempt per `INDEX_FAILURE_RETRY_INTERVAL`, whatever
+  the number of decisions. An over-limit attempt costs at most one `findEntities` call per container type, and any
+  other failing attempt at most the cold-index formula above.
 * Tests:
   * `PolicyResolverTest`: an offering inherits its catalog's policy through a category and a parent category; the same
     through links held only by the container (`Category.productOffering`, `Category.subCategory`), with each container
@@ -275,9 +295,11 @@ fail-open window.
     index once. Completeness (parameterized over the type and the page): a page whose `totalCount` differs from the
     first page's, a null `totalCount`, a short page before `totalCount` distinct ids were read (a container skipped
     between pages, or a duplicate id that pushed one out) and more distinct ids than `totalCount` each make the index
-    unreadable, nothing is cached, and the next read scans again. Paging (parameterized over 0, `max-window` - 1,
+    unreadable, nothing is cached, and the next read after `INDEX_FAILURE_RETRY_INTERVAL` scans again. Paging (parameterized over 0, `max-window` - 1,
     `max-window` and 2 × `max-window` containers): the scan makes exactly `max(1, ceil(n / max-window))` calls, so no
-    empty trailing page is requested.
+    empty trailing page is requested. Over the limit (parameterized: the catalogs' `totalCount` alone exceeds
+    `max-container-scan`, or only the sum with the categories' does): the load fails after 1 or 2 `findEntities` calls
+    respectively, no second page of any type is requested, and nothing is cached.
   * Query count, in `PolicyEnforcingEntityRepositoryTest`, with the delegate's `findEntities` and `get` calls counted:
     a list page of 100 offerings spread over 3 categories in 1 catalog (all below `max-window`). The delegate answers
     asynchronously (each call completes after a short delay on another scheduler), so up to `DECISION_CONCURRENCY`
@@ -290,8 +312,8 @@ fail-open window.
   * `CompositionCacheTest` (parameterized): a catalog or category id invalidates all, the index included, through
     both `evict` and `entityChanged`; an offering id evicts `<id>` only and keeps the index. Single-flight and
     generation, with loads the test completes by hand (`Sinks.One`): concurrent `index` (and `node`) misses subscribe
-    the load once and all get its result; a failing or empty load is not stored, reaches every waiting caller, and the
-    next call loads again; a cancelled caller does not cancel the load for the others; a load that completes after an
+    the load once and all get its result; a failing or empty load is not stored and reaches every waiting caller, and
+    the next `node` call loads again; a cancelled caller does not cancel the load for the others; a load that completes after an
     `evict` of a catalog id (for `node`, of its own id) is returned to its callers but not stored, and the next call
     starts a new load; an `evict` between the store check and the `put` leaves nothing stored. Interleavings (with a
     cache whose `put` the test also completes by hand): B arriving after A's load emitted but before A's `put`
@@ -304,7 +326,11 @@ fail-open window.
     skipped by the guard writes neither the index, the stamp nor the local copy. Stamp convergence: with a
     mismatched index and stamp written into the cache (and with no stamp at all), the first `index` call reads
     `CONTAINER_INDEX_KEY` and rewrites the stamp to the index's, and the second call does not read
-    `CONTAINER_INDEX_KEY`; a repair whose generation moved writes no stamp.
+    `CONTAINER_INDEX_KEY`; a repair whose generation moved writes no stamp. Failure retry (with a test `Clock`): after
+    a failed index load, an `index` call within `INDEX_FAILURE_RETRY_INTERVAL` fails without subscribing a load, and
+    one after it loads again; a container-type `evict` clears the remembered failure, so the next call loads at once;
+    an offering evict does not; an index stored into the cache by another process within the interval is served; a
+    failed load whose generation moved during it remembers nothing.
   * Carrier tests for `containedTypes`/`containedLinks` (`CatalogAndCategoryPolicyCarrierTest`, parameterized over
     empty, one and several entries).
   * `PolicyEnforcingEntityRepositoryTest` (parameterized over create/update/delete × catalog/category through the
@@ -375,7 +401,8 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
   the property table and the sample yaml. Update the composition section (category/catalog links in both directions,
   categories inheriting as roots, depth 8, the container index (unfiltered scan because of `MULTI_ELEMENT_LIST_NEVER_MATCHES`,
   `max-container-scan`, the per-type completeness check against `totalCount` and the stop at that count, one cache
-  key plus its stamp key, the stamp repair and the process-local copy, one index fetch per walk, single-flight loads (map first, entry removed after the store), the stale-store guard (global generation
+  key plus its stamp key, the stamp repair and the process-local copy, one index fetch per walk, single-flight loads (map first, entry removed after the store), the
+  over-limit check on the first pages' counts, the failure retry interval, the stale-store guard (global generation
   for catalog and category writes only, a per-entry mark for others, ungoverned ids ignored)),
   invalidate-all on catalog and category writes from both write paths, create notifications). Add a "cost" paragraph with the Step 5 formula and the counted numbers, and add
   `max-container-scan` to the property table and the sample yaml. The property section states that
@@ -390,6 +417,6 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
   membership is any link from either side (an offering listed only in a category's `productOffering` inherits too).
 * `AGENTS.md`: the new carriers and SPI methods (`containedTypes`, `containedLinks`,
   `ContainerIndex` with its stamp and process-local copy, `max-container-scan` and the `totalCount` completeness
-  check, `AccessPolicyCountHeaderGuard`, single-flight `CompositionCache` with its generation guard) in the
+  check, `AccessPolicyCountHeaderGuard`, single-flight `CompositionCache` with its generation guard and `INDEX_FAILURE_RETRY_INTERVAL`) in the
   `access-policy/` entry,
   `EntityChangeListener` now firing on create, and `derive-catalog-visibility` being a removed key.
