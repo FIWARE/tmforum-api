@@ -151,12 +151,18 @@ fail-open window.
   cache is needed in the 21 modules' yaml files.
 * Single-flight loads in `CompositionCache`. List decisions run `PageRefill.DECISION_CONCURRENCY` (8) at a time on
   `boundedElastic`, so with `cached(id).switchIfEmpty(load)` a cold page would start up to 8 full index scans, and
-  fetch the same container node several times. `CompositionCache` therefore keeps one in-flight load per key (the
-  index key or a node id) in a `ConcurrentHashMap<String, InFlight>`, where `InFlight` holds the generation it started
-  under and the shared `Mono`. A miss joins the existing entry, or installs one with `putIfAbsent` and runs the load.
-  The entry is removed when the load completes, empties or fails, so a failure is shared by the callers already
-  waiting (they fail closed) and the next read retries. A caller that cancels (a refill that has its page) does not
-  cancel the shared load for the others. This applies to `node` too, so each container `get` happens once per key.
+  fetch the same container node several times. `CompositionCache` therefore keeps one in-flight read per key (the
+  index key or a node id) in a `ConcurrentHashMap<String, InFlight>`. `InFlight` holds the global generation it
+  started under, its own `stale` mark (see "Stale stores") and the shared `Mono`. The map is consulted **first**,
+  before the cache: a read joins the existing entry, or installs a new one with `putIfAbsent` (the loser of that race
+  joins the winner's). The shared `Mono` is the whole sequence `cached(key).switchIfEmpty(load.flatMap(guardedStore))`,
+  so whoever installs an entry re-reads the cache inside it. The entry is removed with `remove(key, entry)` only after
+  that sequence has terminated, i.e. after the store has finished or been skipped, never when the delegate emits. So a
+  read that comes after a removal finds the stored value in the cache, and a read before it joins the entry: no
+  interleaving starts a second load while the first one's result is on its way into the cache. A failure or an empty
+  result is shared by the callers already waiting (they fail closed) and the next read retries. A caller that cancels
+  (a refill that has its page) does not cancel the shared load for the others. This applies to `node` too, so each
+  container `get` happens once per key.
 * Building the index (`PolicyResolver`): for each of `policyCarriers.containerTypes()`, page through
   `delegate.findEntities(offset, maxWindow, type, null, null, entityType)`. No query is passed (see the
   "No filter on a list element" decision). Paging stops at a short page, and every container's `containedLinks` goes
@@ -174,23 +180,34 @@ fail-open window.
   writes through an `EntityEventPublisher`) delegates to it, and so do `PolicyEnforcingEntityRepository`'s
   `create`/`update`/`deleteDomainEntity` (direct writers). If `id`'s NGSI-LD type segment is one of
   `PolicyCarriers.containerTypes()` (catalog, category), `evict` runs `invalidateAll`, which drops the index and every
-  node: such a write changes the containers of entities it does not name. Any other id evicts `<id>` only. Failures
+  node: such a write changes the containers of entities it does not name. Any other governed id evicts `<id>` only,
+  and an ungoverned id nothing (see "Stale stores"). Failures
   stay logged misses. `CompositionCache` gets `PolicyCarriers` injected for this.
 * Stale stores. Without a guard, a load that overlaps a write is stored after the eviction and lives until the TTL.
   For the index that is worse than for a node: the index is shared by every governed read, and the load that can lose
   the race is a whole multi-page scan. A catalog created mid-scan would be missed by every offering until the TTL,
-  which is the fail-open direction Step 4 closes. So `CompositionCache` keeps an `AtomicLong generation`. Every
-  `evict` first bumps it and removes the in-flight entries it covers (all of them for invalidate-all, else `<id>`'s),
-  then invalidates. A load stores only if the generation is still the one it started under; otherwise its result
-  goes to the callers already waiting on it (their reads overlapped the write) but is not stored, and the next read
-  loads again. The check and the `put` are not atomic, so after a `put` the generation is read again, and if it moved
-  the key is invalidated. This closes the window for nodes as well. Bumping on every evict can drop the store of an
-  unrelated concurrent load, which costs one more miss, never a stale entry. The guard covers writes this process
-  commits. A write in another process reaches a shared Redis through its own invalidation, and an in-flight load here
-  can still store over it until the TTL, as today (the class doc already says so).
+  which is the fail-open direction Step 4 closes. The guard is scoped to what a write can make stale, so unrelated
+  write traffic never discards a load:
+  * `evict` of a container-type id (catalog, category) bumps a global `AtomicLong generation`, removes every
+    in-flight entry and marks each one `stale`, then runs `invalidateAll`. Only these writes change the index and the
+    containers of entities they do not name.
+  * `evict` of any other governed id removes that id's own in-flight entry, if any, marks it `stale`, and invalidates
+    `<id>`. It does not touch the generation, so an offering, order or event write during an index scan does not stop
+    the index from being stored.
+  * `evict` of an id whose NGSI-LD type segment no carrier owns does nothing. No node of that type can be cached:
+    `PolicyResolver` skips ungoverned roots and composed references (`isGoverned`, L61/L82). In all-in-one that drops
+    the evicts for orders, events and hub listeners.
+  * A load stores only if its entry is not `stale` and the generation is still the one it started under. Otherwise
+    its result goes to the callers already waiting on it (their reads overlapped the write) but is not stored, and the
+    next read loads again. The check and the `put` are not atomic, so after the `put` both are checked again, and if
+    either moved the key is invalidated.
+  The guard covers writes this process commits. A write in another process reaches a shared Redis through its own
+  invalidation, and an in-flight load here can still store over it until the TTL, as today (the class doc already
+  says so).
 * Cost, which takes over the ticket's "counted in a test" criterion from the retired flag. A cold index costs
   `ceil(catalogs / max-window) + ceil(categories / max-window)` `findEntities` calls per process and TTL, whatever the
-  page size, the number of offerings read or the decision concurrency, because concurrent misses share one load. Each
+  page size, the number of offerings read or the decision concurrency, because concurrent misses share one load, and
+  whatever the write traffic on non-container types, because only a catalog or category write discards a scan. Each
   distinct container also costs one `get` when its node is not cached. A warm cache costs nothing extra. A catalog or
   category write costs one rebuild on the next read. Without single-flight, a cold page would cost up to
   `DECISION_CONCURRENCY` times the scan.
@@ -216,7 +233,12 @@ fail-open window.
     the load once and all get its result; a failing or empty load is not stored, reaches every waiting caller, and the
     next call loads again; a cancelled caller does not cancel the load for the others; a load that completes after an
     `evict` of a catalog id (for `node`, of its own id) is returned to its callers but not stored, and the next call
-    starts a new load; an `evict` between the generation check and the `put` leaves nothing stored.
+    starts a new load; an `evict` between the store check and the `put` leaves nothing stored. Interleavings (with a
+    cache whose `put` the test also completes by hand): B arriving after A's load emitted but before A's `put`
+    finished joins A's entry; B arriving after A's entry was removed reads A's value from the cache; in both the load
+    is subscribed once. An `evict` of an
+    unrelated offering id, or of an id of an ungoverned type (e.g. a `ProductOrder`), during an index load leaves the
+    generation unchanged, and the index is stored; an ungoverned id invalidates nothing.
   * Carrier tests for `containedTypes`/`containedLinks` (`CatalogAndCategoryPolicyCarrierTest`, parameterized over
     empty, one and several entries).
   * `PolicyEnforcingEntityRepositoryTest` (parameterized over create/update/delete × catalog/category through the
@@ -286,7 +308,8 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
   of the carrier table, drop the "Upward" bullet of "Derived visibility" and the `derive-catalog-visibility` rows of
   the property table and the sample yaml. Update the composition section (category/catalog links in both directions,
   categories inheriting as roots, depth 8, the container index (unfiltered scan because of `MULTI_ELEMENT_LIST_NEVER_MATCHES`,
-  `max-container-scan`, one cache key, single-flight loads, the generation guard against stale stores),
+  `max-container-scan`, one cache key, single-flight loads (map first, entry removed after the store), the stale-store guard (global generation
+  for catalog and category writes only, a per-entry mark for others, ungoverned ids ignored)),
   invalidate-all on catalog and category writes from both write paths, create notifications). Add a "cost" paragraph with the Step 5 formula and the counted numbers, and add
   `max-container-scan` to the property table and the sample yaml.
 * `DECISIONS.md`: record the decision (policy on the entity, no PDP registration, no upward rule, categories
