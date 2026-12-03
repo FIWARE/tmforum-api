@@ -203,19 +203,24 @@ class PolicyEnforcingEntityRepositoryTest {
 
 	/** The events of exactly {@code level} the repository logs while {@code call} runs. */
 	private static List<ILoggingEvent> logged(Level level, Runnable call) {
+		return logged(call).stream().filter(event -> event.getLevel() == level).toList();
+	}
+
+	/** The events at DEBUG or above the repository logs while {@code call} runs. */
+	private static List<ILoggingEvent> logged(Runnable call) {
 		Logger logger = (Logger) LoggerFactory.getLogger(PolicyEnforcingEntityRepository.class);
 		Level previousLevel = logger.getLevel();
 		ListAppender<ILoggingEvent> appender = new ListAppender<>();
 		appender.start();
 		logger.addAppender(appender);
-		logger.setLevel(Level.INFO);
+		logger.setLevel(Level.DEBUG);
 		try {
 			call.run();
 		} finally {
 			logger.detachAppender(appender);
 			logger.setLevel(previousLevel);
 		}
-		return appender.list.stream().filter(event -> event.getLevel() == level).toList();
+		return appender.list;
 	}
 
 	/** Asserts one observed drop per denial and that it names the identity but carries no token or entity body. */
@@ -777,16 +782,26 @@ class PolicyEnforcingEntityRepositoryTest {
 	}
 
 	private void stores(ListCall listCall, List<Object> entities) {
+		storesReporting(listCall, entities, entities.size());
+	}
+
+	/** Stores {@code entities} behind a storage that reports {@code reportedTotal}, stale when it differs. */
+	private void storesReporting(ListCall listCall, List<Object> entities, int reportedTotal) {
 		when(listCall.delegateCall().apply(delegate)).thenAnswer(invocation -> serve(entities,
-				invocation.getArgument(0), invocation.getArgument(1)));
+				invocation.getArgument(0), invocation.getArgument(1), reportedTotal));
 	}
 
 	/** One storage page, as the adapters cut it: a null offset is the first entity, a null limit is unpaged. */
 	private Mono<PagedResult<Object>> serve(List<Object> entities, Integer offset, Integer limit) {
+		return serve(entities, offset, limit, entities.size());
+	}
+
+	private Mono<PagedResult<Object>> serve(List<Object> entities, Integer offset, Integer limit,
+			int reportedTotal) {
 		fetches.add(Arrays.asList(offset, limit));
 		int from = Math.min(Objects.requireNonNullElse(offset, OFFSET), entities.size());
 		int to = limit == null ? entities.size() : Math.min(from + limit, entities.size());
-		return Mono.just(new PagedResult<>(entities.subList(from, to), offset, limit, entities.size()))
+		return Mono.just(new PagedResult<>(entities.subList(from, to), offset, limit, reportedTotal))
 				.publishOn(delegateScheduler);
 	}
 
@@ -923,25 +938,29 @@ class PolicyEnforcingEntityRepositoryTest {
 	}
 
 	static Stream<Arguments> exactDegrades() {
-		// a budget below the stored total drops the exact total; the page itself still fills within it
-		return listCalls().flatMap(call -> Stream.of(Arguments.of(call, DEGRADING_MAX_SCAN, true),
-				Arguments.of(call, STORED, false)));
+		// the page fills within every budget; a reported total above it is routine, a stale one within it is not
+		return listCalls().flatMap(call -> Stream.of(
+				Arguments.of(call, DEGRADING_MAX_SCAN, STORED, Level.DEBUG),
+				Arguments.of(call, DEGRADING_MAX_SCAN, DEGRADING_MAX_SCAN, Level.INFO),
+				Arguments.of(call, STORED, STORED, null)));
 	}
 
-	@ParameterizedTest(name = "{0}, max-scan {1}, degrades: {2}")
+	@ParameterizedTest(name = "{0}, max-scan {1}, reported total {2}: logged at {3}")
 	@MethodSource("exactDegrades")
-	void aDegradedExactTotalIsLoggedOncePerList(ListCall listCall, int maxScan, boolean degrades) {
+	void aDegradedExactTotalIsLoggedOncePerList(ListCall listCall, int maxScan, int reportedTotal, Level level) {
 		properties.setMaxScan(maxScan);
 		governsListedOfferings();
-		stores(listCall, offerings(STORED));
+		storesReporting(listCall, offerings(STORED), reportedTotal);
 		AtomicReference<PagedResult<?>> page = new AtomicReference<>();
 
-		List<ILoggingEvent> degraded = infoLogged(() -> page.set(pageAsConsumer(listCall, OFFSET, SMALL_LIMIT)))
+		List<ILoggingEvent> degraded = logged(() -> page.set(pageAsConsumer(listCall, OFFSET, SMALL_LIMIT)))
 				.stream().filter(event -> event.getFormattedMessage().startsWith("No exact total")).toList();
 
-		assertEquals(degrades, page.get().totalCount() == null);
-		assertEquals(degrades ? 1 : 0, degraded.size(), "One INFO line per degraded list, none otherwise.");
-		degraded.forEach(event -> assertTrue(event.getFormattedMessage().contains(PATH),
+		assertEquals(level != null, page.get().totalCount() == null);
+		assertEquals(level == null ? List.of() : List.of(level), degraded.stream().map(ILoggingEvent::getLevel)
+				.toList(), "One line per degraded list, none otherwise.");
+		degraded.forEach(event -> assertTrue(event.getFormattedMessage().contains(PATH)
+				&& event.getFormattedMessage().contains("access-policy.total-count: omit"),
 				event.getFormattedMessage()));
 	}
 

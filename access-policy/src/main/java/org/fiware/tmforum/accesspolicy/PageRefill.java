@@ -8,6 +8,7 @@ import reactor.core.publisher.Mono;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -31,6 +32,14 @@ final class PageRefill {
 	private static final String NO_PAGE = "fetch completed without a page";
 
 	private PageRefill() {
+	}
+
+	/** Why an {@code exact} total was dropped although the storage reported one. */
+	enum ExactDegrade {
+		/** The storage reported a total above {@code maxScan}, so counting was not attempted. */
+		OVER_BUDGET,
+		/** The storage total was within {@code maxScan}, but the collection continued past the spent budget. */
+		OUTGREW_BUDGET
 	}
 
 	/**
@@ -58,13 +67,13 @@ final class PageRefill {
 	 * Reads windows through {@code fetch(storageOffset, window)} and keeps the items {@code admit} accepts. The total
 	 * is null for {@code omit}, the fetched pages' unfiltered total for {@code upstream}, and for {@code exact} the
 	 * admitted count of the whole collection, or null when the storage reports no total, reports one above
-	 * {@code maxScan}, or the budget runs out while counting; {@code degraded} runs once for the last two. Errors with
+	 * {@code maxScan}, or the budget runs out while counting; {@code degraded} gets the reason once for the last two. Errors with
 	 * {@link ScanBudgetExhaustedException} only when the budget is spent before the page is full and the collection
 	 * continues; other errors, including those of the counting scan, propagate unchanged.
 	 */
 	static <T> Mono<PagedResult<T>> fill(int offset, int limit, RefillBounds bounds, TotalCount totalCount,
 			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit,
-			Runnable degraded) {
+			Consumer<ExactDegrade> degraded) {
 		if (offset < MIN_OFFSET || limit < MIN_LIMIT) {
 			throw new IllegalArgumentException(String.format(INVALID_PAGE, offset, limit));
 		}
@@ -86,7 +95,7 @@ final class PageRefill {
 		private final TotalCount totalCount;
 		private final BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch;
 		private final Function<T, Mono<Boolean>> admit;
-		private final Runnable degraded;
+		private final Consumer<ExactDegrade> degraded;
 		private final int budget;
 		private final List<T> collected = new ArrayList<>();
 		private int scanned;
@@ -103,7 +112,7 @@ final class PageRefill {
 
 		private Refill(int offset, int limit, RefillBounds bounds, TotalCount totalCount,
 				BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit,
-				Runnable degraded) {
+				Consumer<ExactDegrade> degraded) {
 			this.offset = offset;
 			this.limit = limit;
 			this.bounds = bounds;
@@ -125,7 +134,7 @@ final class PageRefill {
 			Integer total = total();
 			// a storage total that exact cannot match means the match set exceeds the budget
 			if (totalCount == TotalCount.EXACT && total == null && upstream != null) {
-				degraded.run();
+				degraded.accept(truncated ? ExactDegrade.OUTGREW_BUDGET : ExactDegrade.OVER_BUDGET);
 			}
 			return new PagedResult<>(List.copyOf(collected), offset, limit, total);
 		}

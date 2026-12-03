@@ -1,6 +1,7 @@
 package org.fiware.tmforum.accesspolicy;
 
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
+import org.fiware.tmforum.accesspolicy.PageRefill.ExactDegrade;
 import org.fiware.tmforum.accesspolicy.PageRefill.RefillBounds;
 import org.fiware.tmforum.storage.PagedResult;
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -56,7 +58,7 @@ class PageRefillTest {
 	private static final Duration DECISION_DELAY_STEP = Duration.ofMillis(10);
 	private static final Duration VIRTUAL_HORIZON = Duration.ofHours(1);
 	private static final Duration LOOP_GUARD = Duration.ofSeconds(10);
-	private static final Runnable NO_DEGRADE = () -> { };
+	private static final Consumer<ExactDegrade> NO_DEGRADE = reason -> { };
 
 	/** Which items of a collection of a given size the PDP denies. */
 	enum Hiding {
@@ -100,7 +102,7 @@ class PageRefillTest {
 		private final List<Integer> windows = new ArrayList<>();
 		private final List<Integer> returned = new ArrayList<>();
 		private final List<Integer> decided = Collections.synchronizedList(new ArrayList<>());
-		private int degradations;
+		private final List<ExactDegrade> degradations = new ArrayList<>();
 		private int shortOnCall;
 		private IntFunction<Duration> decisionDelay;
 
@@ -157,7 +159,7 @@ class PageRefillTest {
 
 		private Mono<PagedResult<Integer>> fill(int offset, int limit, RefillBounds bounds, TotalCount totalCount) {
 			return PageRefill.fill(offset, limit, bounds, totalCount, this::fetch, this::admit,
-					() -> degradations++);
+					degradations::add);
 		}
 
 		private PagedResult<Integer> page(int offset, int limit, RefillBounds bounds) {
@@ -298,12 +300,21 @@ class PageRefillTest {
 		PagedResult<Integer> page = storage.page(exactCase.offset(), exactCase.limit(), bounds, TotalCount.EXACT);
 
 		assertEquals(exactCase.total(), page.totalCount());
-		assertEquals(exactCase.total() == null && exactCase.reported() != null ? 1 : 0, storage.degradations,
+		assertEquals(expectedDegrades(exactCase), storage.degradations,
 				"degrades once iff a reported total could not be matched");
 		assertEquals(exactCase.windows(), storage.windows);
 		assertEquals(expectedPage(storage.permitted(), exactCase.offset(), exactCase.limit()), page.items());
 		storage.assertContiguous();
 		storage.assertDecidedAtMostOnce();
+	}
+
+	/** A total within the budget that still degrades can only mean the collection grew while it was counted. */
+	private static List<ExactDegrade> expectedDegrades(ExactCase exactCase) {
+		if (exactCase.total() != null || exactCase.reported() == null) {
+			return List.of();
+		}
+		return List.of(exactCase.reported() > exactCase.maxScan() ? ExactDegrade.OVER_BUDGET
+				: ExactDegrade.OUTGREW_BUDGET);
 	}
 
 	static Stream<ExactCase> degradedCounts() {
@@ -340,7 +351,8 @@ class PageRefillTest {
 				new RefillBounds(FACTOR_ONE, SMALL_MAX_WINDOW, SMALL_SCAN), TotalCount.EXACT);
 
 		assertEquals(shiftingCase.total(), page.totalCount());
-		assertEquals(shiftingCase.total() == null ? 1 : 0, storage.degradations);
+		assertEquals(shiftingCase.total() == null ? List.of(ExactDegrade.OVER_BUDGET) : List.of(),
+				storage.degradations);
 		assertEquals(shiftingCase.windows(), storage.windows);
 		assertEquals(range(0, SHIFT_LIMIT), page.items());
 		storage.assertContiguous();

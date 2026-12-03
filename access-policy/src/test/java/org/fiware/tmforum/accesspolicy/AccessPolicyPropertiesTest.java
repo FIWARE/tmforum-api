@@ -1,5 +1,9 @@
 package org.fiware.tmforum.accesspolicy;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.convert.ConversionService;
@@ -12,6 +16,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.HashMap;
@@ -412,6 +417,26 @@ class AccessPolicyPropertiesTest {
 					context.containsBean(GateProbes.EnabledProbe.class),
 					"A bean gated on enabled must exist exactly when the properties report the feature as enabled.");
 		}
+	}
+
+	@DisplayName("An enabled upstream total warns at startup, since it leaks the size of the hidden set.")
+	@ParameterizedTest(name = "enabled {0}, total-count {1}: warns {2}")
+	@CsvSource({"true, upstream, true", "true, exact, false", "true, omit, false", "false, upstream, false"})
+	void upstreamTotalWarnsWhenEnabled(boolean enabled, String totalCount, boolean warns) {
+		Map<String, Object> configuration = new HashMap<>(enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL)));
+		configuration.put(key("enabled"), Boolean.toString(enabled));
+		configuration.put(key("total-count"), totalCount);
+		Logger logger = (Logger) LoggerFactory.getLogger(AccessPolicyConfigurationGuard.class);
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		logger.addAppender(appender);
+		try (ApplicationContext context = withCaches(configuration)) {
+			assertTrue(context.containsBean(AccessPolicyConfigurationGuard.class), "The guard should accept it.");
+		} finally {
+			logger.detachAppender(appender);
+		}
+		assertEquals(warns, appender.list.stream().anyMatch(event -> event.getLevel() == Level.WARN
+				&& event.getFormattedMessage().contains(key("total-count"))), appender.list.toString());
 	}
 
 	// an enabled context also starts the eager DecisionCache and CompositionCache, which need their caches configured

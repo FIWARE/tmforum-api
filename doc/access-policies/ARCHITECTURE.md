@@ -413,11 +413,18 @@ exceeds `max-scan`. On a collection larger than `max-scan` this count oracle nee
 a read-only caller can sweep a range filter (`.gt`/`.lt`) until the answer flips and so learn how many
 hidden entities match, and whether one with a given attribute exists. A lower `max-scan` makes it
 cheaper to probe. The `400` body does not name the budget; only the `WARN` log does. Under
-`total-count: exact` a second channel tells the same thing more cheaply: `X-Total-Count` disappears once
-the match set exceeds `max-scan`, a page that fills early costs a handful of PDP calls and never answers
-`400`, and at the flip point the hidden count is `max-scan` minus the visible one. Each such degraded
-list logs one `INFO` line with path, offset, limit and budget, so a sweep is visible. Both channels are an
-accepted risk until [AP-19](./TICKETS.md#ap-19--the-cursor-memo) and
+`total-count: exact` a second channel tells the same thing more cheaply: whether `X-Total-Count` is present
+depends only on whether the storage's unfiltered count for the caller's filter exceeds `max-scan`, which is
+known before anything is decided. A probe needs no PDP call and never answers `400`. Because the caller
+chooses the filter, and filters can be OR-combined (`,` on values, `;` on keys), use regular expressions and
+ranges, this is an existence and attribute oracle, not only a count: a caller bisects a range filter until it
+matches exactly `max-scan` entities, then adds `OR <predicate>`, and the header disappears exactly when a
+hidden entity matching the predicate exists. Regex prefixes recover a hidden value one character at a time.
+`total-count: omit` closes this channel. A degraded list logs one `DEBUG` line with path, offset, limit and
+budget, and one `INFO` line in the rarer case where the collection grew past the budget while it was counted.
+The line names the remedy (raise `max-scan`, or switch to `omit`) but not the filter, so it cannot tell a probe
+from ordinary paging through a collection larger than `max-scan`, where every page degrades. It is not a
+detection mechanism. Both channels are an accepted risk until [AP-19](./TICKETS.md#ap-19--the-cursor-memo) and
 [AP-20](./TICKETS.md#ap-20--predicate-push-down). In `observe` mode lists are not refilled: one
 storage call, as with the feature off.
 
@@ -450,7 +457,7 @@ the page and logs one `WARN` with the count left undecided. `observe` never answ
 
 | `access-policy.total-count` | Behaviour |
 |---|---|
-| `exact` (default) | scan and decide the match set, bounded by `max-scan`; `PagedResult.totalCount` becomes the permitted count, so `X-Total-Count`, `last` and the `206` status are all correct. When the storage reports a total above `max-scan`, or the collection outgrows the budget while it is counted, degrade to `omit`; whether the header is present therefore tells whether the match set exceeds `max-scan` (see *Scan budget* above). When the storage reports no total, the total stays `null` |
+| `exact` (default) | scan and decide the match set, bounded by `max-scan`; `PagedResult.totalCount` becomes the permitted count, so `X-Total-Count`, `last` and the `206` status are all correct. When the storage reports a total above `max-scan`, or the collection outgrows the budget while it is counted, degrade to `omit`; whether the header is present therefore tells whether the caller's filter matches more than `max-scan` entities, hidden ones included, which works as an existence oracle (see *Scan budget* above). When the storage reports no total, the total stays `null` |
 | `omit` | pass `null` as the total. `PaginationFilter` then omits `X-Total-Count` and `last`, keeps the status at `200`, and infers `next` from `returnedCount == limit` — which stays correct precisely because pages are refilled |
 | `upstream` | pass the storage's unfiltered total through. **Leaks the size of the hidden set** and produces links into it; offered only for a client that cannot cope without a total |
 
@@ -544,7 +551,7 @@ one's decision.
 |---|---|---|
 | `enabled` | `false` | the feature is opt-in and its beans do not exist when off |
 | `default-decision` | `allow` | an entity no policy governs behaves as it does today; a deployment with no policies makes zero PDP calls |
-| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. For a list that means an empty page, not an unfiltered one, or `400` once the request has read `max-scan` entities from storage |
+| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, both permit |
 | `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls, including the count `total-count: exact` computes on every page. A page that cannot be filled within it answers `400` instead of a short page, so raise it if clients page deep into large governed collections |
 | `max-concurrent-lists` | `32` | bounds the decided lists in flight across all requests, so list work is at most about this × `max-scan`. One more answers `503` instead of queueing in `enforce`; `observe` returns its page undecided |
 | `max-concurrent-lists-per-subject` | `4` | bounds the decided lists in flight per identity, anonymous callers per client address, so one caller cannot take every slot of `max-concurrent-lists` |
@@ -552,7 +559,7 @@ one's decision.
 | `max-window` | `1000` | the largest page one storage call asks for. Orion-LD and Scorpio reject a `limit` above 1000, so keep it at or below that on a broker; PostgreSQL has no cap and can take more. Never applied below the client's `limit` |
 | `mode` | `enforce` | `observe` asks the PDP as `enforce` does for reads by id; for a list, only over the one page it returns (see [Scan budget and load bound](#scan-budget-and-load-bound-enforce-mode)), logs each would-be drop at `INFO` and filters nothing — how to measure a policy's impact before it bites |
 | `derive-catalog-visibility` | `false` | the upward rule costs an extra query |
-| `total-count` | `exact` | What an enforced list of a governed type reports as its total. `exact`: the permitted count, so `X-Total-Count`, `last` and `206` are correct. To get it, **every page reads and decides the whole match set, up to `max-scan` entities**, so list latency grows with the collection, not with `limit`, and a PDP outage while counting fails the request with `503` (unless `fail-open` is set) even when the page was already full. It reports no total, as `omit` does, when the storage reports none, reports more than `max-scan`, or the collection grows past `max-scan` while it is counted. `omit`: no `X-Total-Count`, no `last`, always `200`, and each page reads only what it needs. Choose it when list latency matters more than a total. `upstream`: the storage's unfiltered total, which leaks the size of the hidden set. A page at or past the total answers `206` under `exact` and `upstream`, and `200` under `omit`. See *`X-Total-Count`* above. |
+| `total-count` | `exact` | What an enforced list of a governed type reports as its total. `exact`: the permitted count, so `X-Total-Count`, `last` and `206` are correct. To get it, **every page reads and decides the whole match set, up to `max-scan` entities**, so list latency grows with the collection, not with `limit`, and a PDP outage while counting fails the request with `503` (unless `fail-open` is set) even when the page was already full. It reports no total, as `omit` does, when the storage reports none, reports more than `max-scan`, or the collection grows past `max-scan` while it is counted. `omit`: no `X-Total-Count`, no `last`, always `200`, and each page reads only what it needs. Choose it when list latency matters more than a total. `upstream`: the storage's unfiltered total, which leaks the size of the hidden set, so an enabled deployment logs a `WARN` at startup. A page at or past the total answers `206` under `exact` and `upstream`, and `200` under `omit`. See *`X-Total-Count`* above. |
 
 A denied read answers **`404`**, never `403`: the existence of a restricted entity is itself
 information ([C7](./ANALYSIS.md#constraints-that-shape-any-solution)). A denied **order** answers
