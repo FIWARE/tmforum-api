@@ -27,7 +27,7 @@ import java.util.function.Supplier;
  * The {@value #CACHE_NAME} cache of {@link PolicyResolver}'s walk: one {@link CompositionNode} per composed entity id
  * and the {@link ContainerIndex}, bounded by {@code decision-ttl}. Eager, so a deployment without the cache fails at
  * startup. Every cache failure is logged and treated as a miss, never as an error; a failed stamp read keeps the local
- * index copy instead. Concurrent misses of one key share one load. As an {@link EntityChangeListener} it evicts what a write this process commits can make stale (see
+ * index copy instead, for at most {@code decision-ttl} after it was adopted. Concurrent misses of one key share one load. As an {@link EntityChangeListener} it evicts what a write this process commits can make stale (see
  * {@link #evict(String)}), and a load that overlaps such a write is not stored; a write in another process is only seen
  * through a shared Redis, else after the TTL.
  */
@@ -49,20 +49,23 @@ public class CompositionCache implements EntityChangeListener {
 	private final AsyncCache<?> cache;
 	private final PolicyCarriers policyCarriers;
 	private final Clock clock;
+	// bounds how long a copy is served while the stamp cannot be read, like the TTL bounds a cache entry
+	private final Duration localIndexTtl;
 	// moved by a container write, which changes the containers of entities it does not name
 	private final AtomicLong generation = new AtomicLong();
 	private final ConcurrentHashMap<String, InFlight<?>> inFlight = new ConcurrentHashMap<>();
-	private final AtomicReference<ContainerIndex> localIndex = new AtomicReference<>();
+	private final AtomicReference<LocalCopy> localIndex = new AtomicReference<>();
 	private final AtomicReference<Instant> indexFailedAt = new AtomicReference<>();
 
 	/** Takes the guard first, so an invalid configuration fails on its message before this one. */
 	@Inject
-	public CompositionCache(AccessPolicyConfigurationGuard guard, CacheManager<?> cacheManager,
-			PolicyCarriers policyCarriers) {
-		this(cacheManager, policyCarriers, Clock.systemUTC());
+	public CompositionCache(AccessPolicyConfigurationGuard guard, AccessPolicyProperties properties,
+			CacheManager<?> cacheManager, PolicyCarriers policyCarriers) {
+		this(cacheManager, policyCarriers, Clock.systemUTC(), properties.getDecisionTtl());
 	}
 
-	CompositionCache(CacheManager<?> cacheManager, PolicyCarriers policyCarriers, Clock clock) {
+	CompositionCache(CacheManager<?> cacheManager, PolicyCarriers policyCarriers, Clock clock,
+			Duration localIndexTtl) {
 		// Caffeine's dynamic cache manager would otherwise create an unconfigured cache silently
 		if (!cacheManager.getCacheNames().contains(CACHE_NAME)) {
 			throw new ConfigurationException(NO_CACHE_CONFIGURED + CACHE_NAME);
@@ -70,6 +73,7 @@ public class CompositionCache implements EntityChangeListener {
 		this.cache = cacheManager.getCache(CACHE_NAME).async();
 		this.policyCarriers = policyCarriers;
 		this.clock = clock;
+		this.localIndexTtl = localIndexTtl;
 	}
 
 	/**
@@ -84,7 +88,7 @@ public class CompositionCache implements EntityChangeListener {
 
 	/**
 	 * The cached container index, else {@code load}'s, which is stored like a node. A warm read costs one read of the
-	 * small stamp entry; when that read fails, the local copy is served. Within {@link #INDEX_FAILURE_RETRY_INTERVAL} of
+	 * small stamp entry; when that read fails, the local copy is served while younger than {@code decision-ttl}. Within {@link #INDEX_FAILURE_RETRY_INTERVAL} of
 	 * a failed load no load starts: it errors unless another process stored an index meanwhile.
 	 */
 	public Mono<ContainerIndex> index(Mono<ContainerIndex> load) {
@@ -170,10 +174,11 @@ public class CompositionCache implements EntityChangeListener {
 		if (!entry.current()) {
 			return false;
 		}
-		localIndex.set(index);
+		LocalCopy copy = new LocalCopy(index, clock.instant());
+		localIndex.set(copy);
 		// a container evict between the check and the set has cleared the copy already
 		if (!entry.current()) {
-			localIndex.compareAndSet(index, null);
+			localIndex.compareAndSet(copy, null);
 			return false;
 		}
 		return true;
@@ -190,12 +195,17 @@ public class CompositionCache implements EntityChangeListener {
 		}
 	}
 
-	// an unreadable stamp keeps the local copy: another process's invalidation cannot arrive through a broken cache,
-	// and this process's own container writes clear the copy, so rebuilding on every decision would only add scans
+	// an unreadable stamp keeps a young local copy: rebuilding on every decision would only add scans, but another
+	// process's container write cannot arrive through a broken cache, so past the TTL the copy is rebuilt
 	private Optional<ContainerIndex> localMatching(StampRead stamp) {
-		ContainerIndex local = localIndex.get();
-		return local != null && (stamp.failed() || stamp.value().filter(local.stamp()::equals).isPresent())
-				? Optional.of(local) : Optional.empty();
+		LocalCopy local = localIndex.get();
+		if (local == null) {
+			return Optional.empty();
+		}
+		boolean valid = stamp.failed()
+				? clock.instant().isBefore(local.adoptedAt().plus(localIndexTtl))
+				: stamp.value().filter(local.index().stamp()::equals).isPresent();
+		return valid ? Optional.of(local.index()) : Optional.empty();
 	}
 
 	private Mono<StampRead> cachedStamp() {
@@ -275,6 +285,10 @@ public class CompositionCache implements EntityChangeListener {
 		private static StampRead read(Optional<String> value) {
 			return new StampRead(value, false);
 		}
+	}
+
+	/** The process-local index copy and when it was adopted. */
+	private record LocalCopy(ContainerIndex index, Instant adoptedAt) {
 	}
 
 	/** One read in flight: the generation it started under, whether a write has made it stale, and its result. */

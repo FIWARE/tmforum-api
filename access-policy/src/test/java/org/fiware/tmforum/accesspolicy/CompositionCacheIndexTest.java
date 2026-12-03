@@ -66,6 +66,7 @@ class CompositionCacheIndexTest {
 	private static final Duration VERIFY_TIMEOUT = Duration.ofSeconds(5);
 	private static final Duration TICK = Duration.ofMillis(1);
 	private static final Duration WITHIN_INTERVAL = CompositionCache.INDEX_FAILURE_RETRY_INTERVAL.minus(TICK);
+	private static final Duration LOCAL_INDEX_TTL = AccessPolicyProperties.DEFAULT_DECISION_TTL;
 
 	private static final CachedRead INDEX_READ = new CachedRead("index", CONTAINER_INDEX_KEY, INDEX, OTHER_INDEX,
 			(cache, load) -> cache.index(load.cast(ContainerIndex.class)).cast(Object.class));
@@ -355,17 +356,28 @@ class CompositionCacheIndexTest {
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("brokenCaches")
-	void aBrokenCacheLoadsTheIndexOnceAndServesTheLocalCopy(String name, Consumer<AsyncCache<Object>> breakage) {
+	void aBrokenCacheLoadsTheIndexOncePerTtlAndServesTheLocalCopy(String name,
+			Consumer<AsyncCache<Object>> breakage) {
 		breakage.accept(asyncCache);
 
 		for (int call = 0; call < CALLERS; call++) {
 			assertEquals(INDEX, start(INDEX_READ, Mono.just(call == 0 ? INDEX : OTHER_INDEX)).join());
 		}
 		assertEquals(1, loads.get(), "A failed stamp read keeps the local copy instead of scanning again.");
+
+		clock.advance(LOCAL_INDEX_TTL.minus(TICK));
+		assertEquals(INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
+		assertEquals(1, loads.get());
+
+		clock.advance(TICK);
+		for (int call = 0; call < CALLERS; call++) {
+			assertEquals(OTHER_INDEX, start(INDEX_READ, Mono.just(call == 0 ? OTHER_INDEX : INDEX)).join());
+		}
+		assertEquals(2, loads.get(), "A copy as old as the TTL is rebuilt once, and the new one is served.");
 	}
 
 	@Test
-	void aFailedStampReadKeepsTheLocalCopyUntilAContainerWrite() {
+	void aFailedStampReadKeepsTheLocalCopyUntilAContainerWriteOrTheTtl() {
 		start(INDEX_READ, Mono.just(INDEX)).join();
 		doReturn(CompletableFuture.failedFuture(new IllegalStateException(CACHE_DOWN)))
 				.when(asyncCache).get(any(), any(Class.class));
@@ -376,6 +388,10 @@ class CompositionCacheIndexTest {
 		evict(CATALOG_ID);
 		assertEquals(OTHER_INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
 		assertEquals(2, loads.get(), "This process's container write clears the copy, whatever the cache.");
+
+		clock.advance(LOCAL_INDEX_TTL);
+		assertEquals(INDEX, start(INDEX_READ, Mono.just(INDEX)).join());
+		assertEquals(3, loads.get(), "Another process's container write cannot arrive, so the copy ages out.");
 	}
 
 	@Test

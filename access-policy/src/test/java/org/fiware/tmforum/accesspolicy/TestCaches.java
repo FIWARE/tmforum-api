@@ -44,7 +44,8 @@ final class TestCaches {
 	}
 
 	static CompositionCache compositionCache(CacheManager<?> cacheManager, Clock clock) {
-		return new CompositionCache(cacheManager, ContainmentFixture.policyCarriers(), clock);
+		return new CompositionCache(cacheManager, ContainmentFixture.policyCarriers(), clock,
+				AccessPolicyProperties.DEFAULT_DECISION_TTL);
 	}
 
 	/** A clock a test moves by hand. */
