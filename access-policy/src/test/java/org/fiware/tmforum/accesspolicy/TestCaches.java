@@ -4,6 +4,7 @@ import io.micronaut.cache.AsyncCache;
 import io.micronaut.cache.CacheManager;
 import io.micronaut.cache.SyncCache;
 
+import java.time.Clock;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -29,7 +30,12 @@ final class TestCaches {
 
 	/** A {@link CompositionCache} over {@code store}, for a test without an application context. */
 	static CompositionCache compositionCache(Map<Object, Object> store) {
-		return new CompositionCache(mapBacked(CompositionCache.CACHE_NAME, store));
+		return compositionCache(mapBacked(CompositionCache.CACHE_NAME, store));
+	}
+
+	/** A {@link CompositionCache} over {@code cacheManager}, governing the {@link ContainmentFixture} types. */
+	static CompositionCache compositionCache(CacheManager<?> cacheManager) {
+		return new CompositionCache(cacheManager, ContainmentFixture.policyCarriers(), Clock.systemUTC());
 	}
 
 	/** A cache manager holding the single cache {@code name}, whose entries live in {@code store}. */
@@ -50,6 +56,10 @@ final class TestCaches {
 		});
 		when(asyncCache.invalidate(any())).thenAnswer(invocation ->
 				CompletableFuture.completedFuture(store.remove(invocation.getArgument(0)) != null));
+		when(asyncCache.invalidateAll()).thenAnswer(invocation -> {
+			store.clear();
+			return CompletableFuture.completedFuture(true);
+		});
 		return cacheManager;
 	}
 }

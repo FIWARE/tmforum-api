@@ -12,6 +12,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /** Reads the policies a {@link ServiceSpecification} carries in its {@code authorizationPolicy} characteristics. */
 @Singleton
@@ -29,6 +30,11 @@ public class ServiceSpecificationPolicyCarrier implements PolicyCarrier<ServiceS
 	@Override
 	public Class<ServiceSpecification> carriedType() {
 		return ServiceSpecification.class;
+	}
+
+	@Override
+	public Set<String> entityTypes() {
+		return Set.of(ServiceSpecification.TYPE_SERVICE_SPECIFICATION);
 	}
 
 	@Override

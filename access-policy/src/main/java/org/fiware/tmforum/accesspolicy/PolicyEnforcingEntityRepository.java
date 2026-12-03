@@ -44,8 +44,6 @@ import java.util.function.Supplier;
 public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	static final String ACTION_READ = "read";
-	private static final String NGSI_LD_ID_PREFIX = "urn:ngsi-ld:";
-	private static final char ID_SEPARATOR = ':';
 	private static final String ANONYMOUS_IDENTITY = "anonymous";
 	// keeps an anonymous address apart from an identity of the same text in the slot map
 	private static final String ANONYMOUS_SLOT_PREFIX = "anonymous@";
@@ -163,14 +161,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	/** The {@code <type>} of {@code urn:ngsi-ld:<type>:<id>}, else the class's simple name. */
 	static String resourceType(URI id, Class<?> entityClass) {
-		String value = id.toString();
-		if (value.startsWith(NGSI_LD_ID_PREFIX)) {
-			int end = value.indexOf(ID_SEPARATOR, NGSI_LD_ID_PREFIX.length());
-			if (end > NGSI_LD_ID_PREFIX.length()) {
-				return value.substring(NGSI_LD_ID_PREFIX.length(), end);
-			}
-		}
-		return entityClass.getSimpleName();
+		return PolicyCarriers.typeSegment(id.toString()).orElseGet(entityClass::getSimpleName);
 	}
 
 	@Override

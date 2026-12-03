@@ -62,6 +62,7 @@ public class AccessPolicyConfigurationGuard {
 			typedKey("max-window", Integer.class),
 			typedKey("max-concurrent-lists", Integer.class),
 			typedKey("max-concurrent-lists-per-subject", Integer.class),
+			typedKey("max-container-scan", Integer.class),
 			typedKey("decision-ttl", Duration.class),
 			typedKey("fail-open", Boolean.class),
 			Map.entry(PDP_TIMEOUT_KEY, Duration.class),
@@ -72,7 +73,8 @@ public class AccessPolicyConfigurationGuard {
 	private static final Set<String> POSITIVE_KEYS = Set.of(AccessPolicyProperties.PREFIX + ".max-scan",
 			AccessPolicyProperties.PREFIX + ".overfetch-factor", AccessPolicyProperties.PREFIX + ".max-window",
 			AccessPolicyProperties.PREFIX + ".max-concurrent-lists",
-			AccessPolicyProperties.PREFIX + ".max-concurrent-lists-per-subject");
+			AccessPolicyProperties.PREFIX + ".max-concurrent-lists-per-subject",
+			AccessPolicyProperties.PREFIX + ".max-container-scan");
 
 	private static final String OWNER_HINT = "write the owner exemption in the policy over the forwarded entity's "
 			+ "relatedParty, see doc/access-policies/POLICY_EXAMPLES.md";

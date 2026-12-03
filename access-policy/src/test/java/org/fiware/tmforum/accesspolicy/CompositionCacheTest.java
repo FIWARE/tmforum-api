@@ -44,11 +44,11 @@ import static org.mockito.Mockito.when;
 /** Tests {@link CompositionCache} over Caffeine, and over a broken cache for its failure paths. */
 class CompositionCacheTest {
 
-	private static final String ID = "urn:ngsi-ld:ServiceSpecification:spec-1";
+	private static final String ID = ContainmentFixture.offeringId("offering-1");
 	private static final ComposedReference REFERENCE = new ComposedReference(ID, Object.class);
 	private static final CompositionNode NODE = new CompositionNode(
 			List.of(new CarriedPolicy("accessPolicy[0]", PolicyResolverTest.policy("urn:policy:spec"))), List.of(),
-			List.of(new CompositionNode.Reference("urn:ngsi-ld:ServiceSpecification:spec-2", Object.class.getName())));
+			List.of(new CompositionNode.Reference(ContainmentFixture.offeringId("offering-2"), Object.class.getName())));
 	private static final CompositionNode OTHER_NODE = new CompositionNode(List.of(), List.of(), List.of());
 	private static final String LOAD_FAILURE = "broker down";
 	private static final Duration PENDING = Duration.ofMillis(200);
@@ -74,7 +74,7 @@ class CompositionCacheTest {
 	void setUp() {
 		CacheManager<?> cacheManager = context.getBean(CacheManager.class);
 		cacheManager.getCache(CompositionCache.CACHE_NAME).invalidateAll();
-		cache = new CompositionCache(cacheManager);
+		cache = TestCaches.compositionCache(cacheManager);
 		logger = (Logger) LoggerFactory.getLogger(CompositionCache.class);
 		appender = new ListAppender<>();
 		appender.start();
@@ -177,7 +177,7 @@ class CompositionCacheTest {
 	void aFailingCacheIsAMiss(String name, Consumer<AsyncCache<Object>> breakage) {
 		CacheManager<Object> cacheManager = TestCaches.mapBacked(CompositionCache.CACHE_NAME, new HashMap<>());
 		breakage.accept((AsyncCache<Object>) cacheManager.getCache(CompositionCache.CACHE_NAME).async());
-		CompositionCache broken = new CompositionCache(cacheManager);
+		CompositionCache broken = TestCaches.compositionCache(cacheManager);
 
 		assertEquals(Optional.of(NODE), node(broken, Mono.just(NODE)));
 		assertEquals(Optional.of(NODE), node(broken, Mono.just(NODE)));
@@ -191,7 +191,7 @@ class CompositionCacheTest {
 		CompletableFuture<Boolean> invalidation = new CompletableFuture<>();
 		when(cacheManager.getCache(CompositionCache.CACHE_NAME).async().invalidate(ID)).thenReturn(invalidation);
 
-		StepVerifier.create(new CompositionCache(cacheManager).evict(ID))
+		StepVerifier.create(TestCaches.compositionCache(cacheManager).evict(ID))
 				.expectSubscription()
 				.expectNoEvent(PENDING)
 				.then(() -> invalidation.complete(true))
@@ -215,7 +215,7 @@ class CompositionCacheTest {
 		CacheManager<Object> cacheManager = TestCaches.mapBacked(CompositionCache.CACHE_NAME, new HashMap<>());
 		breakage.accept((AsyncCache<Object>) cacheManager.getCache(CompositionCache.CACHE_NAME).async());
 
-		StepVerifier.create(new CompositionCache(cacheManager).evict(ID)).verifyComplete();
+		StepVerifier.create(TestCaches.compositionCache(cacheManager).evict(ID)).verifyComplete();
 
 		List<String> warnings = warnings();
 		assertEquals(1, warnings.size(), warnings.toString());
@@ -228,7 +228,7 @@ class CompositionCacheTest {
 		CacheManager<Object> cacheManager = TestCaches.mapBacked(DecisionCache.CACHE_NAME, new HashMap<>());
 
 		ConfigurationException thrown = assertThrows(ConfigurationException.class,
-				() -> new CompositionCache(cacheManager));
+				() -> TestCaches.compositionCache(cacheManager));
 		assertTrue(thrown.getMessage().contains(CompositionCache.CACHE_NAME), thrown.getMessage());
 	}
 

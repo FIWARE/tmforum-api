@@ -46,6 +46,11 @@ public class ProductOfferingPolicyCarrier implements PolicyCarrier<ProductOfferi
 	}
 
 	@Override
+	public Set<String> entityTypes() {
+		return Set.of(ProductOffering.TYPE_PRODUCT_OFFERING);
+	}
+
+	@Override
 	public URI id(ProductOffering entity) {
 		return entity.getId();
 	}
