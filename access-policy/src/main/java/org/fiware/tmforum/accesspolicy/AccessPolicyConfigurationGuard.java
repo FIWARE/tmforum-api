@@ -5,6 +5,7 @@ import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.env.Environment;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.type.Argument;
+import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
@@ -23,8 +24,9 @@ import java.util.Set;
  * Fails the startup on a removed access-policy key, on a refill bound below 1, on a value that does not convert, since
  * Micronaut binds any unknown boolean string as {@code false} and the default would win silently, and on an enabled
  * feature without the token settings, without exactly one PDP endpoint, or with a PDP path or timeout every call would
- * fail on.
+ * fail on. Warns about an enabled {@code total-count: upstream}, which leaks the size of the hidden set.
  */
+@Slf4j
 @Context
 @Requires(property = AccessPolicyProperties.PREFIX)
 public class AccessPolicyConfigurationGuard {
@@ -38,6 +40,10 @@ public class AccessPolicyConfigurationGuard {
 	private static final String PDP_URL_KEY = AccessPolicyProperties.PREFIX + ".pdp.url";
 	private static final String PDP_PATH_KEY = AccessPolicyProperties.PREFIX + ".pdp.path";
 	private static final String PDP_TIMEOUT_KEY = AccessPolicyProperties.PREFIX + ".pdp.timeout";
+	private static final String TOTAL_COUNT_KEY = AccessPolicyProperties.PREFIX + ".total-count";
+	private static final String UPSTREAM_TOTAL_LOG = TOTAL_COUNT_KEY + " is upstream: every enforced list reports the "
+			+ "storage's unfiltered total and links to its last page, which tells any caller how many entities it "
+			+ "may not see. Use exact or omit unless that count is not confidential.";
 	private static final String PDP_SERVICE_URL_KEY = PolicyDecisionPoint.SERVICE_PREFIX + ".url";
 	private static final String PDP_SERVICE_URLS_KEY = PolicyDecisionPoint.SERVICE_PREFIX + ".urls";
 	private static final String PDP_SERVICE_PATH_KEY = PolicyDecisionPoint.SERVICE_PREFIX + ".path";
@@ -93,6 +99,14 @@ public class AccessPolicyConfigurationGuard {
 			checkPdpEndpoint(environment);
 			checkPdpPath(environment);
 			checkPdpTimeout(environment);
+			warnUpstreamTotal(environment);
+		}
+	}
+
+	private static void warnUpstreamTotal(Environment environment) {
+		if (environment.getProperty(TOTAL_COUNT_KEY, TotalCount.class).filter(TotalCount.UPSTREAM::equals)
+				.isPresent()) {
+			log.warn(UPSTREAM_TOTAL_LOG);
 		}
 	}
 

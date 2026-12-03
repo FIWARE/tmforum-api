@@ -1,5 +1,7 @@
 package org.fiware.tmforum.accesspolicy;
 
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
+import org.fiware.tmforum.accesspolicy.PageRefill.ExactDegrade;
 import org.fiware.tmforum.accesspolicy.PageRefill.RefillBounds;
 import org.fiware.tmforum.storage.PagedResult;
 import org.junit.jupiter.api.Test;
@@ -16,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -44,12 +47,18 @@ class PageRefillTest {
 	private static final int FACTOR_THREE = 3;
 	private static final int FACTOR_FOUR = 4;
 	private static final int BUDGET = 20;
+	private static final int SMALL_SCAN = 50;
+	private static final int LARGE_COLLECTION = 100;
 	private static final int KEEP_EVERY = 10;
 	private static final int HIDE_EVERY = 3;
 	private static final int SHORT_BY = 1;
+	private static final int SHIFT_LIMIT = 5;
+	private static final int FIRST_CALL = 1;
+	private static final int GROWS_ON_CALL = 3;
 	private static final Duration DECISION_DELAY_STEP = Duration.ofMillis(10);
 	private static final Duration VIRTUAL_HORIZON = Duration.ofHours(1);
 	private static final Duration LOOP_GUARD = Duration.ofSeconds(10);
+	private static final Consumer<ExactDegrade> NO_DEGRADE = reason -> { };
 
 	/** Which items of a collection of a given size the PDP denies. */
 	enum Hiding {
@@ -82,21 +91,35 @@ class PageRefillTest {
 		}
 	}
 
-	/** An in-memory collection 0..size-1 that records every fetch and decision. */
+	/** An in-memory collection 0..size-1 that records every fetch and decision; it reports its size as the total. */
 	private static final class Storage {
 
 		private final int size;
 		private final Hiding hiding;
+		/** The total reported by each fetch, numbered from {@link #FIRST_CALL}. */
+		private IntFunction<Integer> reported;
 		private final List<Integer> offsets = new ArrayList<>();
 		private final List<Integer> windows = new ArrayList<>();
 		private final List<Integer> returned = new ArrayList<>();
 		private final List<Integer> decided = Collections.synchronizedList(new ArrayList<>());
+		private final List<ExactDegrade> degradations = new ArrayList<>();
 		private int shortOnCall;
 		private IntFunction<Duration> decisionDelay;
 
 		private Storage(int size, Hiding hiding) {
 			this.size = size;
 			this.hiding = hiding;
+			this.reported = call -> size;
+		}
+
+		/** Reports {@code total} on every page instead of the size, e.g. null or a stale count. */
+		private Storage reporting(Integer total) {
+			return reportingByCall(call -> total);
+		}
+
+		private Storage reportingByCall(IntFunction<Integer> totalOnCall) {
+			this.reported = totalOnCall;
+			return this;
 		}
 
 		private Storage shortOnCall(int call) {
@@ -116,7 +139,8 @@ class PageRefillTest {
 			int from = Math.min(storageOffset, size);
 			int to = (int) Math.min((long) from + delivered, size);
 			returned.add(to - from);
-			return Mono.just(new PagedResult<>(range(from, to), storageOffset, window, size));
+			return Mono.just(new PagedResult<>(range(from, to), storageOffset, window,
+					reported.apply(windows.size())));
 		}
 
 		private Mono<Boolean> admit(Integer item) {
@@ -130,11 +154,24 @@ class PageRefillTest {
 		}
 
 		private Mono<PagedResult<Integer>> fill(int offset, int limit, RefillBounds bounds) {
-			return PageRefill.fill(offset, limit, bounds, this::fetch, this::admit);
+			return fill(offset, limit, bounds, TotalCount.OMIT);
+		}
+
+		private Mono<PagedResult<Integer>> fill(int offset, int limit, RefillBounds bounds, TotalCount totalCount) {
+			return PageRefill.fill(offset, limit, bounds, totalCount, this::fetch, this::admit,
+					degradations::add);
 		}
 
 		private PagedResult<Integer> page(int offset, int limit, RefillBounds bounds) {
-			return fill(offset, limit, bounds).block();
+			return page(offset, limit, bounds, TotalCount.OMIT);
+		}
+
+		private PagedResult<Integer> page(int offset, int limit, RefillBounds bounds, TotalCount totalCount) {
+			return fill(offset, limit, bounds, totalCount).block();
+		}
+
+		private void assertDecidedAtMostOnce() {
+			assertEquals(new HashSet<>(decided).size(), decided.size(), "an item was decided twice");
 		}
 
 		/** Every fetch starts where the previous one's items ended, so no entity is skipped or read twice. */
@@ -179,9 +216,164 @@ class PageRefillTest {
 		}
 		assertEquals(offset, page.offset());
 		assertEquals(limit, page.limit());
-		assertNull(page.totalCount(), "the total must not leak the hidden set");
+		assertNull(page.totalCount(), "omit must not leak the hidden set");
 		storage.assertContiguous();
 		assertWindowsSized(storage.windows, limit, SMALL_MAX_WINDOW);
+	}
+
+	@ParameterizedTest(name = "{0}, start {1}, limit {2}, factor {3}")
+	@MethodSource("pages")
+	void exactTotalIsThePermittedCount(Hiding hiding, Start start, int limit, int factor) {
+		Storage storage = new Storage(COLLECTION_SIZE, hiding);
+		List<Integer> permitted = storage.permitted();
+		int offset = start.offset(permitted.size(), limit);
+
+		PagedResult<Integer> page = storage.page(offset, limit,
+				new RefillBounds(factor, SMALL_MAX_WINDOW, UNBOUNDED_SCAN), TotalCount.EXACT);
+
+		assertEquals(expectedPage(permitted, offset, limit), page.items());
+		assertEquals(permitted.size(), page.totalCount());
+		storage.assertContiguous();
+		storage.assertDecidedAtMostOnce();
+	}
+
+	static Stream<Arguments> upstreamTotals() {
+		return Stream.of(Hiding.NONE, Hiding.EVERY_THIRD, Hiding.ALL).flatMap(hiding ->
+				Stream.of(COLLECTION_SIZE, null).map(reported -> Arguments.of(hiding, reported)));
+	}
+
+	@ParameterizedTest(name = "{0}, reported {1}")
+	@MethodSource("upstreamTotals")
+	void upstreamTotalIsTheUnfilteredTotal(Hiding hiding, Integer reported) {
+		RefillBounds bounds = new RefillBounds(FACTOR_ONE, SMALL_MAX_WINDOW, UNBOUNDED_SCAN);
+		Storage omitted = new Storage(COLLECTION_SIZE, hiding).reporting(reported);
+		Storage upstream = new Storage(COLLECTION_SIZE, hiding).reporting(reported);
+
+		PagedResult<Integer> omittedPage = omitted.page(0, SMALL_LIMIT, bounds, TotalCount.OMIT);
+		PagedResult<Integer> page = upstream.page(0, SMALL_LIMIT, bounds, TotalCount.UPSTREAM);
+
+		assertEquals(reported, page.totalCount());
+		assertEquals(omittedPage.items(), page.items());
+		assertEquals(omitted.windows, upstream.windows, "upstream reads no more than omit");
+		assertEquals(omitted.decided.size(), upstream.decided.size(), "upstream decides no more than omit");
+	}
+
+	/** An exact refill with its hand-derived fetch windows and total; a null total means the count degraded. */
+	record ExactCase(String name, int size, Integer reported, Hiding hiding, int offset, int limit, int factor,
+			int maxWindow, int maxScan, List<Integer> windows, Integer total) {
+
+		@Override
+		public String toString() {
+			return name;
+		}
+	}
+
+	static Stream<ExactCase> exactCounts() {
+		return Stream.of(
+				// remaining 15 × 4 reads all 30: skipped 10, collected 5, admitted beyond the page 5
+				new ExactCase("page filled and collection exhausted in one window", 30, 30, Hiding.EVERY_THIRD, 10,
+						5, FACTOR_FOUR, DEFAULT_MAX_WINDOW, UNBOUNDED_SCAN, List.of(60), 20),
+				new ExactCase("counting reads max-window windows", COLLECTION_SIZE, COLLECTION_SIZE, Hiding.NONE, 0,
+						5, FACTOR_ONE, SMALL_MAX_WINDOW, UNBOUNDED_SCAN, List.of(5, 16, 16, 16), COLLECTION_SIZE),
+				new ExactCase("offset past the permitted count", 30, 30, Hiding.EVERY_THIRD, 25, 5, FACTOR_ONE,
+						DEFAULT_MAX_WINDOW, UNBOUNDED_SCAN, List.of(30, 10), 20),
+				// 13 of 0..19 permitted; the counting window spends the budget, and the empty probe confirms the end
+				new ExactCase("u == maxScan", BUDGET, BUDGET, Hiding.EVERY_THIRD, 0, 5, FACTOR_ONE,
+						DEFAULT_MAX_WINDOW, BUDGET, List.of(5, 5, 10, PageRefill.PROBE_WINDOW), 13),
+				// a stale total: the collection grew past the budget while counting
+				new ExactCase("budget spent while counting, probe finds more", LARGE_COLLECTION, BUDGET, Hiding.NONE,
+						0, 5, FACTOR_ONE, DEFAULT_MAX_WINDOW, BUDGET, List.of(5, 15, PageRefill.PROBE_WINDOW), null),
+				new ExactCase("u > maxScan", LARGE_COLLECTION, LARGE_COLLECTION, Hiding.EVERY_THIRD, 0, 5,
+						FACTOR_ONE, DEFAULT_MAX_WINDOW, SMALL_SCAN, List.of(5, 5), null),
+				new ExactCase("u == maxScan + 1", BUDGET + 1, BUDGET + 1, Hiding.EVERY_THIRD, 0, 5, FACTOR_ONE,
+						DEFAULT_MAX_WINDOW, BUDGET, List.of(5, 5), null),
+				new ExactCase("u == null", COLLECTION_SIZE, null, Hiding.EVERY_THIRD, 0, 5, FACTOR_ONE,
+						DEFAULT_MAX_WINDOW, UNBOUNDED_SCAN, List.of(5, 5), null));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("exactCounts")
+	void exactCountsWithinTheBudget(ExactCase exactCase) {
+		RefillBounds bounds = new RefillBounds(exactCase.factor(), exactCase.maxWindow(), exactCase.maxScan());
+		Storage storage = new Storage(exactCase.size(), exactCase.hiding()).reporting(exactCase.reported());
+
+		PagedResult<Integer> page = storage.page(exactCase.offset(), exactCase.limit(), bounds, TotalCount.EXACT);
+
+		assertEquals(exactCase.total(), page.totalCount());
+		assertEquals(expectedDegrades(exactCase), storage.degradations,
+				"degrades once iff a reported total could not be matched");
+		assertEquals(exactCase.windows(), storage.windows);
+		assertEquals(expectedPage(storage.permitted(), exactCase.offset(), exactCase.limit()), page.items());
+		storage.assertContiguous();
+		storage.assertDecidedAtMostOnce();
+	}
+
+	/** A total within the budget that still degrades can only mean the collection grew while it was counted. */
+	private static List<ExactDegrade> expectedDegrades(ExactCase exactCase) {
+		if (exactCase.total() != null || exactCase.reported() == null) {
+			return List.of();
+		}
+		return List.of(exactCase.reported() > exactCase.maxScan() ? ExactDegrade.OVER_BUDGET
+				: ExactDegrade.OUTGREW_BUDGET);
+	}
+
+	static Stream<ExactCase> degradedCounts() {
+		return exactCounts().filter(exactCase -> exactCase.reported() == null
+				|| exactCase.reported() > exactCase.maxScan());
+	}
+
+	/** An exact refill of {@link #COLLECTION_SIZE} items, all permitted, whose reported total changes per fetch. */
+	record ShiftingCase(String name, IntFunction<Integer> totalOnCall, List<Integer> windows, Integer total) {
+
+		@Override
+		public String toString() {
+			return name;
+		}
+	}
+
+	static Stream<ShiftingCase> shiftingTotals() {
+		return Stream.of(
+				// fetch 3 reports u > maxScan: that window stops at the full page and ends the refill
+				new ShiftingCase("total rises above maxScan while counting",
+						call -> call < GROWS_ON_CALL ? COLLECTION_SIZE : LARGE_COLLECTION, List.of(5, 16, 16), null),
+				// the latest non-null total stays within the budget, so counting reaches the budget and the probe
+				new ShiftingCase("total missing after the first page",
+						call -> call == FIRST_CALL ? COLLECTION_SIZE : null,
+						List.of(5, 16, 16, 13, PageRefill.PROBE_WINDOW), COLLECTION_SIZE));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("shiftingTotals")
+	void exactFollowsTheLatestReportedTotal(ShiftingCase shiftingCase) {
+		Storage storage = new Storage(COLLECTION_SIZE, Hiding.NONE).reportingByCall(shiftingCase.totalOnCall());
+
+		PagedResult<Integer> page = storage.page(0, SHIFT_LIMIT,
+				new RefillBounds(FACTOR_ONE, SMALL_MAX_WINDOW, SMALL_SCAN), TotalCount.EXACT);
+
+		assertEquals(shiftingCase.total(), page.totalCount());
+		assertEquals(shiftingCase.total() == null ? List.of(ExactDegrade.OVER_BUDGET) : List.of(),
+				storage.degradations);
+		assertEquals(shiftingCase.windows(), storage.windows);
+		assertEquals(range(0, SHIFT_LIMIT), page.items());
+		storage.assertContiguous();
+		storage.assertDecidedAtMostOnce();
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("degradedCounts")
+	void degradedExactReadsAndDecidesLikeOmit(ExactCase exactCase) {
+		RefillBounds bounds = new RefillBounds(exactCase.factor(), exactCase.maxWindow(), exactCase.maxScan());
+		Storage omitted = new Storage(exactCase.size(), exactCase.hiding()).reporting(exactCase.reported());
+		Storage exact = new Storage(exactCase.size(), exactCase.hiding()).reporting(exactCase.reported());
+
+		PagedResult<Integer> omittedPage = omitted.page(exactCase.offset(), exactCase.limit(), bounds,
+				TotalCount.OMIT);
+		PagedResult<Integer> page = exact.page(exactCase.offset(), exactCase.limit(), bounds, TotalCount.EXACT);
+
+		assertNull(page.totalCount());
+		assertEquals(omittedPage.items(), page.items());
+		assertEquals(omitted.windows, exact.windows);
+		assertEquals(omitted.decided.size(), exact.decided.size());
 	}
 
 	private static void assertWindowsSized(List<Integer> windows, int limit, int maxWindow) {
@@ -346,6 +538,24 @@ class PageRefillTest {
 		}
 	}
 
+	static Stream<Arguments> unfillablePages() {
+		return budgets().filter(budgetCase -> budgetCase.page() == null).flatMap(budgetCase ->
+				Stream.of(TotalCount.values()).map(totalCount -> Arguments.of(budgetCase, totalCount)));
+	}
+
+	@ParameterizedTest(name = "{0}, {1}")
+	@MethodSource("unfillablePages")
+	void onlyAnUnfillablePageExhaustsTheBudget(BudgetCase budgetCase, TotalCount totalCount) {
+		// a stale total within the budget keeps exact counting, so only the unfilled page can raise
+		Storage storage = new Storage(budgetCase.size(), budgetCase.hiding()).reporting(BUDGET);
+
+		StepVerifier.create(storage.fill(budgetCase.offset(), budgetCase.limit(),
+						new RefillBounds(budgetCase.factor(), DEFAULT_MAX_WINDOW, BUDGET), totalCount))
+				.expectError(ScanBudgetExhaustedException.class)
+				.verify();
+		assertEquals(budgetCase.windows(), storage.windows);
+	}
+
 	static Stream<Arguments> outOfOrderDecisions() {
 		return Stream.of(Hiding.NONE, Hiding.EVERY_THIRD).flatMap(hiding ->
 				Stream.of(1, SMALL_LIMIT).map(limit -> Arguments.of(hiding, limit)));
@@ -372,23 +582,25 @@ class PageRefillTest {
 	}
 
 	static Stream<Arguments> extremes() {
-		return Stream.of(
-				Arguments.of(Integer.MAX_VALUE, Integer.MAX_VALUE, List.of()),
-				Arguments.of(Integer.MAX_VALUE, 1, List.of()),
-				Arguments.of(0, Integer.MAX_VALUE, range(0, COLLECTION_SIZE)),
-				Arguments.of(1, Integer.MAX_VALUE, range(1, COLLECTION_SIZE)));
+		return Stream.of(TotalCount.values()).flatMap(totalCount -> Stream.of(
+				Arguments.of(Integer.MAX_VALUE, Integer.MAX_VALUE, List.of(), totalCount),
+				Arguments.of(Integer.MAX_VALUE, 1, List.of(), totalCount),
+				Arguments.of(0, Integer.MAX_VALUE, range(0, COLLECTION_SIZE), totalCount),
+				Arguments.of(1, Integer.MAX_VALUE, range(1, COLLECTION_SIZE), totalCount)));
 	}
 
-	@ParameterizedTest(name = "offset {0}, limit {1}")
+	@ParameterizedTest(name = "offset {0}, limit {1}, {3}")
 	@MethodSource("extremes")
-	void extremeValuesNeitherOverflowNorLoop(int offset, int limit, List<Integer> expected) {
+	void extremeValuesNeitherOverflowNorLoop(int offset, int limit, List<Integer> expected, TotalCount totalCount) {
 		Storage storage = new Storage(COLLECTION_SIZE, Hiding.NONE);
 		RefillBounds bounds = new RefillBounds(Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE);
 
-		PagedResult<Integer> page = assertTimeoutPreemptively(LOOP_GUARD, () -> storage.page(offset, limit, bounds));
+		PagedResult<Integer> page = assertTimeoutPreemptively(LOOP_GUARD,
+				() -> storage.page(offset, limit, bounds, totalCount));
 
 		assertEquals(expected, page.items());
 		assertEquals(List.of(Integer.MAX_VALUE), storage.windows);
+		assertEquals(totalCount == TotalCount.OMIT ? null : COLLECTION_SIZE, page.totalCount());
 	}
 
 	enum Bound {
@@ -438,9 +650,24 @@ class PageRefillTest {
 		RuntimeException failure = new IllegalStateException("storage down");
 		Storage storage = new Storage(COLLECTION_SIZE, Hiding.NONE);
 		Mono<PagedResult<Integer>> refill = PageRefill.fill(0, SMALL_LIMIT,
-				new RefillBounds(FACTOR_ONE, DEFAULT_MAX_WINDOW, BUDGET),
+				new RefillBounds(FACTOR_ONE, DEFAULT_MAX_WINDOW, BUDGET), TotalCount.OMIT,
 				(offset, window) -> fetchFails ? Mono.error(failure) : storage.fetch(offset, window),
-				item -> fetchFails ? Mono.just(true) : Mono.error(failure));
+				item -> fetchFails ? Mono.just(true) : Mono.error(failure), NO_DEGRADE);
+
+		StepVerifier.create(refill).expectErrorSatisfies(error -> assertSame(failure, error)).verify();
+	}
+
+	@ParameterizedTest(name = "fetch fails: {0}")
+	@ValueSource(booleans = {true, false})
+	void errorsWhileCountingPropagateUnchanged(boolean fetchFails) {
+		RuntimeException failure = new IllegalStateException("storage down");
+		Storage storage = new Storage(COLLECTION_SIZE, Hiding.NONE);
+		// the first window fills the page, so each failure hits the counting scan
+		Mono<PagedResult<Integer>> refill = PageRefill.fill(0, SMALL_LIMIT,
+				new RefillBounds(FACTOR_ONE, DEFAULT_MAX_WINDOW, UNBOUNDED_SCAN), TotalCount.EXACT,
+				(offset, window) -> fetchFails && offset >= SMALL_LIMIT
+						? Mono.error(failure) : storage.fetch(offset, window),
+				item -> !fetchFails && item >= SMALL_LIMIT ? Mono.error(failure) : Mono.just(true), NO_DEGRADE);
 
 		StepVerifier.create(refill).expectErrorSatisfies(error -> assertSame(failure, error)).verify();
 	}
@@ -448,8 +675,8 @@ class PageRefillTest {
 	@Test
 	void fetchWithoutPageFails() {
 		Mono<PagedResult<Integer>> refill = PageRefill.fill(0, SMALL_LIMIT,
-				new RefillBounds(FACTOR_ONE, DEFAULT_MAX_WINDOW, BUDGET), (offset, window) -> Mono.empty(),
-				item -> Mono.just(true));
+				new RefillBounds(FACTOR_ONE, DEFAULT_MAX_WINDOW, BUDGET), TotalCount.OMIT,
+				(offset, window) -> Mono.empty(), item -> Mono.just(true), NO_DEGRADE);
 
 		StepVerifier.create(refill).expectError(IllegalStateException.class).verify();
 	}

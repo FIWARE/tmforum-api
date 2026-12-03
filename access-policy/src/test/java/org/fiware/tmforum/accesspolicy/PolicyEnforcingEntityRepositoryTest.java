@@ -11,6 +11,7 @@ import io.micronaut.http.server.util.HttpClientAddressResolver;
 import io.micronaut.json.JsonMapper;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
 import org.fiware.tmforum.storage.EntityRepository;
 import org.fiware.tmforum.storage.PagedResult;
 import org.fiware.tmforum.storage.query.EntityQuery;
@@ -202,19 +203,24 @@ class PolicyEnforcingEntityRepositoryTest {
 
 	/** The events of exactly {@code level} the repository logs while {@code call} runs. */
 	private static List<ILoggingEvent> logged(Level level, Runnable call) {
+		return logged(call).stream().filter(event -> event.getLevel() == level).toList();
+	}
+
+	/** The events at DEBUG or above the repository logs while {@code call} runs. */
+	private static List<ILoggingEvent> logged(Runnable call) {
 		Logger logger = (Logger) LoggerFactory.getLogger(PolicyEnforcingEntityRepository.class);
 		Level previousLevel = logger.getLevel();
 		ListAppender<ILoggingEvent> appender = new ListAppender<>();
 		appender.start();
 		logger.addAppender(appender);
-		logger.setLevel(Level.INFO);
+		logger.setLevel(Level.DEBUG);
 		try {
 			call.run();
 		} finally {
 			logger.detachAppender(appender);
 			logger.setLevel(previousLevel);
 		}
-		return appender.list.stream().filter(event -> event.getLevel() == level).toList();
+		return appender.list;
 	}
 
 	/** Asserts one observed drop per denial and that it names the identity but carries no token or entity body. */
@@ -654,6 +660,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	private static final int DENIED_EVERY = 3;
 	private static final int DENIED_REMAINDER = 1;
 	private static final int SMALL_MAX_SCAN = 2;
+	private static final int DEGRADING_MAX_SCAN = STORED - 1;
 	private static final int SINGLE_LIST = 1;
 	private static final Subject OTHER_CONSUMER = Subject.of("did:web:other-consumer", Map.of(), Instant.EPOCH,
 			TestTokens.UNVALIDATED_TOKEN);
@@ -775,16 +782,26 @@ class PolicyEnforcingEntityRepositoryTest {
 	}
 
 	private void stores(ListCall listCall, List<Object> entities) {
+		storesReporting(listCall, entities, entities.size());
+	}
+
+	/** Stores {@code entities} behind a storage that reports {@code reportedTotal}, stale when it differs. */
+	private void storesReporting(ListCall listCall, List<Object> entities, int reportedTotal) {
 		when(listCall.delegateCall().apply(delegate)).thenAnswer(invocation -> serve(entities,
-				invocation.getArgument(0), invocation.getArgument(1)));
+				invocation.getArgument(0), invocation.getArgument(1), reportedTotal));
 	}
 
 	/** One storage page, as the adapters cut it: a null offset is the first entity, a null limit is unpaged. */
 	private Mono<PagedResult<Object>> serve(List<Object> entities, Integer offset, Integer limit) {
+		return serve(entities, offset, limit, entities.size());
+	}
+
+	private Mono<PagedResult<Object>> serve(List<Object> entities, Integer offset, Integer limit,
+			int reportedTotal) {
 		fetches.add(Arrays.asList(offset, limit));
 		int from = Math.min(Objects.requireNonNullElse(offset, OFFSET), entities.size());
 		int to = limit == null ? entities.size() : Math.min(from + limit, entities.size());
-		return Mono.just(new PagedResult<>(entities.subList(from, to), offset, limit, entities.size()))
+		return Mono.just(new PagedResult<>(entities.subList(from, to), offset, limit, reportedTotal))
 				.publishOn(delegateScheduler);
 	}
 
@@ -832,7 +849,6 @@ class PolicyEnforcingEntityRepositoryTest {
 		assertEquals(permitted.subList(offset, Math.min(offset + limit, permitted.size())), page.items());
 		assertEquals(offset, page.offset());
 		assertEquals(limit, page.limit());
-		assertNull(page.totalCount(), "A refilled total must not leak the size of the hidden set.");
 		// the query, ids and types reach every delegate call untouched
 		listCall.delegateCall().apply(verify(delegate, atLeastOnce()));
 		verifyNoMoreInteractions(delegate);
@@ -886,7 +902,6 @@ class PolicyEnforcingEntityRepositoryTest {
 
 		PagedResult<?> page = pageAsConsumer(listCall, offset, limit);
 
-		assertNull(page.totalCount());
 		if (limit == null) {
 			assertEquals(List.of(Arrays.asList(offset, null)), fetches, "An unpaged list is read once.");
 			assertEquals(permitted(stored.subList(Objects.requireNonNullElse(offset, OFFSET), STORED)), page.items());
@@ -897,6 +912,71 @@ class PolicyEnforcingEntityRepositoryTest {
 			assertEquals(permitted(stored).subList(OFFSET, limit), page.items());
 			assertEquals(OFFSET, page.offset());
 		}
+	}
+
+	static Stream<Arguments> totalCounts() {
+		int permitted = permitted(offerings(STORED)).size();
+		return listCalls().flatMap(call -> Stream.of(
+				Arguments.of(call, TotalCount.EXACT, SMALL_LIMIT, permitted),
+				Arguments.of(call, TotalCount.OMIT, SMALL_LIMIT, null),
+				Arguments.of(call, TotalCount.UPSTREAM, SMALL_LIMIT, STORED),
+				// an unpaged list has no client page, so only upstream reports a total
+				Arguments.of(call, TotalCount.EXACT, null, null),
+				Arguments.of(call, TotalCount.OMIT, null, null),
+				Arguments.of(call, TotalCount.UPSTREAM, null, STORED)));
+	}
+
+	@ParameterizedTest(name = "{0}, {1}, limit {2} -> total {3}")
+	@MethodSource("totalCounts")
+	void enforcedTotalFollowsTheTotalCountMode(ListCall listCall, TotalCount totalCount, Integer limit,
+			Integer expected) {
+		properties.setTotalCount(totalCount);
+		governsListedOfferings();
+		stores(listCall, offerings(STORED));
+
+		assertEquals(expected, pageAsConsumer(listCall, OFFSET, limit).totalCount());
+	}
+
+	static Stream<Arguments> exactDegrades() {
+		// the page fills within every budget; a reported total above it is routine, a stale one within it is not
+		return listCalls().flatMap(call -> Stream.of(
+				Arguments.of(call, DEGRADING_MAX_SCAN, STORED, Level.DEBUG),
+				Arguments.of(call, DEGRADING_MAX_SCAN, DEGRADING_MAX_SCAN, Level.INFO),
+				Arguments.of(call, STORED, STORED, null)));
+	}
+
+	@ParameterizedTest(name = "{0}, max-scan {1}, reported total {2}: logged at {3}")
+	@MethodSource("exactDegrades")
+	void aDegradedExactTotalIsLoggedOncePerList(ListCall listCall, int maxScan, int reportedTotal, Level level) {
+		properties.setMaxScan(maxScan);
+		governsListedOfferings();
+		storesReporting(listCall, offerings(STORED), reportedTotal);
+		AtomicReference<PagedResult<?>> page = new AtomicReference<>();
+
+		List<ILoggingEvent> degraded = logged(() -> page.set(pageAsConsumer(listCall, OFFSET, SMALL_LIMIT)))
+				.stream().filter(event -> event.getFormattedMessage().startsWith("No exact total")).toList();
+
+		assertEquals(level != null, page.get().totalCount() == null);
+		assertEquals(level == null ? List.of() : List.of(level), degraded.stream().map(ILoggingEvent::getLevel)
+				.toList(), "One line per degraded list, none otherwise.");
+		degraded.forEach(event -> assertTrue(event.getFormattedMessage().contains(PATH)
+				&& event.getFormattedMessage().contains("access-policy.total-count: omit"),
+				event.getFormattedMessage()));
+	}
+
+	static Stream<Arguments> observedTotalCounts() {
+		return listCalls().flatMap(call -> Stream.of(TotalCount.values()).map(mode -> Arguments.of(call, mode)));
+	}
+
+	@ParameterizedTest(name = "{0}, {1}")
+	@MethodSource("observedTotalCounts")
+	void observeReturnsTheDelegateTotalInEveryTotalCountMode(ListCall listCall, TotalCount totalCount) {
+		properties.setMode(Mode.OBSERVE);
+		properties.setTotalCount(totalCount);
+		governsListedOfferings();
+		stores(listCall, offerings(STORED));
+
+		assertEquals(STORED, pageAsConsumer(listCall, OBSERVED_OFFSET, OBSERVED_LIMIT).totalCount());
 	}
 
 	static Stream<Arguments> unusableIds() {

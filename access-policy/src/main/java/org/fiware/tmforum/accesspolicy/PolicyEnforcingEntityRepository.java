@@ -9,6 +9,7 @@ import jakarta.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
 import org.fiware.tmforum.storage.EntityRepository;
 import org.fiware.tmforum.storage.PagedResult;
 import org.fiware.tmforum.storage.StorageAdapter;
@@ -24,6 +25,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -56,6 +58,12 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 			+ "each one's class and reason.";
 	private static final String OBSERVE_PARTIAL_LOG = "Observe leaves {} of {} listed entities undecided: past "
 			+ "access-policy.max-scan.";
+	// path and page only, like the 400 path; the filter is not logged, as it may name what is probed for
+	private static final String EXACT_DEGRADED_LOG = "No exact total for {} at offset {}, limit {}: the match set {} "
+			+ "access-policy.max-scan of {} entities, so X-Total-Count and the last link are omitted. Raise "
+			+ "access-policy.max-scan, or set access-policy.total-count: omit to skip the count.";
+	private static final String OVER_BUDGET_REASON = "exceeds";
+	private static final String OUTGREW_BUDGET_REASON = "grew past";
 	private static final String OBSERVE_UNDECIDED_LOG = "Observe leaves {} listed entities undecided: {}";
 	// never claims, token or entity body: they may hold PII and credentials
 	static final String OBSERVED_DENIAL = "Observe mode admits a read enforce would drop: request {}, resource {} {}, "
@@ -208,7 +216,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		Function<T, Mono<Boolean>> admit = entity -> admit(entity, method, subject, unusable);
 		Mono<PagedResult<T>> listed = properties.getMode() == Mode.OBSERVE
 				? fetch.apply(offset, limit).flatMap(page -> observed(page, admit, slotKey))
-				: withinListCapacity(slotKey, () -> enforced(offset, limit, fetch, admit));
+				: withinListCapacity(slotKey, () -> enforced(offset, limit, fetch, admit,
+						reason -> logDegraded(reason, request.getPath(), offset, limit)));
 		// one line per list, however many of its entities lack a usable id; logged before the page is passed on,
 		// since doFinally would run only after a blocking caller already has it
 		Runnable warnUnusable = () -> {
@@ -257,17 +266,33 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 				.thenReturn(page);
 	}
 
-	/** Refills the client's page, or filters the one page a null {@code limit} asks for. */
+	// every page of a collection above max-scan degrades, so only the rare growth while counting is logged at INFO
+	private void logDegraded(PageRefill.ExactDegrade reason, String path, Integer offset, Integer limit) {
+		if (reason == PageRefill.ExactDegrade.OUTGREW_BUDGET) {
+			log.info(EXACT_DEGRADED_LOG, path, offset, limit, OUTGREW_BUDGET_REASON, properties.getMaxScan());
+		} else {
+			log.debug(EXACT_DEGRADED_LOG, path, offset, limit, OVER_BUDGET_REASON, properties.getMaxScan());
+		}
+	}
+
+	/**
+	 * Refills the client's page, or filters the one page a null {@code limit} asks for. {@code degraded} gets the
+	 * reason when an exact total is dropped because the match set exceeds {@code max-scan}.
+	 */
 	private <T> Mono<PagedResult<T>> enforced(Integer offset, Integer limit,
-			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit) {
+			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit,
+			Consumer<PageRefill.ExactDegrade> degraded) {
 		if (limit == null) {
-			// unpaged, or the backend's default page: there is no client page to refill
+			// unpaged, or the backend's default page: there is no client page to refill, and no count to correct
+			boolean upstream = properties.getTotalCount() == TotalCount.UPSTREAM;
 			return fetch.apply(offset, null).flatMap(page -> PageRefill.admitted(page.items(), admit).collectList()
-					.map(items -> new PagedResult<>(items, page.offset(), page.limit(), null)));
+					.map(items -> new PagedResult<>(items, page.offset(), page.limit(),
+							upstream ? page.totalCount() : null)));
 		}
 		PageRefill.RefillBounds bounds = new PageRefill.RefillBounds(properties.getOverfetchFactor(),
 				properties.getMaxWindow(), properties.getMaxScan());
-		return PageRefill.fill(Objects.requireNonNullElse(offset, FIRST_OFFSET), limit, bounds, fetch, admit);
+		return PageRefill.fill(Objects.requireNonNullElse(offset, FIRST_OFFSET), limit, bounds,
+				properties.getTotalCount(), fetch, admit, degraded);
 	}
 
 	/**
