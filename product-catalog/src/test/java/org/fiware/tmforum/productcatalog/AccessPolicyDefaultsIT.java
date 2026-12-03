@@ -12,13 +12,17 @@ import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.common.test.TestEntityCleaner;
 import org.fiware.tmforum.product.Category;
 import org.fiware.tmforum.product.ProductOffering;
+import org.fiware.tmforum.product.ProductOfferingPrice;
+import org.fiware.tmforum.productcatalog.domain.Catalog;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -29,12 +33,14 @@ import java.io.InputStream;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * AP-08, UC-8: {@code default-decision} answers an offering without policy and never asks the PDP; an ungoverned
- * type and an unreadable policy ignore it. One server per decision, as the setting is read at startup.
+ * AP-08, UC-8: {@code default-decision} answers a governed entity without policy (offering, catalog, category) and
+ * never asks the PDP; an ungoverned type and an unreadable policy ignore it. One server per decision, as the setting
+ * is read at startup.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class AccessPolicyDefaultsIT {
@@ -43,6 +49,8 @@ public class AccessPolicyDefaultsIT {
 	private static final String DEFAULT_DECISION_PROPERTY = AccessPolicyProperties.PREFIX + ".default-decision";
 	private static final String PRODUCT_OFFERING_PATH = "/productOffering";
 	private static final String CATEGORY_PATH = "/category";
+	private static final String CATALOG_PATH = "/catalog";
+	private static final String PRODUCT_OFFERING_PRICE_PATH = "/productOfferingPrice";
 	private static final String MALFORMED_TERM_FIXTURE = "/access-policy/malformed-access-policy-term.json";
 	private static final String TERM_SCHEMA_LOCATION =
 			"http://localhost:3000/schemas/product-offering-term-policy-schema.json";
@@ -52,8 +60,10 @@ public class AccessPolicyDefaultsIT {
 	private static final String ID = "id";
 	private static final String PRODUCT_OFFERING_TERM = "productOfferingTerm";
 	private static final String OFFERING_NAME = "AP-08 defaults offering";
-	private static final String CATEGORY_NAME = "AP-08 defaults category";
-	private static final String CLEANED_TYPES = ProductOffering.TYPE_PRODUCT_OFFERING + "," + Category.TYPE_CATEGORY;
+	private static final String GOVERNED_NAME = "AP-08 defaults governed entity";
+	private static final String PRICE_NAME = "AP-08 defaults price";
+	private static final String CLEANED_TYPES = String.join(",", ProductOffering.TYPE_PRODUCT_OFFERING,
+			Category.TYPE_CATEGORY, Catalog.TYPE_CATALOG, ProductOfferingPrice.TYPE_PRODUCT_OFFERING_PRICE);
 
 	private final ObjectMapper jsonMapper = new ObjectMapper();
 	private final Map<Decision, EmbeddedServer> servers = new EnumMap<>(Decision.class);
@@ -83,24 +93,30 @@ public class AccessPolicyDefaultsIT {
 				server.getApplicationContext().getBean(TestEntityCleaner.class).deleteAll(CLEANED_TYPES));
 	}
 
-	/** The UC-8 headline: without a policy the default answers, and {@code allow} costs no PDP call. */
-	@ParameterizedTest(name = "default-decision={0}")
-	@EnumSource(Decision.class)
-	public void offeringWithoutPolicyFollowsTheDefaultWithoutAskingThePdp(Decision decision) throws Exception {
-		String id = create(decision, PRODUCT_OFFERING_PATH, offering(OFFERING_NAME));
+	static Stream<Arguments> governedPaths() {
+		return Stream.of(PRODUCT_OFFERING_PATH, CATALOG_PATH, CATEGORY_PATH)
+				.flatMap(path -> Stream.of(Decision.values()).map(decision -> Arguments.of(decision, path)));
+	}
 
-		assertEquals(expectedStatus(decision), get(decision, PRODUCT_OFFERING_PATH, id).getStatus(),
-				"An offering without policy must be answered by the default decision.");
+	/** The UC-8 headline: without a policy the default answers, and {@code allow} costs no PDP call. */
+	@ParameterizedTest(name = "default-decision={0} on {1}")
+	@MethodSource("governedPaths")
+	public void governedEntityWithoutPolicyFollowsTheDefaultWithoutAskingThePdp(Decision decision, String path)
+			throws Exception {
+		String id = create(decision, path, named(GOVERNED_NAME));
+
+		assertEquals(expectedStatus(decision), get(decision, path, id).getStatus(),
+				"A governed entity without policy must be answered by the default decision.");
 		assertEquals(0, support.pdp().requestCount(), "No policy must mean no PDP call.");
 	}
 
 	@ParameterizedTest(name = "default-decision={0}")
 	@EnumSource(Decision.class)
 	public void ungovernedTypeIgnoresTheDefault(Decision decision) throws Exception {
-		ObjectNode category = JsonNodeFactory.instance.objectNode().put(NAME, CATEGORY_NAME);
-		String id = create(decision, CATEGORY_PATH, category);
+		ObjectNode price = JsonNodeFactory.instance.objectNode().put(NAME, PRICE_NAME);
+		String id = create(decision, PRODUCT_OFFERING_PRICE_PATH, price);
 
-		assertEquals(HttpStatus.OK, get(decision, CATEGORY_PATH, id).getStatus(),
+		assertEquals(HttpStatus.OK, get(decision, PRODUCT_OFFERING_PRICE_PATH, id).getStatus(),
 				"A type no carrier governs must be served whatever the default.");
 		assertEquals(0, support.pdp().requestCount(), "An ungoverned type must not reach the PDP.");
 	}
@@ -109,7 +125,7 @@ public class AccessPolicyDefaultsIT {
 	@ParameterizedTest(name = "default-decision={0}")
 	@EnumSource(Decision.class)
 	public void unreadablePolicyIsDeniedWithoutAskingThePdp(Decision decision) throws Exception {
-		ObjectNode offering = offering(OFFERING_NAME);
+		ObjectNode offering = named(OFFERING_NAME);
 		offering.putArray(PRODUCT_OFFERING_TERM).add(malformedTerm());
 		String id = create(decision, PRODUCT_OFFERING_PATH, offering);
 
@@ -166,7 +182,7 @@ public class AccessPolicyDefaultsIT {
 		return jsonMapper.readTree(response.body());
 	}
 
-	private static ObjectNode offering(String name) {
+	private static ObjectNode named(String name) {
 		return JsonNodeFactory.instance.objectNode().put(NAME, name);
 	}
 

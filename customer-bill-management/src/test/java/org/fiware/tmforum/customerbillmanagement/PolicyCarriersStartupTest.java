@@ -6,12 +6,15 @@ import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.PolicyCarriers;
 import org.fiware.tmforum.accesspolicy.PolicyScope;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
+import org.fiware.tmforum.common.domain.EntityWithId;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
+import org.fiware.tmforum.product.Category;
 import org.fiware.tmforum.product.ProductOffering;
 import org.fiware.tmforum.product.ProductOfferingPolicyCarrier;
 import org.fiware.tmforum.product.ProductOfferingTerm;
 import org.fiware.tmforum.product.ProductSpecification;
 import org.fiware.tmforum.product.ProductSpecificationCharacteristic;
+import org.fiware.tmforum.productcatalog.domain.Catalog;
 import org.fiware.tmforum.service.CharacteristicPolicyValues;
 import org.fiware.tmforum.service.CharacteristicSpecification;
 import org.fiware.tmforum.service.CharacteristicValueSpecification;
@@ -48,6 +51,8 @@ class PolicyCarriersStartupTest {
 	private static final String OFFERING_ID = "urn:ngsi-ld:product-offering:startup";
 	private static final String PRODUCT_SPECIFICATION_ID = "urn:ngsi-ld:product-specification:startup";
 	private static final String SERVICE_SPECIFICATION_ID = "urn:ngsi-ld:service-specification:startup";
+	private static final String CATALOG_ID = "urn:ngsi-ld:catalog:startup";
+	private static final String CATEGORY_ID = "urn:ngsi-ld:category:startup";
 	private static final Map<String, Object> ENABLED = Map.of(
 			AccessPolicyProperties.ENABLED_PROPERTY, "true",
 			AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", JWKS_URI,
@@ -71,7 +76,9 @@ class PolicyCarriersStartupTest {
 		return Stream.of(
 				Arguments.of(ProductOffering.class, productOffering(policy)),
 				Arguments.of(ProductSpecification.class, productSpecification(policy)),
-				Arguments.of(ServiceSpecification.class, serviceSpecification(policy)));
+				Arguments.of(ServiceSpecification.class, serviceSpecification(policy)),
+				Arguments.of(Catalog.class, withAccessPolicy(new Catalog(CATALOG_ID), policy)),
+				Arguments.of(Category.class, withAccessPolicy(new Category(CATEGORY_ID), policy)));
 	}
 
 	@ParameterizedTest(name = "{0}")
@@ -109,6 +116,11 @@ class PolicyCarriersStartupTest {
 		ServiceSpecification specification = new ServiceSpecification(SERVICE_SPECIFICATION_ID);
 		specification.setSpecCharacteristic(List.of(characteristic));
 		return specification;
+	}
+
+	private static EntityWithId withAccessPolicy(EntityWithId entity, Object policy) {
+		entity.setAdditionalProperties(List.of(new UnmappedProperty(ProductOfferingPolicyCarrier.ACCESS_POLICY, policy)));
+		return entity;
 	}
 
 	private static CharacteristicValueSpecification value(Object policy) {

@@ -17,10 +17,13 @@ import org.fiware.tmforum.common.domain.EntityWithId;
 import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.common.test.TestEntityCleaner;
+import org.fiware.tmforum.common.domain.Entity;
+import org.fiware.tmforum.product.Category;
 import org.fiware.tmforum.product.ProductOffering;
 import org.fiware.tmforum.product.ProductOfferingTerm;
 import org.fiware.tmforum.product.ProductSpecification;
 import org.fiware.tmforum.product.ProductSpecificationCharacteristic;
+import org.fiware.tmforum.productcatalog.domain.Catalog;
 import org.fiware.tmforum.service.CharacteristicValueSpecification;
 import org.fiware.tmforum.storage.EntityReadRepository;
 import org.fiware.tmforum.storage.PagedResult;
@@ -52,9 +55,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * AP-01: pins whether an ODRL policy on a product offering term or a product specification characteristic value
- * survives POST -> storage -> GET, and whether it is reachable on the domain object the storage port returns, read by
- * id and listed (AP-12 decides a listed item on the listed object).
+ * AP-01: pins whether an ODRL policy on a product offering term, a product specification characteristic value or a
+ * catalog or category (top-level extension, AP-14) survives POST -> storage -> GET, and whether it is reachable on
+ * the domain object the storage port returns, read by id and listed (AP-12 decides a listed item on the listed object).
  * Subtrees compare by {@link JsonNode#equals}: key order is ignored, array order, value types and keys are not.
  * The outcomes below were observed on orion-ld, scorpio, postgresql, orion-ld+redis and scorpio+redis.
  */
@@ -75,6 +78,8 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 
 	private static final String PRODUCT_OFFERING_PATH = "/productOffering";
 	private static final String PRODUCT_SPECIFICATION_PATH = "/productSpecification";
+	private static final String CATALOG_PATH = "/catalog";
+	private static final String CATEGORY_PATH = "/category";
 	private static final String FIXTURE_DIRECTORY = "/access-policy/";
 	private static final String UC1_TERM_FIXTURE = "uc1-product-offering-term.json";
 	private static final String UC6_POLICY_FIXTURE = "uc6-policy.json";
@@ -83,10 +88,13 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 	private static final String RUN_LEVEL_FORMAT = "%s-%s";
 	private static final String TERM_SCHEMA_LOCATION =
 			"http://localhost:3000/schemas/product-offering-term-policy-schema.json";
+	private static final String ENTITY_SCHEMA_LOCATION =
+			"http://localhost:3000/schemas/entity-access-policy-schema.json";
 
 	private static final String ACCESS_POLICY = "accessPolicy";
 	private static final String CONTRACT_POLICY = "contractPolicy";
 	private static final String OFFERING_TERM_POINTER = "/productOfferingTerm/0/";
+	private static final String TOP_LEVEL_POINTER = "/";
 	private static final String PRODUCT_SPEC_VALUE_POINTER =
 			"/productSpecCharacteristic/0/productSpecCharacteristicValue/0/value";
 	private static final String CHARACTERISTIC_ID = "visibility";
@@ -130,8 +138,10 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 	}
 
 	@BeforeEach
-	public void cleanUpSpecifications() {
+	public void cleanUpEntities() {
 		testEntityCleaner.deleteAll(ProductSpecification.TYPE_PRODUCT_SPECIFICATION);
+		testEntityCleaner.deleteAll(Catalog.TYPE_CATALOG);
+		testEntityCleaner.deleteAll(Category.TYPE_CATEGORY);
 	}
 
 	/** Where a stored policy is observed. */
@@ -176,6 +186,8 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 		List<Probe> termProbes = List.of(termProbe(ACCESS_POLICY), termProbe(CONTRACT_POLICY));
 		List<Probe> specProbes = List.of(new Probe("value", PRODUCT_SPEC_VALUE_POINTER,
 				ProductOfferingPolicyRoundTripIT::productSpecValue));
+		List<Probe> entityProbes = List.of(new Probe(ACCESS_POLICY, TOP_LEVEL_POINTER + ACCESS_POLICY,
+				entity -> extension((Entity) entity, ACCESS_POLICY)));
 		return Stream.of(
 				// ValidatingDeserializer: no unknown properties without a @schemaLocation
 				new RoundTripCase("OFFERING_TERM_VERBATIM", PRODUCT_OFFERING_PATH, ProductOffering.class,
@@ -192,7 +204,12 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 				new RoundTripCase("PRODUCT_SPEC_WRONG_CONTAINER", PRODUCT_SPECIFICATION_PATH,
 						ProductSpecification.class, specification(SERVICE_CONTAINER), specProbes,
 						HttpStatus.BAD_REQUEST, List.of(UNKNOWN_PROPERTY_REJECTION, PRODUCT_SPEC_CHARACTERISTIC_CHAIN),
-						rejected()));
+						rejected()),
+				new RoundTripCase("CATALOG_ACCESS_POLICY", CATALOG_PATH, Catalog.class,
+						withAccessPolicy("AP-14 catalog"), entityProbes, null, null, stored(Outcome.PRESERVED, Map.of())),
+				new RoundTripCase("CATEGORY_ACCESS_POLICY", CATEGORY_PATH, Category.class,
+						withAccessPolicy("AP-14 category"), entityProbes, null, null,
+						stored(Outcome.PRESERVED, Map.of())));
 	}
 
 	@ParameterizedTest(name = "{0}")
@@ -357,11 +374,22 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 
 	private static Object termPolicy(ProductOffering offering, String policyName) {
 		List<ProductOfferingTerm> terms = offering.getProductOfferingTerm();
-		if (terms == null || terms.isEmpty() || terms.getFirst().getAdditionalProperties() == null) {
+		if (terms == null || terms.isEmpty()) {
 			return null;
 		}
-		return terms.getFirst().getAdditionalProperties().stream()
-				.filter(property -> policyName.equals(property.getName()))
+		return additionalProperty(terms.getFirst().getAdditionalProperties(), policyName);
+	}
+
+	private static Object extension(Entity entity, String name) {
+		return additionalProperty(entity.getAdditionalProperties(), name);
+	}
+
+	private static Object additionalProperty(List<UnmappedProperty> properties, String name) {
+		if (properties == null) {
+			return null;
+		}
+		return properties.stream()
+				.filter(property -> name.equals(property.getName()))
 				.findFirst()
 				.map(UnmappedProperty::getValue)
 				.orElse(null);
@@ -382,6 +410,15 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 		offering.put("name", "AP-01 offering");
 		offering.putArray("productOfferingTerm").add(term);
 		return offering;
+	}
+
+	// a catalog or category with its own policy as a top-level extension
+	private static ObjectNode withAccessPolicy(String name) {
+		ObjectNode entity = JsonNodeFactory.instance.objectNode();
+		entity.put("name", name);
+		entity.put("@schemaLocation", ENTITY_SCHEMA_LOCATION);
+		entity.set(ACCESS_POLICY, fixture(UC6_POLICY_FIXTURE));
+		return entity;
 	}
 
 	private static ObjectNode specification(String valueContainer) {
