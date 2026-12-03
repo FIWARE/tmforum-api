@@ -1,5 +1,6 @@
 package org.fiware.tmforum.common.notification;
 
+import org.fiware.tmforum.common.rest.CharacterizationEntity;
 import org.fiware.tmforum.storage.EntityChangeListener;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -45,6 +46,27 @@ class EntityChangeNotifierTest {
 		new EntityChangeNotifier(List.of(firstListener, secondListener)).changed(ID).block();
 
 		assertEquals(List.of("first " + ID, "second " + ID), calls);
+	}
+
+	static Stream<Arguments> createdEntities() {
+		CharacterizationEntity idLess = new CharacterizationEntity(ID.toString());
+		idLess.setId(null);
+		return Stream.of(
+				Arguments.of("entity with id", new CharacterizationEntity(ID.toString()), List.of(ID)),
+				Arguments.of("entity without id", idLess, List.of()),
+				Arguments.of("no EntityWithId", new Object(), List.of()),
+				Arguments.of("null", null, List.of()));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("createdEntities")
+	void createdNotifiesTheIdOfAnEntityThatHasOne(String name, Object entity, List<URI> expected) {
+		List<URI> notified = new ArrayList<>();
+		EntityChangeListener listener = id -> Mono.fromRunnable(() -> notified.add(id));
+
+		new EntityChangeNotifier(List.of(listener)).created(entity).block();
+
+		assertEquals(expected, notified);
 	}
 
 	@Test

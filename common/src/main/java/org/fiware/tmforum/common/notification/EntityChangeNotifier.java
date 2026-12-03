@@ -2,6 +2,7 @@ package org.fiware.tmforum.common.notification;
 
 import jakarta.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
+import org.fiware.tmforum.common.domain.EntityWithId;
 import org.fiware.tmforum.storage.EntityChangeListener;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -10,7 +11,7 @@ import java.net.URI;
 import java.util.List;
 
 /**
- * Tells every {@link EntityChangeListener} about a committed update or delete. Shared by both
+ * Tells every {@link EntityChangeListener} about a committed create, update or delete. Shared by both
  * {@link EntityEventPublisher}s, since API writes reach the adapter there and pass no port decorator.
  */
 @Slf4j
@@ -33,5 +34,13 @@ public class EntityChangeNotifier {
 							return Mono.empty();
 						}))
 				.then();
+	}
+
+	/** {@link #changed} for a just-created entity; notifies nothing without an {@link EntityWithId} id. */
+	public Mono<Void> created(Object entity) {
+		if (entity instanceof EntityWithId withId && withId.getId() != null) {
+			return changed(withId.getId());
+		}
+		return Mono.empty();
 	}
 }

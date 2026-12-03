@@ -30,7 +30,8 @@ public class OutboxEntityEventPublisher implements EntityEventPublisher {
 
     @Override
     public <T> Mono<Void> createWithEvent(T entity) {
-        return repository.createWithEvent(entity, eventTypes::contains);
+        return repository.createWithEvent(entity, eventTypes::contains)
+                .then(Mono.defer(() -> changeNotifier.created(entity)));
     }
 
     @Override
