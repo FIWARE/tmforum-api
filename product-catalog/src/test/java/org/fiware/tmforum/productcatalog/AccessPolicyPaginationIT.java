@@ -270,8 +270,8 @@ public class AccessPolicyPaginationIT extends AbstractApiIT {
 	}
 
 	/**
-	 * Storage maps every listed document into the endpoint's class, so offerings listed through the ungoverned
-	 * category endpoint would pass the policy undecided. QueryParser makes {@code type} an extension-attribute filter
+	 * Storage maps every listed document into the endpoint's class, so offerings listed through the category
+	 * endpoint, whose carrier never reads term policies, would pass the policy undecided. QueryParser makes {@code type} an extension-attribute filter
 	 * for every domain class, which no category matches. Should it ever route {@code type} to the listed types,
 	 * AbstractApiController#narrowTypes answers 400 and this test fails, so the change is reviewed.
 	 */
