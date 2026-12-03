@@ -165,6 +165,15 @@ fail-open window.
     container-type `evict` in this process also clears the local copy. A stamp left behind by a size eviction of the
     index entry still names the content of the local copy, so it is still valid. Under Caffeine the stamp read is an
     in-memory lookup.
+  * The stamp entry converges on the index entry. The two `put`s are not atomic, so replicas rebuilding at the same
+    time (the normal case right after a container write) can interleave as index A, index B, stamp B, stamp A, and
+    leave index B with stamp A. Every process holding B would then miss the stamp on every decision. So when the
+    single-flight path reads an index entry from the cache (not one it just loaded and stored) whose `stamp` differs
+    from the stamp entry, or finds no stamp entry, it rewrites the stamp entry to that index's `stamp`, under the
+    same stale-store guard as a store. Concurrent repairs write the same value, and a repair that loses a race with a
+    newer store is repaired by the next reader, so each mismatch costs one extra index read per process. A repair
+    that overlaps another process's `invalidateAll` can leave a stamp with no index, which is the cross-process
+    window "Stale stores" already accepts for stores.
   * The walk fetches the index at most once. `Walk` memoizes the `Mono<ContainerIndex>` (`cache()`d on first use), so
     the root, each category and each parent category of one decision share one fetch, a failed fetch included.
 * Single-flight loads in `CompositionCache`. List decisions run `PageRefill.DECISION_CONCURRENCY` (8) at a time on
@@ -184,12 +193,26 @@ fail-open window.
 * Building the index (`PolicyResolver`): for each of `policyCarriers.containerTypes()`, page through
   `delegate.findEntities(offset, maxWindow, type, null, null, entityType)`. No query is passed (see the
   "No filter on a list element" decision), and so no sort either: both brokers ignore `orderBy`
-  (`KnownDeviation.SORT_IS_IGNORED`), so a sort could not make the pages stable anyway. Paging stops at a short page,
-  and every container's `containedLinks` goes into the map. Unsorted offset paging is not pinned by the storage
-  contract, and a container skipped between pages would let its children escape its policy. So a scan of a type is
-  checked for completeness: every page must report the same non-null `totalCount`, and the number of distinct
-  container ids read must equal it. A mismatch, which a container created or deleted during the scan also causes, or
-  a null `totalCount` fails the load like an over-limit scan below. The error log names the type and both numbers.
+  (`KnownDeviation.SORT_IS_IGNORED`), so a sort could not make the pages stable anyway. Every container's
+  `containedLinks` goes into the map. Unsorted offset paging is not pinned by the storage contract, and a container
+  skipped between pages would let its children escape its policy. So a scan of a type is checked for completeness
+  against the `totalCount` of its first page: every page must report that same non-null `totalCount`, and paging
+  stops as soon as the number of distinct container ids read reaches it (a `totalCount` of 0 stops after the first
+  page). Stopping there saves the empty trailing page when a type's count is a multiple of `max-window`, and with it
+  Orion-LD's re-count query for an empty page past the end (`NgsiLdEntityRepository.totalCount`). A short page
+  before the count is reached, more distinct ids than the count, a changed count (a container created or deleted
+  during the scan also causes one) or a null `totalCount` fails the load like an over-limit scan below. The error log
+  names the type and both numbers, and for a null `totalCount` it names `general.countHeader` (unset, or a broker
+  that does not send that header) as the likely cause.
+* The count header is required. `NgsiLdEntityRepository.extractTotalCount` returns null when `general.countHeader`
+  is unset, and the index would then never load, so every contained offering and category would answer `404`. A new
+  `@Context` bean in `common/.../configuration/`, `AccessPolicyCountHeaderGuard`, carries
+  `@Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")` and
+  `@Requires(notEnv = CommonConstants.POSTGRESQL_ENVIRONMENT)` and fails the startup when `general.countHeader` is
+  null or blank, naming both properties. It lives in `common` because `GeneralProperties` is out of `access-policy`'s
+  reach. The PostgreSQL adapter always reports `totalCount`. A broker that ignores the header is still caught by the
+  null check above, at read time. Test: `AccessPolicyCountHeaderGuardTest`, parameterized over null, blank and a set
+  header, with access policies on and off.
   More than the new `access-policy.max-container-scan` containers in total (default 10000; also add it
   to `AccessPolicyProperties`, the guard's `TYPED_KEYS` and `AccessPolicyPropertiesTest`), or a failing page, fails
   the load. Nothing is cached then, and every node that needed the index records an `UnreadablePolicy`, so the entity
@@ -229,13 +252,15 @@ fail-open window.
   invalidation, and an in-flight load here can still store over it until the TTL, as today (the class doc already
   says so).
 * Cost, which takes over the ticket's "counted in a test" criterion from the retired flag. A cold index costs
-  `ceil(catalogs / max-window) + ceil(categories / max-window)` `findEntities` calls per process and TTL, whatever the
+  `max(1, ceil(catalogs / max-window)) + max(1, ceil(categories / max-window))` `findEntities` calls per process and
+  TTL (a type with no containers still costs the one call that reports its count of 0), whatever the
   page size, the number of offerings read or the decision concurrency, because concurrent misses share one load, and
   whatever the write traffic on non-container types, because only a catalog or category write discards a scan. Each
   distinct container also costs one `get` when its node is not cached. A warm cache costs no storage call and one
   read of the small stamp entry per decision (a Redis GET on `redis`, an in-memory lookup otherwise); the index
   entry is read and deserialized once per process after each rebuild, not per decision or per node. A catalog or
-  category write, in this process or (through a shared Redis) another, costs one rebuild on the next read. A
+  category write, in this process or (through a shared Redis) another, costs one rebuild on the next read, and a
+  stamp left mismatched by concurrent rebuilds costs one more index read per process before it is repaired. A
   container write during a scan fails that scan's completeness check, and the next read scans again. Without single-flight, a cold page would cost up to
   `DECISION_CONCURRENCY` times the scan.
 * Tests:
@@ -248,8 +273,11 @@ fail-open window.
     contained (e.g. `ProductSpecification`) does not load the index; every index `findEntities` call carries a null
     query, which pins the no-filter decision; a walk over an offering, two categories and a parent category fetches the
     index once. Completeness (parameterized over the type and the page): a page whose `totalCount` differs from the
-    first page's, a null `totalCount`, fewer distinct ids than `totalCount` (a container skipped between pages) and a
-    duplicate id across pages each make the index unreadable, nothing is cached, and the next read scans again.
+    first page's, a null `totalCount`, a short page before `totalCount` distinct ids were read (a container skipped
+    between pages, or a duplicate id that pushed one out) and more distinct ids than `totalCount` each make the index
+    unreadable, nothing is cached, and the next read scans again. Paging (parameterized over 0, `max-window` - 1,
+    `max-window` and 2 × `max-window` containers): the scan makes exactly `max(1, ceil(n / max-window))` calls, so no
+    empty trailing page is requested.
   * Query count, in `PolicyEnforcingEntityRepositoryTest`, with the delegate's `findEntities` and `get` calls counted:
     a list page of 100 offerings spread over 3 categories in 1 catalog (all below `max-window`). The delegate answers
     asynchronously (each call completes after a short delay on another scheduler), so up to `DECISION_CONCURRENCY`
@@ -273,7 +301,10 @@ fail-open window.
     generation unchanged, and the index is stored; an ungoverned id invalidates nothing. Local copy: a matching stamp
     returns the local copy without reading the index entry; a missing stamp (another process's `invalidateAll`) or a
     different stamp reads or loads again and replaces the local copy; a catalog evict clears the local copy; a store
-    skipped by the guard writes neither the index, the stamp nor the local copy.
+    skipped by the guard writes neither the index, the stamp nor the local copy. Stamp convergence: with a
+    mismatched index and stamp written into the cache (and with no stamp at all), the first `index` call reads
+    `CONTAINER_INDEX_KEY` and rewrites the stamp to the index's, and the second call does not read
+    `CONTAINER_INDEX_KEY`; a repair whose generation moved writes no stamp.
   * Carrier tests for `containedTypes`/`containedLinks` (`CatalogAndCategoryPolicyCarrierTest`, parameterized over
     empty, one and several entries).
   * `PolicyEnforcingEntityRepositoryTest` (parameterized over create/update/delete × catalog/category through the
@@ -343,11 +374,13 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
   of the carrier table, drop the "Upward" bullet of "Derived visibility" and the `derive-catalog-visibility` rows of
   the property table and the sample yaml. Update the composition section (category/catalog links in both directions,
   categories inheriting as roots, depth 8, the container index (unfiltered scan because of `MULTI_ELEMENT_LIST_NEVER_MATCHES`,
-  `max-container-scan`, the per-type completeness check against `totalCount`, one cache key plus its stamp key and the
-  process-local copy, one index fetch per walk, single-flight loads (map first, entry removed after the store), the stale-store guard (global generation
+  `max-container-scan`, the per-type completeness check against `totalCount` and the stop at that count, one cache
+  key plus its stamp key, the stamp repair and the process-local copy, one index fetch per walk, single-flight loads (map first, entry removed after the store), the stale-store guard (global generation
   for catalog and category writes only, a per-entry mark for others, ungoverned ids ignored)),
   invalidate-all on catalog and category writes from both write paths, create notifications). Add a "cost" paragraph with the Step 5 formula and the counted numbers, and add
-  `max-container-scan` to the property table and the sample yaml.
+  `max-container-scan` to the property table and the sample yaml. The property section states that
+  `access-policy.enabled` on an NGSI-LD broker requires `general.countHeader` (and a broker that sends it), and that
+  `AccessPolicyCountHeaderGuard` fails the startup without it.
 * `DECISIONS.md`: record the decision (policy on the entity, no PDP registration, no upward rule, categories
   inherit, both link directions count) where it currently says target-id matching.
 * `USE_CASES.md` UC-3: preconditions (the policy is carried on the catalog as `accessPolicy` with `@schemaLocation`),
@@ -357,6 +390,6 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
   membership is any link from either side (an offering listed only in a category's `productOffering` inherits too).
 * `AGENTS.md`: the new carriers and SPI methods (`containedTypes`, `containedLinks`,
   `ContainerIndex` with its stamp and process-local copy, `max-container-scan` and the `totalCount` completeness
-  check, single-flight `CompositionCache` with its generation guard) in the
+  check, `AccessPolicyCountHeaderGuard`, single-flight `CompositionCache` with its generation guard) in the
   `access-policy/` entry,
   `EntityChangeListener` now firing on create, and `derive-catalog-visibility` being a removed key.
