@@ -34,6 +34,8 @@ class ProductOfferingPolicyCarrierTest {
 	private static final String UC1_ACCESS_UID = "https://mp-operation.org/policy/offering/k8s-eu/access";
 	private static final String UC1_CONTRACT_UID = "https://mp-operation.org/policy/offering/k8s-eu/contract";
 	private static final String SPECIFICATION_ID = "urn:ngsi-ld:product-specification:s";
+	private static final String FIRST_CATEGORY_ID = "urn:ngsi-ld:category:first";
+	private static final String SECOND_CATEGORY_ID = "urn:ngsi-ld:category:second";
 	private static final String OTHER_PROPERTY = "otherPolicy";
 	private static final String FIRST_ACCESS = "productOfferingTerm[0].accessPolicy";
 	private static final String FIRST_CONTRACT = "productOfferingTerm[0].contractPolicy";
@@ -90,19 +92,36 @@ class ProductOfferingPolicyCarrierTest {
 				resolved.unreadable().stream().map(UnreadablePolicy::location).toList(), description);
 	}
 
+	/** A category list on the offering and the references it adds after the specification's. */
+	private record Categories(String name, List<CategoryRef> refs, List<ComposedReference> expected) {
+	}
+
 	static Stream<Arguments> compositions() {
+		ComposedReference specification = new ComposedReference(SPECIFICATION_ID, ProductSpecification.class);
+		ComposedReference firstCategory = new ComposedReference(FIRST_CATEGORY_ID, Category.class);
+		ComposedReference secondCategory = new ComposedReference(SECOND_CATEGORY_ID, Category.class);
 		return Stream.of(
-				Arguments.of("no specification", null, List.of()),
-				Arguments.of("a specification", new ProductSpecificationRef(SPECIFICATION_ID),
-						List.of(new ComposedReference(SPECIFICATION_ID, ProductSpecification.class))));
+				new Categories("no categories", null, List.of()),
+				new Categories("an empty category list", List.of(), List.of()),
+				new Categories("one category", List.of(new CategoryRef(FIRST_CATEGORY_ID)), List.of(firstCategory)),
+				new Categories("two categories and a null entry",
+						Arrays.asList(new CategoryRef(FIRST_CATEGORY_ID), null, new CategoryRef(SECOND_CATEGORY_ID)),
+						List.of(firstCategory, secondCategory)))
+				.flatMap(categories -> Stream.of(
+						Arguments.of("no specification, " + categories.name(), null, categories.refs(),
+								categories.expected()),
+						Arguments.of("a specification, " + categories.name(),
+								new ProductSpecificationRef(SPECIFICATION_ID), categories.refs(),
+								Stream.concat(Stream.of(specification), categories.expected().stream()).toList())));
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("compositions")
-	void composedOfItsSpecification(String description, ProductSpecificationRef specification,
-			List<ComposedReference> expected) {
+	void composedOfItsSpecificationThenItsCategories(String description, ProductSpecificationRef specification,
+			List<CategoryRef> categories, List<ComposedReference> expected) {
 		ProductOffering offering = new ProductOffering(OFFERING_ID);
 		offering.setProductSpecification(specification);
+		offering.setCategory(categories);
 
 		assertEquals(expected, CARRIER.composedOf(offering), description);
 	}

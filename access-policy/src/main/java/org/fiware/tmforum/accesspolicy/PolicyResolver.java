@@ -26,7 +26,8 @@ import java.util.Set;
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
 public class PolicyResolver {
 
-	static final int MAX_COMPOSITION_DEPTH = 4;
+	// every category parent hop counts, so this leaves room for a realistic category tree below an offering
+	static final int MAX_COMPOSITION_DEPTH = 8;
 	// a composed entity's locations name it, so a collision names both sources; the root's stay as they were
 	static final String COMPOSED_LOCATION = "%s#%s";
 	static final String COMPOSED_OF = "composedOf ";

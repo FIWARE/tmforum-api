@@ -3,10 +3,15 @@ package org.fiware.tmforum.product;
 import io.micronaut.context.annotation.Requires;
 import jakarta.inject.Singleton;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
+import org.fiware.tmforum.accesspolicy.ComposedReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
+import java.util.Objects;
+
 /**
- * Governs a {@link Category} by its own top-level {@code accessPolicy} extension.
+ * Governs a {@link Category} by its own top-level {@code accessPolicy} extension and, through {@code parentId}, by
+ * its parent categories'.
  */
 @Singleton
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
@@ -19,5 +24,14 @@ public class CategoryPolicyCarrier extends OwnAccessPolicyCarrier<Category> {
 	@Override
 	public Class<Category> carriedType() {
 		return Category.class;
+	}
+
+	@Override
+	public List<ComposedReference> composedOf(Category entity) {
+		CategoryRef parent = entity.getParentId();
+		if (parent == null) {
+			return List.of();
+		}
+		return List.of(new ComposedReference(Objects.toString(parent.getId(), null), Category.class));
 	}
 }

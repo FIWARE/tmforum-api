@@ -181,7 +181,7 @@ skipping ids it already visited, so cycles and diamonds end. It then runs **one*
 uids (compared as canonical JSON) and turns different bodies under one uid into a `CONFLICTING_UID`
 unreadable, logged at `ERROR`. A composed entity's locations are prefixed `<entity id>#<location>`,
 so the collision names both sources. The root's locations stay unprefixed. A reference deeper than
-`MAX_COMPOSITION_DEPTH` (4; today's chain uses 2) is not read and becomes an unreadable.
+`MAX_COMPOSITION_DEPTH` (8; each category parent hop counts) is not read and becomes an unreadable.
 Bundles (`bundledProductSpecification`, `bundledProductOffering`) are not walked.
 
 ## Components

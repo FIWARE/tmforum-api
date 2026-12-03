@@ -1,6 +1,7 @@
 package org.fiware.tmforum.product;
 
 import io.github.wistefan.mapping.UnmappedProperty;
+import org.fiware.tmforum.accesspolicy.ComposedReference;
 import org.fiware.tmforum.accesspolicy.PolicyCarrier;
 import org.fiware.tmforum.accesspolicy.PolicyScope;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
@@ -27,6 +28,7 @@ class CatalogAndCategoryPolicyCarrierTest {
 	private static final ObjectMapper OBJECT_MAPPER = JsonMapper.builder().build();
 	private static final String CATALOG_ID = "urn:ngsi-ld:catalog:c";
 	private static final String CATEGORY_ID = "urn:ngsi-ld:category:c";
+	private static final String PARENT_ID = "urn:ngsi-ld:category:parent";
 	private static final String OFFERING_ID = "urn:ngsi-ld:product-offering:o";
 	private static final String POLICY_UID = "urn:policy:own";
 	private static final String POLICY = """
@@ -96,6 +98,22 @@ class CatalogAndCategoryPolicyCarrierTest {
 		assertEquals(expected, governed.carrier().hasOwnType(entity, URI.create(id)));
 		assertEquals(entity.getId(), governed.carrier().id(entity));
 		assertEquals(List.of(), governed.carrier().composedOf(entity));
+	}
+
+	static Stream<Arguments> parents() {
+		return Stream.of(
+				Arguments.of("no parent", null, List.of()),
+				Arguments.of("a parent", new CategoryRef(PARENT_ID),
+						List.of(new ComposedReference(PARENT_ID, Category.class))));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("parents")
+	void aCategoryIsComposedOfItsParent(String description, CategoryRef parent, List<ComposedReference> expected) {
+		Category category = new Category(CATEGORY_ID);
+		category.setParentId(parent);
+
+		assertEquals(expected, new CategoryPolicyCarrier(OBJECT_MAPPER).composedOf(category), description);
 	}
 
 	private static EntityWithId withProperties(EntityWithId entity, List<UnmappedProperty> properties) {
