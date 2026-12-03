@@ -27,8 +27,9 @@ import java.util.function.Supplier;
  * The {@value #CACHE_NAME} cache of {@link PolicyResolver}'s walk: one {@link CompositionNode} per composed entity id
  * and the {@link ContainerIndex}, bounded by {@code decision-ttl}. Eager, so a deployment without the cache fails at
  * startup. Every cache failure is logged and treated as a miss, never as an error. Concurrent misses of one key share
- * one load. As an {@link EntityChangeListener} it evicts on every write this process commits, and a load that overlaps
- * such a write is not stored; a write in another process is only seen through a shared Redis, else after the TTL.
+ * one load. As an {@link EntityChangeListener} it evicts what a write this process commits can make stale (see
+ * {@link #evict(String)}), and a load that overlaps such a write is not stored; a write in another process is only seen
+ * through a shared Redis, else after the TTL.
  */
 @Slf4j
 @Context

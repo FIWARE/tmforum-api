@@ -34,7 +34,7 @@ public class ServiceSpecificationPolicyCarrier implements PolicyCarrier<ServiceS
 
 	@Override
 	public Set<String> entityTypes() {
-		return Set.of(ServiceSpecification.TYPE_SERVICE_SPECIFICATION);
+		return IdHelper.entityTypesOf(carriedType());
 	}
 
 	@Override

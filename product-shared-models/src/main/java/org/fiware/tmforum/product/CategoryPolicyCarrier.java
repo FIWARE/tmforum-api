@@ -4,6 +4,7 @@ import io.micronaut.context.annotation.Requires;
 import jakarta.inject.Singleton;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.ComposedReference;
+import org.fiware.tmforum.common.mapping.IdHelper;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
@@ -30,7 +31,7 @@ public class CategoryPolicyCarrier extends OwnAccessPolicyCarrier<Category> {
 
 	@Override
 	public Set<String> entityTypes() {
-		return Set.of(Category.TYPE_CATEGORY);
+		return IdHelper.entityTypesOf(carriedType());
 	}
 
 	@Override

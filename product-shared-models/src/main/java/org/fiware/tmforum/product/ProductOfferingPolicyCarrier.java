@@ -47,7 +47,7 @@ public class ProductOfferingPolicyCarrier implements PolicyCarrier<ProductOfferi
 
 	@Override
 	public Set<String> entityTypes() {
-		return Set.of(ProductOffering.TYPE_PRODUCT_OFFERING);
+		return IdHelper.entityTypesOf(carriedType());
 	}
 
 	@Override
