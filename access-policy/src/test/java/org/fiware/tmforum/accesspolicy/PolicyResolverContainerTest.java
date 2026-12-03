@@ -396,4 +396,20 @@ class PolicyResolverContainerTest {
 		assertFalse(cached.containsKey(CompositionCache.CONTAINER_INDEX_KEY));
 		assertFalse(cached.containsKey(CompositionCache.CONTAINER_INDEX_STAMP_KEY));
 	}
+
+	@Test
+	void anIndexThatCompletesEmptyFailsClosed() {
+		CompositionCache emptyIndex = mock(CompositionCache.class);
+		when(emptyIndex.index(any())).thenReturn(Mono.empty());
+		PolicyResolver emptyIndexResolver = new PolicyResolver(delegate, ContainmentFixture.policyCarriers(),
+				emptyIndex, properties);
+
+		ResolvedPolicies resolved = emptyIndexResolver.resolve(offering(List.of()), URI.create(OFFERING),
+				PolicyScope.CATALOG).block();
+
+		assertTrue(resolved.unreadable().stream().anyMatch(unreadable ->
+						unreadable.reason().startsWith(PolicyResolver.CONTAINERS_UNREADABLE)
+								&& unreadable.reason().contains(PolicyResolver.NO_INDEX)),
+				resolved.unreadable().toString());
+	}
 }

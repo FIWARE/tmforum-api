@@ -44,6 +44,7 @@ public class PolicyResolver {
 	static final String TOO_DEEP = "composition deeper than " + MAX_COMPOSITION_DEPTH + " levels";
 	static final String COMPOSED_UNREADABLE = "composed entity unreadable: ";
 	static final String RESOLUTION_FAILED = "composition walk failed: ";
+	static final String NO_INDEX = "the container index completed empty";
 	// uid and locations only, never the policy body
 	static final String UID_COLLISION = "Different policies share odrl:uid {} at {}; the entity fails closed";
 	static final String MISSING_COMPOSED = "Entity {} is composed of {}, which does not exist; it adds no policy";
@@ -89,7 +90,10 @@ public class PolicyResolver {
 		}
 		return Mono.defer(() -> {
 			// one index fetch per decision, a failed one included, however many of its nodes are contained
-			Walk walk = new Walk(id.toString(), compositionCache.index(Mono.defer(this::scanContainers)).cache());
+			// an empty index would skip every container's policy, so it fails closed like a failed one
+			Walk walk = new Walk(id.toString(), compositionCache.index(Mono.defer(this::scanContainers))
+					.switchIfEmpty(Mono.error(() -> new IllegalStateException(NO_INDEX)))
+					.cache());
 			PolicyCarriers.View root = policyCarriers.view(entity);
 			walk.carried.addAll(root.carried());
 			walk.unreadable.addAll(root.unreadable());

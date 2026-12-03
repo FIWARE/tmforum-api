@@ -37,6 +37,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -60,6 +61,7 @@ class CompositionCacheIndexTest {
 	private static final ContainerIndex INDEX = index("stamp-a");
 	private static final ContainerIndex OTHER_INDEX = index("stamp-b");
 	private static final String LOAD_FAILURE = "broker down";
+	private static final String CACHE_DOWN = "cache down";
 	private static final int CALLERS = 3;
 	private static final Duration VERIFY_TIMEOUT = Duration.ofSeconds(5);
 	private static final Duration TICK = Duration.ofMillis(1);
@@ -336,6 +338,44 @@ class CompositionCacheIndexTest {
 
 		assertEquals(OTHER_INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
 		assertEquals(2, loads.get());
+	}
+
+	static Stream<Arguments> brokenCaches() {
+		IllegalStateException down = new IllegalStateException(CACHE_DOWN);
+		Consumer<AsyncCache<Object>> getFails = broken -> doReturn(CompletableFuture.failedFuture(down))
+				.when(broken).get(any(), any(Class.class));
+		Consumer<AsyncCache<Object>> getThrows = broken -> doThrow(down).when(broken).get(any(), any(Class.class));
+		Consumer<AsyncCache<Object>> putFails = broken -> doReturn(CompletableFuture.failedFuture(down))
+				.when(broken).put(any(), any());
+		return Stream.of(
+				Arguments.of("get fails", getFails),
+				Arguments.of("get throws", getThrows),
+				Arguments.of("get and put fail", getFails.andThen(putFails)));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("brokenCaches")
+	void aBrokenCacheLoadsTheIndexOnceAndServesTheLocalCopy(String name, Consumer<AsyncCache<Object>> breakage) {
+		breakage.accept(asyncCache);
+
+		for (int call = 0; call < CALLERS; call++) {
+			assertEquals(INDEX, start(INDEX_READ, Mono.just(call == 0 ? INDEX : OTHER_INDEX)).join());
+		}
+		assertEquals(1, loads.get(), "A failed stamp read keeps the local copy instead of scanning again.");
+	}
+
+	@Test
+	void aFailedStampReadKeepsTheLocalCopyUntilAContainerWrite() {
+		start(INDEX_READ, Mono.just(INDEX)).join();
+		doReturn(CompletableFuture.failedFuture(new IllegalStateException(CACHE_DOWN)))
+				.when(asyncCache).get(any(), any(Class.class));
+
+		assertEquals(INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
+		assertEquals(1, loads.get());
+
+		evict(CATALOG_ID);
+		assertEquals(OTHER_INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
+		assertEquals(2, loads.get(), "This process's container write clears the copy, whatever the cache.");
 	}
 
 	@Test

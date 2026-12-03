@@ -26,8 +26,8 @@ import java.util.function.Supplier;
 /**
  * The {@value #CACHE_NAME} cache of {@link PolicyResolver}'s walk: one {@link CompositionNode} per composed entity id
  * and the {@link ContainerIndex}, bounded by {@code decision-ttl}. Eager, so a deployment without the cache fails at
- * startup. Every cache failure is logged and treated as a miss, never as an error. Concurrent misses of one key share
- * one load. As an {@link EntityChangeListener} it evicts what a write this process commits can make stale (see
+ * startup. Every cache failure is logged and treated as a miss, never as an error; a failed stamp read keeps the local
+ * index copy instead. Concurrent misses of one key share one load. As an {@link EntityChangeListener} it evicts what a write this process commits can make stale (see
  * {@link #evict(String)}), and a load that overlaps such a write is not stored; a write in another process is only seen
  * through a shared Redis, else after the TTL.
  */
@@ -84,8 +84,8 @@ public class CompositionCache implements EntityChangeListener {
 
 	/**
 	 * The cached container index, else {@code load}'s, which is stored like a node. A warm read costs one read of the
-	 * small stamp entry. Within {@link #INDEX_FAILURE_RETRY_INTERVAL} of a failed load no load starts: it errors unless
-	 * another process stored an index meanwhile.
+	 * small stamp entry; when that read fails, the local copy is served. Within {@link #INDEX_FAILURE_RETRY_INTERVAL} of
+	 * a failed load no load starts: it errors unless another process stored an index meanwhile.
 	 */
 	public Mono<ContainerIndex> index(Mono<ContainerIndex> load) {
 		return cachedStamp().flatMap(stamp -> localMatching(stamp).map(Mono::just)
@@ -158,8 +158,8 @@ public class CompositionCache implements EntityChangeListener {
 	}
 
 	// concurrent rebuilds can leave the stamp naming another index; every process would then miss it on each read
-	private Mono<Void> repairStamp(InFlight<ContainerIndex> entry, ContainerIndex found, Optional<String> stamp) {
-		if (found.stamp() == null || stamp.filter(found.stamp()::equals).isPresent()) {
+	private Mono<Void> repairStamp(InFlight<ContainerIndex> entry, ContainerIndex found, StampRead stamp) {
+		if (stamp.failed() || found.stamp() == null || stamp.value().filter(found.stamp()::equals).isPresent()) {
 			return Mono.empty();
 		}
 		return guardedPut(entry, CONTAINER_INDEX_STAMP_KEY, found.stamp());
@@ -190,13 +190,21 @@ public class CompositionCache implements EntityChangeListener {
 		}
 	}
 
-	private Optional<ContainerIndex> localMatching(Optional<String> stamp) {
+	// an unreadable stamp keeps the local copy: another process's invalidation cannot arrive through a broken cache,
+	// and this process's own container writes clear the copy, so rebuilding on every decision would only add scans
+	private Optional<ContainerIndex> localMatching(StampRead stamp) {
 		ContainerIndex local = localIndex.get();
-		return local != null && stamp.filter(local.stamp()::equals).isPresent() ? Optional.of(local) : Optional.empty();
+		return local != null && (stamp.failed() || stamp.value().filter(local.stamp()::equals).isPresent())
+				? Optional.of(local) : Optional.empty();
 	}
 
-	private Mono<Optional<String>> cachedStamp() {
-		return cached(CONTAINER_INDEX_STAMP_KEY, String.class).map(Optional::of).defaultIfEmpty(Optional.empty());
+	private Mono<StampRead> cachedStamp() {
+		return Mono.defer(() -> Mono.fromFuture(cache.get(CONTAINER_INDEX_STAMP_KEY, String.class)))
+				.map(StampRead::read)
+				.onErrorResume(error -> {
+					logReadFailure(CONTAINER_INDEX_STAMP_KEY, error);
+					return Mono.just(StampRead.FAILED);
+				});
 	}
 
 	/**
@@ -231,10 +239,13 @@ public class CompositionCache implements EntityChangeListener {
 		return Mono.defer(() -> Mono.fromFuture(cache.get(key, type)))
 				.flatMap(Mono::justOrEmpty)
 				.onErrorResume(error -> {
-					log.warn("Reading {} from the {} cache failed, reading it from storage: {}", key, CACHE_NAME,
-							error.toString());
+					logReadFailure(key, error);
 					return Mono.empty();
 				});
+	}
+
+	private static void logReadFailure(String key, Throwable error) {
+		log.warn("Reading {} from the {} cache failed, reading it from storage: {}", key, CACHE_NAME, error.toString());
 	}
 
 	private Mono<Void> put(String key, Object value) {
@@ -254,6 +265,16 @@ public class CompositionCache implements EntityChangeListener {
 					return Mono.empty();
 				})
 				.then();
+	}
+
+	/** The stamp entry as read: its value, or {@code failed} when the cache could not be read, unlike a missing entry. */
+	private record StampRead(Optional<String> value, boolean failed) {
+
+		private static final StampRead FAILED = new StampRead(Optional.empty(), true);
+
+		private static StampRead read(Optional<String> value) {
+			return new StampRead(value, false);
+		}
 	}
 
 	/** One read in flight: the generation it started under, whether a write has made it stale, and its result. */
