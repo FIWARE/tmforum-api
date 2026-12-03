@@ -185,9 +185,19 @@ public class AccessPolicyPaginationIT extends AbstractApiIT {
 
 	@AfterParameterizedClassInvocation
 	static void stop() {
-		httpClient.close();
-		server.stop();
-		context.close();
+		// null-guarded and reset, so a failed start() reports only its own cause and never re-closes the last invocation
+		if (httpClient != null) {
+			httpClient.close();
+			httpClient = null;
+		}
+		if (server != null) {
+			server.stop();
+			server = null;
+		}
+		if (context != null) {
+			context.close();
+			context = null;
+		}
 	}
 
 	@Override
@@ -389,15 +399,18 @@ public class AccessPolicyPaginationIT extends AbstractApiIT {
 
 	private static void createFixture() {
 		context.getBean(TestEntityCleaner.class).deleteAll(ProductOffering.TYPE_PRODUCT_OFFERING);
-		allIds = new ArrayList<>();
-		deniedToB = new HashSet<>();
+		List<String> created = new ArrayList<>();
+		Set<String> denied = new HashSet<>();
 		for (int i = 0; i < OFFERING_COUNT; i++) {
 			String id = createOffering(i);
-			allIds.add(id);
+			created.add(id);
 			if (DENIED_SLOTS.contains(i % FIXTURE_CYCLE)) {
-				deniedToB.add(id);
+				denied.add(id);
 			}
 		}
+		// published only once complete, so a failed creation is retried by the next invocation
+		allIds = created;
+		deniedToB = denied;
 	}
 
 	private static String createOffering(int index) {
