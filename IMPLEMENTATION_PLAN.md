@@ -2,13 +2,28 @@
 
 ## Overview
 `Catalog` and `Category` carry their own ODRL `accessPolicy` as a top-level extension property (`@schemaLocation` →
-`Entity.additionalProperties`). Nothing is registered at the PDP; the policy goes to `/validate` with the entity like
-every other carried policy. An offering inherits (union, never override) the policies of its categories, their parent
-categories, and every `Catalog` that lists one of those categories. That last link is a reverse lookup, cached in
-`policy-compositions`. Behind `access-policy.derive-catalog-visibility` (default `false`), a catalog with no policy of
-its own is hidden when none of its offerings is visible to the subject. The storage reads this costs are counted in tests.
+`Entity.additionalProperties`). The policy goes to `/validate` together with the entity, like every other carried
+policy. An offering inherits the policies of its categories, of their parent categories, and of every `Catalog` that
+lists one of those categories (union, never override). That last link is a reverse lookup, cached in
+`policy-compositions`. A catalog's or category's own visibility depends on its own policy only. There is no upward
+derivation from its offerings, and `access-policy.derive-catalog-visibility` is retired.
 
-Design decisions this plan fixes (from the analysis comment and the code):
+**This replaces the mechanism that TICKETS.md AP-14, ARCHITECTURE.md §3, DECISIONS.md and POLICY_EXAMPLES.md
+describe.** Those documents register catalog and category policies at the PDP and match them by `odrl:target` id. The
+owner decided against that in the review of PR #3: nothing is registered at the PDP, and every policy stays in the
+TMForum entity. The code agrees. `PolicyDecisionPoint` only calls `/validate` with the policy in the request, so it has
+no way to look a policy up by target, and target matching would need a new PDP contract. TMF620 gives `Catalog` and
+`Category` no characteristic array, so the policy rides on the entity as an `@schemaLocation` extension, which needs
+no TMF620 change. That closes the ticket's risk: no schema proposal is needed. Step 8 rewrites those documents.
+
+Design decisions this plan fixes (from the owner's answers on PR #3 and the code):
+* **No PDP registration.** Catalog and category policies are read from the entity, never from the PDP.
+* **An offering's catalogs.** Every catalog connected to the offering through one of its categories (or a parent of
+  one) is "the offering's catalog". There can be several, and their policies are a union.
+* **The API extracts the links.** The TMForum API finds the categories and catalogs of an offering (forward walk plus
+  reverse lookup) and sends their policies. The PDP/PAP is not asked to resolve them.
+* **No upward rule.** A catalog is visible unless its own policy (or, without one, `default-decision`) prevents it.
+  Each offering's visibility depends on its own policies and inherited ones. An empty catalog stays visible.
 * **Where the classes live.** `ProductOfferingPolicyCarrier` is in `product-shared-models`, so every module that uses
   product models governs offerings (and AP-16 will decide them in ordering/quote). To give the same answer on every
   path (UC-4), those modules also need the `Catalog` class and its carrier. `Catalog` therefore moves to
@@ -21,9 +36,6 @@ Design decisions this plan fixes (from the analysis comment and the code):
   `resource` (the offering), exactly like AP-11 composed policies. There is no `resource.catalog` field.
 * **Depth.** Category parent chains count toward `PolicyResolver.MAX_COMPOSITION_DEPTH`. It is raised from 4 to 8, so
   a realistic category tree does not fail closed. A deeper chain still fails closed.
-* **Upward rule scope.** Only offerings whose `category` is one of the catalog's **direct** categories count. If a
-  catalog's offerings all sit in subcategories, it is hidden under `true`. This fails closed and is documented as a
-  known deviation.
 
 ## Steps
 
@@ -86,7 +98,9 @@ fail-open window.
   create succeeded, before the event is fired. Take the id the same way the publishers/repositories already do for
   the entity (e.g. `EntityWithId.getId()`). An entity without an id notifies nothing.
 * `access-policy/.../PolicyEnforcingEntityRepository.createDomainEntity` evicts like `updateDomainEntity` does. That
-  is the path for direct `EntityRepository` writers.
+  is the path for direct `EntityRepository` writers. `EntityWithId` is in `common`, out of `access-policy`'s reach, so
+  it takes the id from `PolicyCarriers.idOf(entity)`. An ungoverned type, or an unusable id, evicts nothing: only
+  governed entities have cached nodes, and a catalog is governed.
 * `CompositionCache` is the only listener today (`grep "implements.*EntityChangeListener"`), and evicting on create is
   harmless.
 * Tests: extend `DirectEntityEventPublisherTest` and `OutboxEntityEventPublisherTest` (create notifies once, a failed
@@ -116,46 +130,37 @@ fail-open window.
 * Caching the lookup: store its result in `policy-compositions` under the key `containedBy:<id>` as a `CompositionNode`
   with no carried policies and the containers as `composedOf` references. That way no new cache needs to be
   configured in the 21 modules' yaml files, and the Redis codec keeps working. Name the key prefix as a constant.
-  `CompositionCache.entityChanged(id)`: if `id`'s NGSI-LD type segment is in
-  `PolicyCarriers.containerEntityTypes()`, then `invalidateAll` (catalog writes are rare and change membership of any
-  category), else `evict(id)` as today. Failures stay logged misses.
+* The type check lives in `CompositionCache.evict(String id)` itself, the one method both write paths reach:
+  `entityChanged` (API writes through an `EntityEventPublisher`) delegates to it, and so do
+  `PolicyEnforcingEntityRepository`'s `create`/`update`/`deleteDomainEntity` (direct writers). If `id`'s NGSI-LD type
+  segment is in `PolicyCarriers.containerEntityTypes()`, `evict` runs `invalidateAll` (catalog writes are rare and
+  change the containers of any category). Any other id is evicted alone, as today. Failures stay logged misses.
+  `CompositionCache` gets `PolicyCarriers` injected for this.
 * Tests: `PolicyResolverTest` (an offering inherits its catalog's policy through a category and a parent category, two
   catalogs are a union, an over-limit result or a failing query is unreadable, a uid collision between offering and
-  catalog fails closed, the cached lookup is reused), `CompositionCacheTest` (a catalog id invalidates all, any other
-  id evicts one), and `CategoryPolicyCarrierTest` (query shape).
+  catalog fails closed, the cached lookup is reused), `CompositionCacheTest` (parameterized: a catalog id invalidates
+  all through both `evict` and `entityChanged`, any other id evicts one), `CategoryPolicyCarrierTest` (query shape),
+  and `PolicyEnforcingEntityRepositoryTest` (parameterized over create/update/delete of a catalog through the
+  decorator: a cached `containedBy:<categoryId>` entry is gone afterwards).
 * Acceptance: an offering without a policy, in a category listed by a catalog whose policy denies the subject, answers
   `404` by id and is absent from `/productOffering` lists. The catalog's policy is sent to the PDP with the offering
   as `resource`.
 
-### Step 6: Upward derivation behind `derive-catalog-visibility`
-* SPI: `PolicyCarrier.contents(T entity)`, default `List.of()`, returns `List<ContainerQuery>`-shaped queries for the
-  entities `entity` contains. Reuse the record or add a sibling `ContentsQuery`, whichever reads better.
-  `CatalogPolicyCarrier.contents`: offerings (`ProductOffering.class`, its entity type) whose `category.id` is any of
-  the catalog's **direct** category ids. If there are none, the list is empty.
-* `PolicyEnforcingEntityRepository.decide(entity, type, id, subject)`: when
-  `properties.isDeriveCatalogVisibility()`, the resolved policies are empty (no own policy, nothing unreadable) and
-  `contents` is non-empty, it does not apply the default decision. Instead it probes:
-  * It pages the contents through the **delegate** (window `properties.getOverfetchFactor()`-sized, bounded by
-    `max-scan`), decides each item with `decide(...)` (each offering's own and inherited policies), and stops at the
-    first permit.
-  * Permit means visible, with a new `AccessDecision.Source.DERIVED`. No visible offering, or the budget running out,
-    means denied (`DERIVED`). The budget running out is logged.
-  * A catalog with its own policy is decided by that policy only.
-  * Offerings never look upward, so there is no recursion: the downward walk reads containers but never decides them.
-* With `false` (default), nothing here runs, so it adds no query.
-* Tests in `PolicyEnforcingEntityRepositoryTest`, parameterized over the flag, with a counting fake delegate:
-  * a catalog with a visible offering is shown under both values;
-  * a catalog with only hidden offerings is shown under `false` and hidden under `true`;
-  * a catalog with its own policy ignores the flag;
-  * an empty catalog is hidden under `true`.
-  Assert the **number of delegate `findEntities` calls the upward rule adds**: 0 under `false`, and ≥1 per candidate
-  catalog under `true`, with the exact figure for the fixture. Put the figure in the test name or its comment.
+### Step 6: Retire `derive-catalog-visibility`
+The owner ruled out the upward rule (PR #3 review): a catalog is visible unless its own policy prevents it, and each
+offering is decided by its own and inherited policies. The flag has no reader today, so this changes no behaviour.
+* `AccessPolicyProperties`: delete `deriveCatalogVisibility`.
+* `AccessPolicyConfigurationGuard`: drop its `TYPED_KEYS` entry and add
+  `removedKey("derive-catalog-visibility", CATALOG_VISIBILITY_HINT)` to `REMOVED_KEYS`. The hint says that a catalog's
+  visibility follows its own `accessPolicy` only, so a deployment that still sets the key fails at startup with that
+  reason instead of silently getting nothing.
+* Tests (`AccessPolicyPropertiesTest`): drop the `derive-catalog-visibility` binding case and add the key to the
+  parameterized removed-key cases next to `bypass-subjects` (both `true` and `false` fail the startup).
+* Remove the key from every `application*.yaml` and doc sample that sets it (`git grep derive-catalog-visibility`).
 
 ### Step 7: `AccessPolicyCatalogIT`
 `product-catalog/src/test/java/org/fiware/tmforum/productcatalog/AccessPolicyCatalogIT.java` runs on all storages
-like `AccessPolicyCompositionIT`. It is `@ParameterizedClass` over `derive-catalog-visibility` (`false`, `true`); follow
-`AccessPolicyPaginationIT`'s `@ParameterizedClass` + `@BeforeParameterizedClassInvocation` pattern for per-value
-properties.
+like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is none left).
 * Fixture (UC-3):
   * a "Partner Preview" catalog with an `accessPolicy` permitting only the partner identity (rules in
     `StubPolicyDecisionPoint`), listing category `preview`, with 2 offerings without a policy in that category;
@@ -167,25 +172,29 @@ properties.
   * Partner: lists and reads both catalogs and all 3 offerings.
   * Non-partner: the preview catalog is absent from `/catalog` and `404` by id. Its offerings are absent from
     `/productOffering` and `404` by id.
-  * The public catalog (empty for the non-partner) is visible under `false` and absent/`404` under `true`.
+  * Non-partner: the public catalog is listed and readable although none of its offerings is visible to them (no
+    upward rule). Its offering is absent and `404` by id.
   * A PATCH of the preview catalog's policy, and a newly created second catalog listing `public` with a denying
     policy, take effect at once. This covers the eviction from Steps 4 and 5.
-* Query count: a test-scoped `BeanCreatedEventListener<EntityRepository>` gated by a `test.record-adapter-reads`
-  property wraps only the `@StorageAdapter` bean and counts `findEntities` calls, the same pattern as
-  `productcatalog/storage/StatementRecorder`. Assert the extra calls a `/catalog` list costs under `true` versus
-  `false` (0 extra under `false`).
 * Acceptance: `mvn integration-test -pl product-catalog -Dit.test=AccessPolicyCatalogIT -DskipTests` passes for
   `-Dbroker=orion-ld`, `scorpio` and `postgresql`.
 
 ### Step 8: Design docs and context file
 * `doc/access-policies/TICKETS.md` AP-14: replace "registered at the PDP / target-id matching" with the carrier-based
-  design and the reverse lookup. Reverse the L772-774 note: catalog and category policies are composed in, and the
-  request still carries no `resource.catalog`. Record the risk outcome: no TMF620 schema change was needed, because
-  the policy is an extension.
-* `ARCHITECTURE.md`: close open question 3, update the `derive-catalog-visibility` row (cost per candidate catalog, with
-  the measured figure from Step 6/7), the composition section (category/catalog links, depth 8, `containedBy:` cache
-  keys, invalidate-all on catalog writes, create notifications), and the direct-categories-only known deviation.
-* `USE_CASES.md` UC-3 preconditions and `POLICY_EXAMPLES.md` "a catalog restricted to a named partner": the policy is
-  carried on the catalog as `accessPolicy` with `@schemaLocation`, not registered at the PDP.
-* `AGENTS.md`: the new carriers and SPI methods (`containedBy`, `containerEntityTypes`, `contents`) in the
-  `access-policy/` entry, and `EntityChangeListener` now firing on create.
+  design and the reverse lookup, citing the owner's decision. Reverse the note on L772-774: catalog and category
+  policies are composed in by the API, and the request still carries no `resource.catalog`. Replace the upward-rule
+  bullet, its acceptance criterion and the "parameterized over `derive-catalog-visibility`" test line with "a catalog's
+  visibility is its own policy's". Record the risk outcome: no TMF620 schema change was needed, because the policy is
+  an extension.
+* `ARCHITECTURE.md`: close open question 3, rewrite §"3 — on a catalog or category" and the `Catalog`, `Category` row
+  of the carrier table, drop the "Upward" bullet of "Derived visibility" and the `derive-catalog-visibility` rows of
+  the property table and the sample yaml. Update the composition section (category/catalog links, depth 8,
+  `containedBy:` cache keys, invalidate-all on catalog writes from both write paths, create notifications).
+* `DECISIONS.md`: record the decision (policy on the entity, no PDP registration, no upward rule) where it currently
+  says target-id matching.
+* `USE_CASES.md` UC-3: preconditions (the policy is carried on the catalog as `accessPolicy` with `@schemaLocation`),
+  replace the `derive-catalog-visibility` acceptance criterion with "an empty catalog stays visible", drop the open
+  point and the flag parameterization. `POLICY_EXAMPLES.md` "a catalog restricted to a named partner": same carrier
+  change, not registered at the PDP.
+* `AGENTS.md`: the new carriers and SPI methods (`containedBy`, `containerEntityTypes`) in the `access-policy/` entry,
+  `EntityChangeListener` now firing on create, and `derive-catalog-visibility` being a removed key.
