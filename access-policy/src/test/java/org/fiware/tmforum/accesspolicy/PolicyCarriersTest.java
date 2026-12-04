@@ -40,7 +40,8 @@ class PolicyCarriersTest {
 			"@context", "http://www.w3.org/ns/odrl.jsonld",
 			"odrl:uid", UID,
 			"permission", List.of(Map.of("action", "read", "dspace:scope", "catalog")));
-	private static final URI ENTITY_ID = URI.create("urn:ngsi-ld:governed:1");
+	private static final String GOVERNED_TYPE = "governed";
+	private static final URI ENTITY_ID = URI.create("urn:ngsi-ld:" + GOVERNED_TYPE + ":1");
 
 	static class Governed {
 	}
@@ -62,6 +63,11 @@ class PolicyCarriersTest {
 
 	/** Carries {@link #CATALOG_POLICY} and {@link #ENTITY_ID} on every instance of its type. */
 	record FixedCarrier<T>(Class<T> carriedType) implements PolicyCarrier<T> {
+
+		@Override
+		public Set<String> entityTypes() {
+			return Set.of(carriedType.getSimpleName());
+		}
 
 		@Override
 		public URI id(T entity) {
@@ -149,6 +155,11 @@ class PolicyCarriersTest {
 			}
 
 			@Override
+			public Set<String> entityTypes() {
+				return Set.of(GOVERNED_TYPE);
+			}
+
+			@Override
 			public List<CarriedPolicy> carriedPolicies(Governed entity) {
 				throw new IllegalStateException("broken walk");
 			}
@@ -181,6 +192,11 @@ class PolicyCarriersTest {
 		@Override
 		public Class<Governed> carriedType() {
 			return Governed.class;
+		}
+
+		@Override
+		public Set<String> entityTypes() {
+			return Set.of(GOVERNED_TYPE);
 		}
 
 		@Override

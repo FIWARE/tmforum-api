@@ -19,15 +19,15 @@ import java.util.Set;
 
 /**
  * Reads the policies a {@link ProductOffering} carries as {@code accessPolicy}/{@code contractPolicy} on its terms, and
- * its {@code productSpecification} as its composition. {@code ProductOfferingPrice.productOfferingTerm} is not read
- * (AP-01).
+ * its {@code productSpecification} and {@code category} entries as its composition.
+ * {@code ProductOfferingPrice.productOfferingTerm} is not read (AP-01).
  */
 @Singleton
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
 public class ProductOfferingPolicyCarrier implements PolicyCarrier<ProductOffering> {
 
-	/** The term extension holding the policy that governs catalog visibility. */
-	public static final String ACCESS_POLICY = "accessPolicy";
+	/** The term extension holding the visibility policy. */
+	public static final String ACCESS_POLICY = PolicyValues.ACCESS_POLICY;
 	/** The term extension holding the policy offered for contract negotiation. */
 	public static final String CONTRACT_POLICY = "contractPolicy";
 
@@ -43,6 +43,11 @@ public class ProductOfferingPolicyCarrier implements PolicyCarrier<ProductOfferi
 	@Override
 	public Class<ProductOffering> carriedType() {
 		return ProductOffering.class;
+	}
+
+	@Override
+	public Set<String> entityTypes() {
+		return IdHelper.entityTypesOf(carriedType());
 	}
 
 	@Override
@@ -80,11 +85,13 @@ public class ProductOfferingPolicyCarrier implements PolicyCarrier<ProductOfferi
 
 	@Override
 	public List<ComposedReference> composedOf(ProductOffering entity) {
+		List<ComposedReference> composed = new ArrayList<>();
 		ProductSpecificationRef specification = entity.getProductSpecification();
-		if (specification == null) {
-			return List.of();
+		if (specification != null) {
+			composed.add(new ComposedReference(Objects.toString(specification.getId(), null),
+					ProductSpecification.class));
 		}
-		return List.of(new ComposedReference(Objects.toString(specification.getId(), null),
-				ProductSpecification.class));
+		composed.addAll(OwnAccessPolicyCarrier.links(entity.getCategory(), CategoryRef::getId, Category.class));
+		return composed;
 	}
 }

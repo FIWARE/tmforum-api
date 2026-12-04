@@ -56,9 +56,6 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("default-decision",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDefaultDecision,
 						Decision.ALLOW),
-				Arguments.of("derive-catalog-visibility",
-						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isDeriveCatalogVisibility,
-						false),
 				Arguments.of("total-count",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getTotalCount,
 						TotalCount.EXACT),
@@ -72,6 +69,11 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxConcurrentLists, 32),
 				Arguments.of("max-concurrent-lists-per-subject", (Function<AccessPolicyProperties, Object>)
 						AccessPolicyProperties::getMaxConcurrentListsPerSubject, 4),
+				Arguments.of("max-container-scan",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxContainerScan, 5000),
+				Arguments.of("index-load-timeout",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getIndexLoadTimeout,
+						Duration.ofSeconds(60)),
 				Arguments.of("decision-ttl",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDecisionTtl,
 						Duration.ofSeconds(60)),
@@ -142,6 +144,11 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxConcurrentLists, 4),
 				Arguments.of("max-concurrent-lists-per-subject", "2", (Function<AccessPolicyProperties, Object>)
 						AccessPolicyProperties::getMaxConcurrentListsPerSubject, 2),
+				Arguments.of("max-container-scan", "50",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxContainerScan, 50),
+				Arguments.of("index-load-timeout", "3m",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getIndexLoadTimeout,
+						Duration.ofMinutes(3)),
 				Arguments.of("decision-ttl", "30s",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDecisionTtl,
 						Duration.ofSeconds(30)),
@@ -194,6 +201,7 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("total-count"), "approximate"), "total-count"),
 				Arguments.of(Map.of(key("decision-ttl"), "60"), "decision-ttl"),
 				Arguments.of(Map.of(key("pdp.timeout"), "2"), "pdp.timeout"),
+				Arguments.of(Map.of(key("index-load-timeout"), "60"), "index-load-timeout"),
 				Arguments.of(Map.of(key("decision-ttl"), 60), "decision-ttl"),
 				Arguments.of(Map.of(key("pdp.timeout"), 2), "pdp.timeout"),
 				Arguments.of(Map.of(key("fail-open"), 1), "fail-open"),
@@ -204,6 +212,7 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("max-concurrent-lists"), "many"), "max-concurrent-lists"),
 				Arguments.of(Map.of(key("max-concurrent-lists-per-subject"), "many"),
 						"max-concurrent-lists-per-subject"),
+				Arguments.of(Map.of(key("max-container-scan"), "many"), "max-container-scan"),
 				Arguments.of(Map.of(key("enabled"), "false", key("decision-ttl"), "60"), "decision-ttl")));
 	}
 
@@ -224,36 +233,47 @@ class AccessPolicyPropertiesTest {
 				String.format("The guard should reject %s, but the failure was: %s", rejectedKey, thrown));
 	}
 
-	private static final String REMOVED_KEY_MESSAGE = "the PDP now decides it";
+	private static final String PDP_DECIDES = "was removed, the PDP now decides it";
+	private static final String NO_UPWARD_RULE = "was removed, no rule derives it any more; a catalog's visibility "
+			+ "follows its own accessPolicy only";
+
+	private record RemovedKey(String suffix, Object value, String reason) {
+	}
 
 	private static Stream<Arguments> removedKeys() {
-		Map<String, Object> removed = Map.of(
-				"owner-exempt", "true",
-				"anonymous-decision", "allow",
-				"bypass-unauthenticated", "true",
-				"bypass-roles", List.of("admin"),
-				"bypass-subjects", List.of("did:web:connector.example.org"));
-		return removed.entrySet().stream().flatMap(entry -> {
+		List<RemovedKey> removed = List.of(
+				new RemovedKey("owner-exempt", "true", PDP_DECIDES),
+				new RemovedKey("anonymous-decision", "allow", PDP_DECIDES),
+				new RemovedKey("bypass-unauthenticated", "true", PDP_DECIDES),
+				new RemovedKey("bypass-roles", List.of("admin"), PDP_DECIDES),
+				new RemovedKey("bypass-subjects", List.of("did:web:connector.example.org"), PDP_DECIDES),
+				new RemovedKey("derive-catalog-visibility", "true", NO_UPWARD_RULE),
+				new RemovedKey("derive-catalog-visibility", "false", NO_UPWARD_RULE));
+		return removed.stream().flatMap(entry -> {
 			Map<String, Object> disabled = new HashMap<>(Map.of(key("enabled"), "false"));
 			Map<String, Object> enabled = enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL));
 			return Stream.of(disabled, enabled).map(configuration -> {
-				configuration.put(key(entry.getKey()), entry.getValue());
-				return Arguments.of(entry.getKey(), configuration.get(key("enabled")), configuration);
+				configuration.put(key(entry.suffix()), entry.value());
+				return Arguments.of(entry.suffix(), entry.value(), configuration.get(key("enabled")), entry.reason(),
+						configuration);
 			});
 		});
 	}
 
-	@DisplayName("A key AP-09 removed fails the startup and says the PDP decides now, whether enabled or not.")
-	@ParameterizedTest(name = "{0}, enabled {1}")
+	@DisplayName("A removed key fails the startup and names its own reason, whatever its value and whether enabled "
+			+ "or not.")
+	@ParameterizedTest(name = "{0}: {1}, enabled {2}")
 	@MethodSource("removedKeys")
-	void removedKeysFailStartup(String property, Object enabled, Map<String, Object> configuration) {
+	void removedKeysFailStartup(String property, Object value, Object enabled, String reason,
+			Map<String, Object> configuration) {
 		Throwable thrown = assertThrows(Throwable.class, () -> {
 			try (ApplicationContext context = withCaches(configuration)) {
 				context.getBean(AccessPolicyProperties.class);
 			}
 		}, String.format("A removed %s must fail the startup.", property));
-		assertTrue(guardRejected(thrown, key(property), REMOVED_KEY_MESSAGE),
-				String.format("The guard should reject %s as removed, but the failure was: %s", property, thrown));
+		assertTrue(guardRejected(thrown, key(property), reason),
+				String.format("The guard should reject %s with \"%s\", but the failure was: %s", property, reason,
+						thrown));
 	}
 
 	private static final String VALID_JWKS_URI = "https://keycloak.example.org/realms/test/protocol/openid-connect/certs";
@@ -345,10 +365,14 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("zero timeout", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
 						key("pdp.timeout"), "0s")), key("pdp.timeout")),
 				Arguments.of("negative timeout", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
-						key("pdp.timeout"), "PT-1S")), key("pdp.timeout")));
+						key("pdp.timeout"), "PT-1S")), key("pdp.timeout")),
+				Arguments.of("zero index load timeout", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
+						key("index-load-timeout"), "0s")), key("index-load-timeout")),
+				Arguments.of("negative index load timeout", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
+						key("index-load-timeout"), "PT-1S")), key("index-load-timeout")));
 	}
 
-	@DisplayName("An enabled access control needs exactly one absolute http(s) PDP endpoint, a path and a positive timeout.")
+	@DisplayName("An enabled access control needs exactly one absolute http(s) PDP endpoint, a path and positive timeouts.")
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("invalidPdpEndpoints")
 	void invalidPdpEndpointFailsStartup(String name, Map<String, Object> configuration, String rejectedKey) {

@@ -9,8 +9,10 @@ import java.util.stream.Stream;
 /**
  * The policies an entity carries at one scope, keyed by {@code odrl:uid} in carried order, plus the ones that could
  * not be read. Not empty while anything is unreadable, so such an entity is never served unchecked.
+ * {@code containerHeldOnly}: every policy came over a link a container holds, which the entity never agreed to.
  */
-public record ResolvedPolicies(Map<String, Map<String, Object>> policies, List<UnreadablePolicy> unreadable) {
+public record ResolvedPolicies(Map<String, Map<String, Object>> policies, List<UnreadablePolicy> unreadable,
+		boolean containerHeldOnly) {
 
 	public static final ResolvedPolicies NONE = new ResolvedPolicies(Map.of(), List.of());
 
@@ -19,13 +21,22 @@ public record ResolvedPolicies(Map<String, Map<String, Object>> policies, List<U
 		unreadable = List.copyOf(unreadable);
 	}
 
+	public ResolvedPolicies(Map<String, Map<String, Object>> policies, List<UnreadablePolicy> unreadable) {
+		this(policies, unreadable, false);
+	}
+
 	static ResolvedPolicies unreadable(UnreadablePolicy policy) {
 		return new ResolvedPolicies(Map.of(), List.of(policy));
 	}
 
 	ResolvedPolicies withUnreadable(List<UnreadablePolicy> more) {
 		return more.isEmpty() ? this
-				: new ResolvedPolicies(policies, Stream.concat(unreadable.stream(), more.stream()).toList());
+				: new ResolvedPolicies(policies, Stream.concat(unreadable.stream(), more.stream()).toList(),
+						containerHeldOnly);
+	}
+
+	ResolvedPolicies asContainerHeldOnly() {
+		return new ResolvedPolicies(policies, unreadable, true);
 	}
 
 	public boolean isEmpty() {

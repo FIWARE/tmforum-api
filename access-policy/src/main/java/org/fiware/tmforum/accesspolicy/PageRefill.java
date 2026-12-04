@@ -2,6 +2,7 @@ package org.fiware.tmforum.accesspolicy;
 
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
 import org.fiware.tmforum.storage.PagedResult;
+import reactor.core.Exceptions;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -83,7 +84,9 @@ final class PageRefill {
 	/** The items {@code admit} accepts, decided {@link #DECISION_CONCURRENCY} at a time and kept in their order. */
 	static <T> Flux<T> admitted(Iterable<T> items, Function<T, Mono<Boolean>> admit) {
 		return Flux.fromIterable(items).flatMapSequential(
-				item -> admit.apply(item).filter(Boolean::booleanValue).map(admitted -> item), DECISION_CONCURRENCY);
+				item -> admit.apply(item).filter(Boolean::booleanValue).map(admitted -> item), DECISION_CONCURRENCY)
+				// decisions failing together arrive combined; keep the first, so it still maps to its status
+				.onErrorMap(Exceptions::isMultiple, error -> Exceptions.unwrapMultiple(error).getFirst());
 	}
 
 	/** The mutable state of one subscription; signals are serial, so no field is shared across threads at once. */

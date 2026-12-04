@@ -8,6 +8,7 @@
 - [Why at the storage port](#why-at-the-storage-port)
 - [The decision model](#the-decision-model)
 - [Where a provider writes a policy](#where-a-provider-writes-a-policy)
+- [How inherited policies are found](#how-inherited-policies-are-found)
 - [Components](#components)
 - [Identity: who is calling](#identity-who-is-calling)
 - [The PDP contract](#the-pdp-contract)
@@ -113,7 +114,7 @@ is injected directly as it is today.
 |---|---|---|
 | `ProductOffering` | `product-catalog` | its own `productOfferingTerm` policies, plus those of its `ProductSpecification` and that spec's `ServiceSpecification`s |
 | `ProductSpecification`, `ServiceSpecification` | `product-catalog`, `service-catalog` | their own `authorizationPolicy` characteristics |
-| `Catalog`, `Category` | `product-catalog` | a policy targeting them by id, plus the derived rules below |
+| `Catalog`, `Category` | `product-catalog` (carriers in `product-shared-models`) | their own top-level `accessPolicy` extension; a category also inherits from its parent categories and every catalog listing it |
 | `ProductOrder`, `Quote`, `Agreement`, `Product` | ordering, quote, agreement, inventory | party scoping, not offering policies — see [Open questions](#open-questions) |
 
 Every other entity type is ungoverned: the decorator short-circuits on type before anything else, so
@@ -137,12 +138,12 @@ once is evaluated the same way on both paths ([C6](./ANALYSIS.md#constraints-tha
 The PDP additionally receives `protocol: "tmf"`, so a policy that genuinely needs to differentiate
 can, while one that does not — almost all of them — does not have to.
 
-**Derived visibility**, so a provider does not restate a policy on every related entity:
-
-* **Downward:** an offering is visible only if its `Catalog` and `Category` are. A restricted catalog
-  hides its contents with no policy on the contents.
-* **Upward:** a `Catalog` or `Category` with no policy of its own is visible if at least one of its
-  offerings is visible to the subject. Off by default — it costs an extra query per candidate.
+**Derived visibility**, so a provider does not restate a policy on every related entity, runs
+downwards only: an offering inherits the policies of its categories and of every catalog listing one
+of them, and a category those of its parents and catalogs. A restricted catalog hides its contents
+with no policy on the contents. There is no upward rule: a catalog is visible unless its own policy
+(or, without one, `default-decision`) prevents it, so an empty catalog stays visible
+([AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carry)).
 
 ## Where a provider writes a policy
 
@@ -162,27 +163,125 @@ rejects it with `400` ([AP-01 finding](./AP-01_FINDINGS.md#what-a-provider-must-
 existing meaning elsewhere in the ecosystem (a data-plane policy applied after an order completes)
 and is ignored here. That is what makes the feature additive rather than a migration.
 
-**3 — on a catalog or category.** TMF620 gives neither a characteristic array. Rather than extend
-the schema, the decorator also matches policies registered at the PDP whose `odrl:target` names the
-entity by id. See [POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#a-catalog-restricted-to-a-named-partner).
+**3 — on a catalog or category**, as a top-level `accessPolicy` extension. TMF620 gives neither a
+characteristic array, so the entity names a `@schemaLocation` that admits `accessPolicy` and the
+policy is stored in `Entity.additionalProperties`. No TMF620 change is needed, and nothing is
+registered at the PDP: `CatalogPolicyCarrier` and `CategoryPolicyCarrier` read it from the entity
+like every other carried policy. A `contractPolicy` there is not read. The policy governs the
+catalog or category itself and everything inheriting from it (see the composition below). See
+[POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#a-catalog-restricted-to-a-named-partner).
 
 **4 — a deployment default**, for entities no policy resolves for. See
 [Defaults](#defaults-and-failure-modes).
 
 Policies **union, never override**: the effective policy set of an offering is the union over the
-offering, its specification and that specification's services, keyed by `odrl:uid`. Two different
-policies claiming one uid is an error, not a silent pick.
+offering, its specification and that specification's services, its categories, their parent
+categories and every catalog listing one of them, keyed by `odrl:uid`. A category's set is its own,
+its parents' and its catalogs'; a catalog's is its own. Two different policies claiming one uid is
+an error, not a silent pick.
 
 How `PolicyResolver` builds it: each carrier lists the entities its type is composed of through
-`PolicyCarrier#composedOf` (`ComposedReference(id, type)`, direct references only, no storage read).
-The walk reads each governed reference through the `@StorageAdapter` delegate, depth-first and
-skipping ids it already visited, so cycles and diamonds end. It then runs **one**
+`PolicyCarrier#composedOf` (`ComposedReference(id, type)`, direct references only, no storage read):
+an offering its `productSpecification` and its `category` entries, a category its `parentId`.
+The walk reads each governed reference through the `@StorageAdapter` delegate, breadth-first and
+skipping ids it already visited, so cycles and diamonds end, and an entity is first reached at its
+shortest distance: a longer path to it cannot push it, or what lies above it, past the depth limit. It then runs **one**
 `ScopedPolicyResolution.resolve` over the carried policies of every level. That pass collapses equal
 uids (compared as canonical JSON) and turns different bodies under one uid into a `CONFLICTING_UID`
 unreadable, logged at `ERROR`. A composed entity's locations are prefixed `<entity id>#<location>`,
 so the collision names both sources. The root's locations stay unprefixed. A reference deeper than
-`MAX_COMPOSITION_DEPTH` (4; today's chain uses 2) is not read and becomes an unreadable.
-Bundles (`bundledProductSpecification`, `bundledProductOffering`) are not walked.
+`MAX_COMPOSITION_DEPTH` (8 along the shortest path; each category parent hop and each container hop
+counts) is not read and becomes an unreadable. Bundles (`bundledProductSpecification`, `bundledProductOffering`) are not walked.
+
+See [How inherited policies are found](#how-inherited-policies-are-found).
+
+## How inherited policies are found
+
+**Links held by the container.** TMF620 lets a provider build the tree from either side, and a
+child only its container points at must not escape the container's policy. So a link counts from
+either side: `ProductOffering.category` or `Category.productOffering`, `Category.parentId` or the
+parent's `Category.subCategory`, and `Catalog.category`. A container carrier declares the types it
+lists (`PolicyCarrier#containedTypes`, static: a category lists offerings and categories, a catalog
+categories) and reports the links its entity holds (`PolicyCarrier#containedLinks`, from the entity
+only). `PolicyCarriers` derives `containerTypes()`, `isContained(type)` and `isContainerId(id)` from
+them. For every visited governed node whose type is contained, the root included, the walk looks its
+id up in the **container index** and visits each container found like a composed node: prefixed
+locations, cached under its own id, one depth level deeper, its own containers looked up in turn.
+The `visited` set dedups a container reached both forwards and through the index. A type no carrier
+contains (e.g. `ProductSpecification`) never loads the index, and one walk fetches it at most once.
+
+The index (`ContainerIndex(stamp, containersByChild)`, contained id → containers listing it) is
+built by scanning every container type **without a filter**. The obvious reverse query
+(`Category` by `productOffering.id=<id>`) does not work on Orion-LD 1.9.0: a list of two or more
+elements never matches (`KnownDeviation.MULTI_ELEMENT_LIST_NEVER_MATCHES`), so a category listing two
+offerings would answer `[]` and they would escape its catalog's policy. The scan pages through
+`findEntities` with no query and no sort (both brokers ignore `orderBy`) and only collects container
+ids, since Orion-LD also leaves such lists out of a query's entities
+(`KnownDeviation.MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY`). Each container is then read by id, 16 at a
+time; its `containedLinks` go into the index and its node is seeded into the cache before the index
+is stored, so the walk does not read it again. A read that fails fails the load, a container deleted
+since the scan adds no link.
+
+* **Limit.** More than `max-container-scan` containers fail the load. The scan first fetches the
+  first page of each container type and fails as soon as the sum of their `totalCount`s exceeds the
+  limit, so an over-limit deployment costs at most one call per container type.
+* **Completeness.** Unsorted offset paging can skip an entity between pages, and a skipped container
+  would let its children escape. Every page of a type must report the first page's non-null
+  `totalCount`, and paging stops once that many distinct ids were read (a count of 0 after the first
+  page), so no empty trailing page is requested. A short page before the count, more distinct ids
+  than it, a changed count (a container created or deleted mid-scan) or a null count fails the load;
+  the `ERROR` log names the type and both numbers, and for a null count `general.countHeader`.
+* **A failed load** caches nothing; every node that needed the index records an `UnreadablePolicy`,
+  so contained entities are denied, also under `fail-open: true`, since container writers can cause
+  it. A load fails, too, once it runs longer than `access-policy.index-load-timeout` (60 s). The failure is remembered
+  process-locally for `INDEX_FAILURE_RETRY_INTERVAL` (5 s), doubled with each further failure in a
+  row up to `INDEX_FAILURE_MAX_RETRY_INTERVAL` (60 s), so a broker too slow for the scan is not
+  rescanned every 5 s: within it no load starts (an index another process stored is still served). A
+  container-type write or a successful store clears it.
+* **One scan at a time.** Concurrent misses share one load, so a process runs at most one scan. A
+  catalog or category write during a scan cancels it once the old index is evicted, since its result
+  could not be stored; its callers then join one new scan, and only a second superseded scan fails
+  them. Each further write during that scan cancels it again, so a steady stream of container writes
+  replaces scans rather than stacking them.
+
+**Listed roots.** The same Orion-LD deviation strips the root of a list decision: an offering whose
+own `category` holds two ids reaches the decorator without them and would escape its categories in
+lists while being `404` by id. List decisions therefore go through `PolicyResolver.resolveListed`,
+which follows the listed entity's references and those of the root's stored node, read through
+`CompositionCache.node` like a composed node (cached under the root's id, evicted by its writes). A
+failing read is an unreadable at `<id>#storedComposition`; a root deleted since the list keeps its
+listed references. The stored node's policies count as the root's own, next to the listed entity's,
+so a policy in a dropped property list (two `productOfferingTerm`s) is not lost either; equal copies
+collapse. The PDP `resource` still comes from the listed entity. A storage whose
+`listsCompleteEntities()` is true (PostgreSQL) skips the read. A `get` uses `resolve`, since its
+entity was read by id.
+
+**Who may write a container.** A link held by the container needs no consent from the entity it
+names: `ReferenceValidationService` only checks that the target exists, and the API adds no
+ownership check. Who may write a catalog or category, and so list another party's entities, is not
+decided by this project: the access-policy layer only decides reads, and the PDP is never asked about
+a write. Restrict catalog and category writes in front of the API (gateway, identity layer). This
+was decided for [AP-14](./TICKETS.md#ap-14--catalog-and-category-policies). What such a write can do
+follows from the evaluation: through its `accessPolicy` a container decides over every offering and
+category it lists. A denying policy hides them. A reused `odrl:uid` with another body
+(`CONFLICTING_UID`) makes them unreadable, which hides them. A container can narrow the default
+decision but never widen it: when every policy that applies to an entity came over a link a
+container holds (`ResolvedPolicies.containerHeldOnly`), `default-decision: deny` still denies it
+without asking the PDP, so a permitting container policy cannot expose an offering that carries no
+policy of its own. A link the entity holds itself (an offering's `category`, a category's
+`parentId`, any `composedOf` link of its own) counts as its consent, and the policies reached
+through it replace the default as before. Every catalog or category
+write also makes every process rebuild the index, and more than `max-container-scan` containers, or
+container writes faster than a scan, make the index unreadable, which denies every contained entity.
+A failed or timed-out index load increments the counter
+`tmforum.access-policy.container-index.failures` (tag `cause`: `failed` or `timeout`) when a
+Micrometer registry is present, so an operator can alert on it.
+Because container writers can cause them, these unreadables are fail-closed: a failed or over-limit
+index, a uid collision that involves an inherited copy, and a depth overrun through a container deny
+even under `fail-open: true` (`UnreadablePolicy.failClosed`), so `fail-open` never lets a container
+write lift a restriction. Every deployment should therefore restrict catalog and category writes at
+the gateway.
+
 
 ## Components
 
@@ -200,19 +299,26 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
   Subject.java                         record Subject(String identity, Map<String,Object> claims, Instant expiresAt,
                                               String credentialFingerprint, String token); ANONYMOUS
   SubjectResolutionFilter.java         @Filter(MATCH_ALL_PATTERN), HttpServerFilter, Ordered
-  PolicyCarrier.java                   SPI: carriedType() + carriedPolicies(entity); default resolve(entity, scope)
+  PolicyCarrier.java                   SPI: carriedType(), entityTypes() (the NGSI-LD type segments of its ids;
+                                              eviction ignores any other id), id(entity), hasOwnType(entity, id),
+                                              carriedPolicies(entity); default composedOf(entity), containedTypes(),
+                                              containedLinks(entity), resolve(entity, scope)
   PolicyCarriers.java                  registry of the carrier beans; isGoverned(type) short-circuits ungoverned
                                               types, resolve(entity, scope) never throws
   PolicyScope.java                     enum CATALOG | CONTRACT_NEGOTIATION, the dspace:scope values evaluated here
   CarriedPolicy.java                   record CarriedPolicy(String location, Object value): one raw policy
   ResolvedPolicies.java                record ResolvedPolicies(Map<uid, policy> policies, List<UnreadablePolicy>
-                                              unreadable); NONE; isEmpty() only when both are empty
-  UnreadablePolicy.java                record UnreadablePolicy(String location, String policyUid, String reason);
-                                              decision(failOpen)
+                                              unreadable, boolean containerHeldOnly); NONE; isEmpty() only when both are
+                                              empty; containerHeldOnly: no policy came over a link the entity holds
+  UnreadablePolicy.java                record UnreadablePolicy(String location, String policyUid, String reason,
+                                              boolean failClosed); decision(failOpen), which failClosed
+                                              (container-derived unreadables) ignores
   ScopedPolicyResolution.java          validation, uid de-duplication and narrowing to the rules at one scope
-  PolicyResolver.java                  composition walk + derived visibility, over the *delegate* port
+  PolicyResolver.java                  composition walk, container index scan, resolveListed, over the *delegate* port
   ComposedReference.java               record ComposedReference(String id, Class<?> type): one composedOf entry
-  CompositionCache.java                cache `policy-compositions`: one walked node per composed entity id
+  ContainerIndex.java                  record ContainerIndex(String stamp, Map<contained id, containers>)
+  CompositionCache.java                cache `policy-compositions`: one walked node per composed entity id, plus the
+                                              container index and its stamp; single-flight, generation guard
   PolicyResourceView.java              SPI: viewedType() + view(entity), the TMF object GET returns; implemented in
                                               the API module serving the type
   PolicyResourceViews.java             registry of the view beans, same subclass lookup as PolicyCarriers
@@ -353,7 +459,9 @@ so the PAP resolves that id to the party's DID. This project does not, and must 
 would be the API deciding which party an entity belongs to.
 
 **Composed policies are forwarded the same way.** A policy inherited through the composition walk
-goes to the PDP with the entity being read (the offering), not the specification that carries it.
+goes to the PDP with the entity being read (the offering, or the category when a category is read),
+not the specification, category or catalog that carries it. The API finds the categories and
+catalogs and sends their policies; the request carries no `resource.catalog`.
 If it needs a party of the composed entity, such as admitting a specification's owner to its
 offerings, the PAP resolves it.
 
@@ -432,7 +540,9 @@ A PDP call that returns no verdict (timeout, error, unparsable answer) ends an e
 with `503` and `Retry-After`, unless `fail-open` is set. Such failures are never cached, so scanning on
 would cost one failing PDP call per entity and end in a misleading `400`.
 
-`max-scan` also bounds the renders and PDP calls of one request, and any caller,
+`max-scan` also bounds the renders and PDP calls of one request, and, on an NGSI-LD broker, the stored-node
+reads of `resolveListed` (one broker `get` per listed governed entity not yet in `policy-compositions`, so
+up to `max-scan` per list after every cache expiry). Any caller,
 anonymous included, can make a list spend it before the `400`. At most `max-concurrent-lists` decided
 lists run at once across all requests, and at most `max-concurrent-lists-per-subject` per identity
 (anonymous callers per client address), so one caller cannot take every slot. One more answers `503` with
@@ -536,7 +646,7 @@ to `enforce`. Each step is independently verifiable.
 | Cache | Key | Invalidation |
 |---|---|---|
 | decision | policy uid + subject identity + credential fingerprint (+ `type`, `id` and an entity digest, only for resource-constrained policies) | `min(token exp, decision-ttl)` |
-| composition walk | composed entity id (one node per entry) | TTL `decision-ttl`; evicted at once after an update or delete commits, by the API write path (both `EntityEventPublisher`s notify every `EntityChangeListener`, and `CompositionCache` is one) and by a direct `EntityRepository` write through the decorator. That reaches only this process's cache, so it is immediate in `all-in-one` or with one Redis shared by the modules; in the split deployment a `ServiceSpecification` written through `service-catalog` stays stale in product-catalog for up to the TTL. A walk that read the entity before the write committed can store the old node after the eviction; that node also lives until the TTL |
+| composition walk | composed entity id (one node per entry), plus `CONTAINER_INDEX_KEY` and `CONTAINER_INDEX_STAMP_KEY` | TTL `decision-ttl`; a catalog or category write drops its own node, the container index and its stamp; any other governed write drops its own id only. Evicted at once after a create, update or delete commits, by the API write path (both `EntityEventPublisher`s notify every `EntityChangeListener`, and `CompositionCache` is one) and by a direct `EntityRepository` write through the decorator. That reaches only this process's cache, so it is immediate in `all-in-one` or with one Redis shared by the modules; in the split deployment a `ServiceSpecification` written through `service-catalog` stays stale in product-catalog for up to the TTL. A load overlapping a write this process commits is marked stale and not stored (see "Stale stores"); a load overlapping a write committed in another process (shared Redis, split deployment) can still store the old node after that process's eviction, and that node lives until the TTL |
 | cursor memo | subject + query fingerprint | short TTL, size-bounded |
 | JWKS | issuer | standard refresh |
 
@@ -545,21 +655,85 @@ in the decision key matters: a subject presenting a different credential set is 
 for policy purposes, and keying on identity alone would let a weak presentation inherit a strong
 one's decision.
 
+**`CompositionCache`** keeps the nodes and the index in `policy-compositions`:
+
+* The index sits under one key, `CONTAINER_INDEX_KEY`, next to a tiny `CONTAINER_INDEX_STAMP_KEY`
+  holding its `stamp` (a UUID drawn per load). A process keeps a local copy of the index and reads
+  only the stamp per decision; a matching stamp serves the local copy, anything else (no copy, other
+  stamp, no stamp after another process's container write) reads or loads the index entry. A store
+  writes the index, then the stamp. Concurrent rebuilds can interleave the two `put`s, so a reader
+  that finds an index whose `stamp` differs from the stamp entry (or no stamp) rewrites the stamp.
+* **Single-flight.** One in-flight read per key (the index key or a node id). The in-flight map is
+  consulted before the cache, and an entry is removed only after its store has finished or been
+  skipped, so no interleaving starts a second load while the first result is on its way into the
+  cache. A failure or empty result reaches the callers already waiting and is not stored; a caller
+  that cancels does not cancel the load for the others.
+* **Eviction.** `evict(id)` is reached from both write paths: `entityChanged` (the API writes; both
+  `EntityEventPublisher`s notify every `EntityChangeListener` after a create, update or delete) and
+  the decorator's `create`/`update`/`deleteDomainEntity` (direct writers). A catalog or category id
+  drops `<id>`, the index, its stamp and the local copy: such a write changes the containers of
+  entities it does not name, but only the index holds containment, since a node holds its own
+  entity's policies and forward links only. Any other governed id evicts `<id>` only; an id of an
+  ungoverned type nothing, since no node of it is cached.
+* **Stale stores.** A catalog or category evict bumps a global generation and marks every in-flight
+  load stale; any other governed evict marks only that id's in-flight load. A load stores only if
+  it is not stale and the generation is unchanged, and checks again after the `put` (invalidating
+  the key if either moved). Its result still reaches the callers waiting on it. An offering or order
+  write therefore never discards an index scan. The guard covers this process's writes; a write in
+  another process can still be overtaken by an in-flight store here until the TTL.
+
+**Cost.** A cold index costs `max(1, ceil(catalogs / max-window)) + max(1, ceil(categories / max-window))`
+`findEntities` calls per process and TTL, whatever the page size, the decision concurrency (concurrent
+misses share one load) or the write traffic on other types. A rebuild also reads every container
+once by id (`catalogs + categories` `get`s, at most `max-container-scan`,
+`PolicyResolver.CONTAINER_READ_CONCURRENCY` in flight) and writes as many node entries; the walk then
+reads no container itself. Seeding puts every container's node into the cache, so its `maximumSize`
+(10000 in the in-memory profiles, twice the default `max-container-scan`) should stay well above the
+container count. At the default limit of 5000 and 16 `get`s in flight, a rebuild is about 313 rounds,
+which fits the default `index-load-timeout` (60 s) while a `get` takes under about 190 ms; raise the
+timeout with the limit or on a slower broker. A list decision on an NGSI-LD broker also
+reads its root's stored node, one `get` per listed governed entity not yet cached (a catalog or
+category root waits for the index instead, which seeded its node), and counts that node's policies as
+the root's own. Only Orion-LD needs that read (`MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY`), but Scorpio
+pays it too: one NGSI-LD adapter serves both brokers and cannot tell which one answers, and guessing
+wrong would fail open. PostgreSQL skips it, because its adapter lists complete entities
+(`EntityReadRepository.listsCompleteEntities()`). With `total-count: exact` a cold list can read up to
+`max-scan` such nodes. A catalog or category write
+keeps them, since it drops only the index and the written container's node. Counted in
+`ContainerQueryCountTest` for a page of 100 offerings in 3 categories of 1 catalog, with the storage
+answering asynchronously: cold, 2 index `findEntities`, 4 container `get`s and 100 root `get`s on top
+of the page itself, and one read of `CONTAINER_INDEX_KEY`; warm, 0 storage calls, one stamp read per
+decision and no index read; after a category update through the decorator, 2 + 4 once, and no root
+`get`.
+While the index cannot load, a process makes at most one attempt per retry interval (5 s, doubling
+with each further failure up to 60 s).
+A deployment with many containers and frequent container writes can lower `max-container-scan` to
+stop constant rebuilds: past the limit every contained offering and category is denied, also under
+`fail-open: true` (see [Defaults and failure modes](#defaults-and-failure-modes)).
 ## Defaults and failure modes
 
 | Setting | Default | Why |
 |---|---|---|
 | `enabled` | `false` | the feature is opt-in and its beans do not exist when off |
 | `default-decision` | `allow` | an entity no policy governs behaves as it does today; a deployment with no policies makes zero PDP calls |
-| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, both permit |
-| `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls, including the count `total-count: exact` computes on every page. A page that cannot be filled within it answers `400` instead of a short page, so raise it if clients page deep into large governed collections |
+| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, both permit, except the unreadables a catalog or category write can cause (see the failure-mode table) |
+| `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls, including the count `total-count: exact` computes on every page, and on an NGSI-LD broker the uncached stored-node reads (one `get` each) of a list. A page that cannot be filled within it answers `400` instead of a short page, so raise it if clients page deep into large governed collections |
 | `max-concurrent-lists` | `32` | bounds the decided lists in flight across all requests, so list work is at most about this × `max-scan`. One more answers `503` instead of queueing in `enforce`; `observe` returns its page undecided |
 | `max-concurrent-lists-per-subject` | `4` | bounds the decided lists in flight per identity, anonymous callers per client address, so one caller cannot take every slot of `max-concurrent-lists` |
 | `overfetch-factor` | `4` | each storage window is the remaining work × this, so a collection where most entities are hidden needs fewer round trips; higher values read more entities per request (still bounded by `max-scan`) |
 | `max-window` | `1000` | the largest page one storage call asks for. Orion-LD and Scorpio reject a `limit` above 1000, so keep it at or below that on a broker; PostgreSQL has no cap and can take more. Never applied below the client's `limit` |
 | `mode` | `enforce` | `observe` asks the PDP as `enforce` does for reads by id; for a list, only over the one page it returns (see [Scan budget and load bound](#scan-budget-and-load-bound-enforce-mode)), logs each would-be drop at `INFO` and filters nothing — how to measure a policy's impact before it bites |
-| `derive-catalog-visibility` | `false` | the upward rule costs an extra query |
+| `max-container-scan` | `5000` | the most catalogs and categories the container index may scan. More fail the index load, and every offering and category in a container is then denied (`404`), also under `fail-open: true`; the `ERROR` log names this property. Lower it where many containers meet frequent container writes. Raising it? Raise `micronaut.caches.policy-compositions.maximumSize` (in-memory profiles) above the number of catalogs plus categories, with room for the other governed entities, and `index-load-timeout` with it |
+| `index-load-timeout` | `60s` | how long one container index load may take, its scan and one `get` per container included. A slower load fails like a failed scan, so every offering and category in a container is denied (also under `fail-open: true`) until a load succeeds; the `ERROR` log names this property. The default fits 5000 containers at about 190 ms per `get` (`CONTAINER_READ_CONCURRENCY`, 16, in flight); raise it with `max-container-scan` or on a slow broker. Must be positive |
 | `total-count` | `exact` | What an enforced list of a governed type reports as its total. `exact`: the permitted count, so `X-Total-Count`, `last` and `206` are correct. To get it, **every page reads and decides the whole match set, up to `max-scan` entities**, so list latency grows with the collection, not with `limit`, and a PDP outage while counting fails the request with `503` (unless `fail-open` is set) even when the page was already full. It reports no total, as `omit` does, when the storage reports none, reports more than `max-scan`, or the collection grows past `max-scan` while it is counted. `omit`: no `X-Total-Count`, no `last`, always `200`, and each page reads only what it needs. Choose it when list latency matters more than a total. `upstream`: the storage's unfiltered total, which leaks the size of the hidden set, so an enabled deployment logs a `WARN` at startup. A page at or past the total answers `206` under `exact` and `upstream`, and `200` under `omit`. See *`X-Total-Count`* above. |
+
+With `enabled: true` on an NGSI-LD broker, `general.countHeader` must be set, and the broker must
+send that header: the container index checks every scan against the reported `totalCount`, and
+without it the index never loads, so every offering and category in a container would answer `404`
+(also under `fail-open: true`).
+`AccessPolicyCountHeaderGuard` (in `common`) fails the startup when the property is unset or blank.
+A broker that ignores the header is caught at read time by the index's null-count check. The
+PostgreSQL adapter always reports a total and needs nothing.
 
 A denied read answers **`404`**, never `403`: the existence of a restricted entity is itself
 information ([C7](./ANALYSIS.md#constraints-that-shape-any-solution)). A denied **order** answers
@@ -579,9 +753,13 @@ Failure modes that are not settings:
 | a governed entity cannot be rendered for the PDP (no `PolicyResourceView` for its type, or the view or mapper throws) | **deny**, whatever `fail-open` is; the PDP is not called | `ENTITY_UNRENDERABLE` |
 | a list page cannot be filled within `max-scan` storage entities and the match set continues | `400`, `ErrorDetails` asks the caller to narrow the filter or use a smaller offset or limit and does not name the budget; `WARN` log names path, offset, limit, budget | — |
 | more than `max-concurrent-lists`, or `max-concurrent-lists-per-subject` for one identity (or one anonymous client address), decided lists in flight | `503` with `Retry-After`; `WARN` log names the cap to raise | — |
+| the catalog/category container index cannot be loaded: more than `max-container-scan` catalogs and categories, a scan whose pages disagree with the broker's total count (also caused by a catalog or category created or deleted during the scan), or a storage error | every offering and category that a catalog or category could list is **denied**, whatever `fail-open` is; catalogs themselves are unaffected. The `ERROR` log starts with *The container index cannot be loaded*, names the cause and what to change. A load running longer than `index-load-timeout` fails too, with an `ERROR` of the same start that names that property. The load is retried after 5 s, doubling with each further failure up to 60 s, or at once after a catalog or category write | `UNREADABLE_POLICY` |
+| an offering or category sits more than `MAX_COMPOSITION_DEPTH` (8) hops below a catalog along its shortest path: an offering may sit at most 7 category levels below its catalog (8 links, counting the one to the catalog) | the levels past the limit add an unreadable policy, so the entity is **denied**, whatever `fail-open` is | `UNREADABLE_POLICY` |
+| different policies share an `odrl:uid`, and at least one of them is inherited | the entity is **denied**, whatever `fail-open` is. A collision among the entity's own policies is denied, or permitted with `fail-open: true` | `UNREADABLE_POLICY` |
 
-An unrenderable entity is a code defect, not an operator's policy, so `fail-open` does not apply to
-it; its own source keeps the audit from reporting a broken policy when the policy is fine.
+An unrenderable entity is a code defect, and the container-derived unreadables above are open to
+anyone who can write a catalog or category, not an operator's policy, so `fail-open` does not apply to
+them. An unrenderable entity's own source keeps the audit from reporting a broken policy when the policy is fine.
 
 Composed reads: a composed entity the delegate reports **missing** carries no restriction and adds
 nothing (one `WARN` naming the referring id and the reference). One it **cannot read** (a delegate
@@ -591,8 +769,9 @@ would lock everyone, the owner included, out of every specification and offering
 read, nobody could repair the dangling reference through the API either.
 
 There is no `owner-exempt`, `anonymous-decision`, `bypass-unauthenticated`, `bypass-roles` or
-`bypass-subjects` any more: they were removed by AP-09, and setting one fails the boot
-([Bypass](#bypass-no-caller-is-exempted-locally)).
+`bypass-subjects` any more (removed by AP-09, see [Bypass](#bypass-no-caller-is-exempted-locally)),
+and no `derive-catalog-visibility` (removed by [AP-14](./TICKETS.md#ap-14--catalog-and-category-policies): a catalog's visibility follows its own
+`accessPolicy` only). Setting any of them fails the boot.
 
 ## Audit
 
@@ -615,11 +794,12 @@ access-policy:
   enabled: false
   mode: enforce                 # enforce | observe
   default-decision: allow       # allow | deny
-  derive-catalog-visibility: false
   total-count: exact            # exact | omit | upstream
   max-scan: 2000                # storage entities one list request may read; a page needing more answers 400
   overfetch-factor: 4           # window = remaining work × this, so sparse collections need fewer round trips
   max-window: 1000              # largest storage page; Orion-LD and Scorpio reject a limit above 1000, PostgreSQL has no cap
+  max-container-scan: 5000      # catalogs + categories the container index may scan; more denies contained entities
+  index-load-timeout: 60s       # one container index load; raise it with max-container-scan
   max-concurrent-lists: 32      # decided lists in flight process-wide; one more answers 503
   max-concurrent-lists-per-subject: 4  # decided lists in flight per identity, anonymous counting as one
   decision-ttl: 60s             # a unit is mandatory, a unit-less value is silently dropped
@@ -647,7 +827,7 @@ of the TMForum model, not of a deployment.
 Following the project's conventions ([AGENTS.md](../../AGENTS.md)):
 
 * **Unit tests** (`*Test.java`, JUnit 5 + Mockito) for `PolicyResolver` (composition, uid collisions,
-  depth limits, derived visibility) and for the page-refill arithmetic, which is where the bugs will
+  depth limits, the container index) and for the page-refill arithmetic, which is where the bugs will
   be. Parameterized where the cases differ only in data — most of them do.
 * **Contract tests** for the decorator against the existing
   `AbstractEntityRepositoryContractTest` fixtures, asserting that with the feature off it is
@@ -694,11 +874,13 @@ Following the project's conventions ([AGENTS.md](../../AGENTS.md)):
    `customer-bill-management` therefore declare `resource-shared-models`, and
    `customer-bill-management` also declares `service-shared-models`. Without them the context fails
    with `NoClassDefFoundError`, only when the feature is on. `PolicyCarriersStartupTest` in
-   `party-role` and `customer-bill-management` guards this. The catalog types have no carrier yet;
-   see question 3.
-3. **Catalog and category policies** have no carrier in TMF620. Matching a PDP-registered policy by
-   target id avoids a schema change; whether that is enough is what
-   [UC-3](./USE_CASES.md#uc-3--a-private-catalog-for-a-named-partner) tests.
+   `party-role` and `customer-bill-management` guards this. `CatalogPolicyCarrier` and
+   `CategoryPolicyCarrier` live in `product-shared-models` too, and `Catalog` moved there (keeping
+   its package `productcatalog.domain`), so every module deciding offerings decides their catalogs.
+3. ~~**Catalog and category policies.**~~ Resolved by [AP-14](./TICKETS.md#ap-14--catalog-and-category-policies): the policy rides on the entity as a
+   top-level `accessPolicy` extension (`@schemaLocation`), no TMF620 change and no PDP registration
+   ([§ 3 — on a catalog or category](#where-a-provider-writes-a-policy),
+   [AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carry)).
 4. **Orders, quotes, agreements and inventory** are listed as "party scoping, not offering policies".
    That rule — a consumer sees their own orders, a provider sees orders against their offerings —
    needs stating precisely enough to implement, and it is not obvious it belongs in this feature.
@@ -708,3 +890,7 @@ Following the project's conventions ([AGENTS.md](../../AGENTS.md)):
 6. **Sorting.** `orderBy` is applied by the broker over the unfiltered set. Filtering afterwards
    preserves relative order, so a sorted filtered page is still correctly sorted — but this should be
    asserted in a test rather than assumed.
+7. **Who may list an entity in a container.** *Settled for [AP-14](./TICKETS.md#ap-14--catalog-and-category-policies):* a catalog or
+   category passes its policy to whatever it lists, and the API adds no ownership check
+   ([Who may write a container](#how-inherited-policies-are-found)). Who may write a container is not
+   defined by this project; restrict it in front of the API.

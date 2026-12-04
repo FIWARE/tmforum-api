@@ -44,8 +44,6 @@ import java.util.function.Supplier;
 public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	static final String ACTION_READ = "read";
-	private static final String NGSI_LD_ID_PREFIX = "urn:ngsi-ld:";
-	private static final char ID_SEPARATOR = ':';
 	private static final String ANONYMOUS_IDENTITY = "anonymous";
 	// keeps an anonymous address apart from an identity of the same text in the slot map
 	private static final String ANONYMOUS_SLOT_PREFIX = "anonymous@";
@@ -132,7 +130,17 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	/** The entity's single outcome: the default, an unrenderable entity, or the first denial, else the last permit. */
 	Mono<AccessDecision> decide(Object entity, String type, URI id, Subject subject) {
-		return policyResolver.resolve(entity, id, PolicyScope.CATALOG)
+		return decideOn(policyResolver.resolve(entity, id, PolicyScope.CATALOG), entity, type, id, subject);
+	}
+
+	// a listed entity may lack a relationship list a get returns, so its composition is read from storage as well
+	private Mono<AccessDecision> decideListed(Object entity, String type, URI id, Subject subject) {
+		return decideOn(policyResolver.resolveListed(entity, id, PolicyScope.CATALOG), entity, type, id, subject);
+	}
+
+	private Mono<AccessDecision> decideOn(Mono<ResolvedPolicies> policies, Object entity, String type, URI id,
+			Subject subject) {
+		return policies
 				// the composition walk may complete on the adapter's I/O thread, and the render below may block
 				.publishOn(Schedulers.boundedElastic())
 				.flatMap(resolved -> decide(resolved, entity, type, id, subject));
@@ -140,8 +148,10 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	private Mono<AccessDecision> decide(ResolvedPolicies resolved, Object entity, String type, URI id,
 			Subject subject) {
-		if (resolved.isEmpty()) {
-			return Mono.just(AccessDecision.defaultDecision(properties.getDefaultDecision() == Decision.ALLOW));
+		boolean defaultAllows = properties.getDefaultDecision() == Decision.ALLOW;
+		// a container's policy may narrow but never widen the default: no container writer can expose an entity
+		if (resolved.isEmpty() || (resolved.containerHeldOnly() && !defaultAllows)) {
+			return Mono.just(AccessDecision.defaultDecision(defaultAllows));
 		}
 		ValidationRequest.Resource resource;
 		try {
@@ -163,14 +173,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	/** The {@code <type>} of {@code urn:ngsi-ld:<type>:<id>}, else the class's simple name. */
 	static String resourceType(URI id, Class<?> entityClass) {
-		String value = id.toString();
-		if (value.startsWith(NGSI_LD_ID_PREFIX)) {
-			int end = value.indexOf(ID_SEPARATOR, NGSI_LD_ID_PREFIX.length());
-			if (end > NGSI_LD_ID_PREFIX.length()) {
-				return value.substring(NGSI_LD_ID_PREFIX.length(), end);
-			}
-		}
-		return entityClass.getSimpleName();
+		return PolicyCarriers.typeSegment(id.toString()).orElseGet(entityClass::getSimpleName);
 	}
 
 	@Override
@@ -317,7 +320,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		}
 		String type = resourceType(id, entityClass);
 		// the delegate may emit on the event loop: keep the resolver's synchronous part off it, too
-		return Mono.defer(() -> decide(entity, type, id, subject))
+		return Mono.defer(() -> decideListed(entity, type, id, subject))
 				.subscribeOn(Schedulers.boundedElastic())
 				.map(decision -> {
 					failOnPdpOutage(decision);
@@ -336,14 +339,14 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		}
 	}
 
-	@Override
-	public <T> Mono<Void> createDomainEntity(T domainEntity) {
-		return delegate.createDomainEntity(domainEntity);
-	}
-
 	// For direct EntityRepository writers only: API writes go through an EntityEventPublisher straight to the adapter
 	// and evict through CompositionCache's EntityChangeListener instead. Evicted after the write succeeded, and
 	// awaited; evict never errors, so a committed write never reports a failure.
+	@Override
+	public <T> Mono<Void> createDomainEntity(T domainEntity) {
+		return delegate.createDomainEntity(domainEntity).then(Mono.defer(() -> evictCreated(domainEntity)));
+	}
+
 	@Override
 	public <T> Mono<Void> updateDomainEntity(String id, T domainEntity) {
 		return delegate.updateDomainEntity(id, domainEntity).then(compositionCache.evict(id));
@@ -352,5 +355,11 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	@Override
 	public Mono<Void> deleteDomainEntity(URI id) {
 		return delegate.deleteDomainEntity(id).then(compositionCache.evict(id.toString()));
+	}
+
+	// only a governed entity with a usable id can have a cached node
+	private Mono<Void> evictCreated(Object entity) {
+		URI id = policyCarriers.idOf(entity).id();
+		return id == null ? Mono.empty() : compositionCache.evict(id.toString());
 	}
 }

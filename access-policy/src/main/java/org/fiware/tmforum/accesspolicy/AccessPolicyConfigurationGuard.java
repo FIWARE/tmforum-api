@@ -24,7 +24,8 @@ import java.util.Set;
  * Fails the startup on a removed access-policy key, on a refill bound below 1, on a value that does not convert, since
  * Micronaut binds any unknown boolean string as {@code false} and the default would win silently, and on an enabled
  * feature without the token settings, without exactly one PDP endpoint, or with a PDP path or timeout every call would
- * fail on. Warns about an enabled {@code total-count: upstream}, which leaks the size of the hidden set.
+ * fail on, or an index load timeout every load would fail on. Warns about an enabled {@code total-count: upstream},
+ * which leaks the size of the hidden set.
  */
 @Slf4j
 @Context
@@ -40,6 +41,7 @@ public class AccessPolicyConfigurationGuard {
 	private static final String PDP_URL_KEY = AccessPolicyProperties.PREFIX + ".pdp.url";
 	private static final String PDP_PATH_KEY = AccessPolicyProperties.PREFIX + ".pdp.path";
 	private static final String PDP_TIMEOUT_KEY = AccessPolicyProperties.PREFIX + ".pdp.timeout";
+	private static final String INDEX_LOAD_TIMEOUT_KEY = AccessPolicyProperties.PREFIX + ".index-load-timeout";
 	private static final String TOTAL_COUNT_KEY = AccessPolicyProperties.PREFIX + ".total-count";
 	private static final String UPSTREAM_TOTAL_LOG = TOTAL_COUNT_KEY + " is upstream: every enforced list reports the "
 			+ "storage's unfiltered total and links to its last page, which tells any caller how many entities it "
@@ -55,14 +57,15 @@ public class AccessPolicyConfigurationGuard {
 			typedKey("enabled", Boolean.class),
 			typedKey("mode", Mode.class),
 			typedKey("default-decision", Decision.class),
-			typedKey("derive-catalog-visibility", Boolean.class),
 			typedKey("total-count", TotalCount.class),
 			typedKey("max-scan", Integer.class),
 			typedKey("overfetch-factor", Integer.class),
 			typedKey("max-window", Integer.class),
 			typedKey("max-concurrent-lists", Integer.class),
 			typedKey("max-concurrent-lists-per-subject", Integer.class),
+			typedKey("max-container-scan", Integer.class),
 			typedKey("decision-ttl", Duration.class),
+			Map.entry(INDEX_LOAD_TIMEOUT_KEY, Duration.class),
 			typedKey("fail-open", Boolean.class),
 			Map.entry(PDP_TIMEOUT_KEY, Duration.class),
 			typedKey("audit.enabled", Boolean.class));
@@ -72,24 +75,31 @@ public class AccessPolicyConfigurationGuard {
 	private static final Set<String> POSITIVE_KEYS = Set.of(AccessPolicyProperties.PREFIX + ".max-scan",
 			AccessPolicyProperties.PREFIX + ".overfetch-factor", AccessPolicyProperties.PREFIX + ".max-window",
 			AccessPolicyProperties.PREFIX + ".max-concurrent-lists",
-			AccessPolicyProperties.PREFIX + ".max-concurrent-lists-per-subject");
+			AccessPolicyProperties.PREFIX + ".max-concurrent-lists-per-subject",
+			AccessPolicyProperties.PREFIX + ".max-container-scan");
 
+	private static final String PDP_DECIDES = "the PDP now decides it";
+	private static final String NO_UPWARD_RULE = "no rule derives it any more";
 	private static final String OWNER_HINT = "write the owner exemption in the policy over the forwarded entity's "
 			+ "relatedParty, see doc/access-policies/POLICY_EXAMPLES.md";
 	private static final String ANONYMOUS_HINT = "a request without a valid token goes to the PDP as anonymous";
 	private static final String INFRASTRUCTURE_HINT = "an infrastructure caller presents a token the PAP permits, "
 			+ "see doc/access-policies/ARCHITECTURE.md § Bypass";
+	private static final String CATALOG_VISIBILITY_HINT = "a catalog's visibility follows its own accessPolicy only, "
+			+ "never its offerings";
 
-	// AP-09 moved every access decision to the PDP, so a leftover key would otherwise be dropped without notice
+	// AP-09 moved every access decision to the PDP and AP-14 dropped the upward catalog rule, so a leftover key would
+	// otherwise be dropped without notice
 	private static final Map<String, String> REMOVED_KEYS = Map.ofEntries(
-			removedKey("owner-exempt", OWNER_HINT),
-			removedKey("anonymous-decision", ANONYMOUS_HINT),
-			removedKey("bypass-unauthenticated", ANONYMOUS_HINT),
-			removedKey("bypass-roles", INFRASTRUCTURE_HINT),
-			removedKey("bypass-subjects", INFRASTRUCTURE_HINT));
+			removedKey("owner-exempt", PDP_DECIDES, OWNER_HINT),
+			removedKey("anonymous-decision", PDP_DECIDES, ANONYMOUS_HINT),
+			removedKey("bypass-unauthenticated", PDP_DECIDES, ANONYMOUS_HINT),
+			removedKey("bypass-roles", PDP_DECIDES, INFRASTRUCTURE_HINT),
+			removedKey("bypass-subjects", PDP_DECIDES, INFRASTRUCTURE_HINT),
+			removedKey("derive-catalog-visibility", NO_UPWARD_RULE, CATALOG_VISIBILITY_HINT));
 
 	public AccessPolicyConfigurationGuard(Environment environment) {
-		REMOVED_KEYS.forEach((key, hint) -> checkRemoved(environment, key, hint));
+		REMOVED_KEYS.forEach((key, explanation) -> checkRemoved(environment, key, explanation));
 		Optional<String> enabled = environment.getProperty(AccessPolicyProperties.ENABLED_PROPERTY, String.class);
 		enabled.ifPresent(AccessPolicyConfigurationGuard::checkEnabled);
 		TYPED_KEYS.forEach((key, type) -> environment.getProperty(key, String.class)
@@ -98,7 +108,8 @@ public class AccessPolicyConfigurationGuard {
 			checkJwt(environment);
 			checkPdpEndpoint(environment);
 			checkPdpPath(environment);
-			checkPdpTimeout(environment);
+			checkPositive(environment, PDP_TIMEOUT_KEY);
+			checkPositive(environment, INDEX_LOAD_TIMEOUT_KEY);
 			warnUpstreamTotal(environment);
 		}
 	}
@@ -174,12 +185,12 @@ public class AccessPolicyConfigurationGuard {
 		});
 	}
 
-	// a non-positive timeout fails every call, which fail-open would turn into a silent permit-all
-	private static void checkPdpTimeout(Environment environment) {
-		environment.getProperty(PDP_TIMEOUT_KEY, String.class).ifPresent(raw -> {
+	// a non-positive timeout fails every call or index load, which fail-open would turn into a silent permit-all
+	private static void checkPositive(Environment environment, String key) {
+		environment.getProperty(key, String.class).ifPresent(raw -> {
 			Duration timeout = environment.getConversionService().convert(raw, Duration.class).orElseThrow();
 			if (timeout.isZero() || timeout.isNegative()) {
-				throw invalid(PDP_TIMEOUT_KEY, raw, "must be positive while enabled");
+				throw invalid(key, raw, "must be positive while enabled");
 			}
 		});
 	}
@@ -212,15 +223,14 @@ public class AccessPolicyConfigurationGuard {
 		return Map.entry(AccessPolicyProperties.PREFIX + "." + suffix, type);
 	}
 
-	private static Map.Entry<String, String> removedKey(String suffix, String hint) {
-		return Map.entry(AccessPolicyProperties.PREFIX + "." + suffix, hint);
+	private static Map.Entry<String, String> removedKey(String suffix, String reason, String hint) {
+		return Map.entry(AccessPolicyProperties.PREFIX + "." + suffix, reason + "; " + hint);
 	}
 
 	// containsProperties also catches a list key set only through its indexed entries (bypass-roles[0])
-	private static void checkRemoved(Environment environment, String key, String hint) {
+	private static void checkRemoved(Environment environment, String key, String explanation) {
 		if (environment.containsProperty(key) || environment.containsProperties(key)) {
-			throw new ConfigurationException(
-					String.format("%s: was removed, the PDP now decides it; %s", key, hint));
+			throw new ConfigurationException(String.format("%s: was removed, %s", key, explanation));
 		}
 	}
 

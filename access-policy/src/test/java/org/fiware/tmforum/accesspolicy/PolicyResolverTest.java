@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -43,6 +44,8 @@ import static org.mockito.Mockito.when;
  */
 class PolicyResolverTest {
 
+	static final String NODE_TYPE = "node";
+	static final String BROKEN_TYPE = "broken";
 	private static final String ROOT = "urn:ngsi-ld:node:root";
 	private static final String A = "urn:ngsi-ld:node:a";
 	private static final String B = "urn:ngsi-ld:node:b";
@@ -82,6 +85,11 @@ class PolicyResolverTest {
 		}
 
 		@Override
+		public Set<String> entityTypes() {
+			return Set.of(NODE_TYPE);
+		}
+
+		@Override
 		public URI id(Node entity) {
 			return URI.create(entity.id());
 		}
@@ -109,6 +117,11 @@ class PolicyResolverTest {
 		@Override
 		public Class<Broken> carriedType() {
 			return Broken.class;
+		}
+
+		@Override
+		public Set<String> entityTypes() {
+			return Set.of(BROKEN_TYPE);
 		}
 
 		@Override
@@ -158,7 +171,7 @@ class PolicyResolverTest {
 		});
 		compositionCache = TestCaches.compositionCache(cached);
 		resolver = new PolicyResolver(delegate, new PolicyCarriers(List.of(new NodeCarrier(), new BrokenCarrier())),
-				compositionCache);
+				compositionCache, new AccessPolicyProperties());
 		logger = (Logger) LoggerFactory.getLogger(PolicyResolver.class);
 		appender = new ListAppender<>();
 		appender.start();
@@ -224,15 +237,18 @@ class PolicyResolverTest {
 						List.of(A_UID)),
 				Arguments.of("own and inherited union", node(ROOT, List.of(policy(ROOT_UID)), A),
 						List.of(node(A, List.of(policy(A_UID)))), List.of(ROOT_UID, A_UID)),
-				Arguments.of("depth-first in reference order", node(ROOT, A, B),
+				Arguments.of("breadth-first in reference order", node(ROOT, A, B),
 						List.of(node(A, List.of(policy(A_UID)), C), node(B, List.of(policy(B_UID))),
 								node(C, List.of(policy(C_UID)))),
-						List.of(A_UID, C_UID, B_UID)),
+						List.of(A_UID, B_UID, C_UID)),
 				Arguments.of("diamond", node(ROOT, A, B),
 						List.of(node(A, SHARED), node(B, SHARED), node(SHARED, List.of(policy(SHARED_UID)))),
 						List.of(SHARED_UID)),
 				Arguments.of("cycle", node(ROOT, List.of(policy(ROOT_UID)), A),
 						List.of(node(A, List.of(policy(A_UID)), ROOT)), List.of(ROOT_UID, A_UID)),
+				Arguments.of("parent cycle below the root", node(ROOT, A),
+						List.of(node(A, List.of(policy(A_UID)), B), node(B, List.of(policy(B_UID)), A)),
+						List.of(A_UID, B_UID)),
 				Arguments.of("an equal body on two levels", node(ROOT, List.of(policy(SHARED_UID)), A),
 						List.of(node(A, List.of(policy(SHARED_UID)))), List.of(SHARED_UID)));
 	}
@@ -261,12 +277,13 @@ class PolicyResolverTest {
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("collisions")
-	void aUidCollisionAcrossEntitiesFailsClosedAndIsLogged(String name, Node root, List<Node> stored,
+	void aUidCollisionAcrossEntitiesDeniesEvenUnderFailOpenAndIsLogged(String name, Node root, List<Node> stored,
 			String locations) {
 		ResolvedPolicies resolved = resolve(root, stored);
 
 		assertEquals(Map.of(), resolved.policies());
-		assertEquals(List.of(new UnreadablePolicy(locations, SHARED_UID, ScopedPolicyResolution.CONFLICTING_UID)),
+		assertEquals(List.of(new UnreadablePolicy(locations, SHARED_UID, ScopedPolicyResolution.CONFLICTING_UID,
+						true)),
 				resolved.unreadable());
 		List<String> errors = logged(Level.ERROR);
 		assertEquals(1, errors.size(), errors.toString());
@@ -291,6 +308,21 @@ class PolicyResolverTest {
 
 		assertEquals(List.of(LEAF_UID), List.copyOf(resolved.policies().keySet()));
 		assertEquals(List.of(), resolved.unreadable());
+	}
+
+	@Test
+	void anEntityReachedByALongAndAShortPathIsWalkedFromTheShortOne() {
+		List<Node> stored = new ArrayList<>();
+		for (int i = 1; i < MAX_COMPOSITION_DEPTH; i++) {
+			stored.add(node(CHAIN_PREFIX + i, CHAIN_PREFIX + (i + 1)));
+		}
+		stored.add(node(CHAIN_PREFIX + MAX_COMPOSITION_DEPTH, C));
+		stored.add(node(C, List.of(policy(LEAF_UID))));
+
+		ResolvedPolicies resolved = resolve(node(ROOT, CHAIN_PREFIX + 1, CHAIN_PREFIX + MAX_COMPOSITION_DEPTH), stored);
+
+		assertEquals(List.of(LEAF_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(), resolved.unreadable(), "The long path's depth must not make C too deep.");
 	}
 
 	@Test

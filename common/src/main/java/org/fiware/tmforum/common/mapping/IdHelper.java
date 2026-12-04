@@ -6,9 +6,9 @@ import org.mapstruct.Context;
 import org.mapstruct.Named;
 
 import java.net.URI;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -47,12 +47,21 @@ public class IdHelper {
 		if (typeSegment.isEmpty()) {
 			return false;
 		}
+		return entityTypesOf(entityClass).contains(typeSegment.get());
+	}
+
+	/**
+	 * The class's MappingEnabled entity types, the single source of the type segments its ids carry.
+	 *
+	 * @throws IllegalArgumentException if the class has no MappingEnabled annotation
+	 */
+	public static Set<String> entityTypesOf(Class<?> entityClass) {
 		MappingEnabled mappingAnnotation = entityClass.getAnnotation(MappingEnabled.class);
 		if (mappingAnnotation == null) {
 			throw new IllegalArgumentException(
 					String.format("Class %s missing @MappingEnabled annotation", entityClass.getName()));
 		}
-		return Arrays.asList(mappingAnnotation.entityType()).contains(typeSegment.get());
+		return Set.of(mappingAnnotation.entityType());
 	}
 
 	/**

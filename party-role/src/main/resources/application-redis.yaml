@@ -15,7 +15,7 @@ redis:
     decisions:
       expire-after-write: ${access-policy.decision-ttl:60s}
       value-serializer: io.micronaut.jackson.serialize.JacksonObjectSerializer
-    # access-policy composition walk, one node per composed entity id (CompositionCache)
+    # access-policy composition walk: one node per governed entity read, plus the catalog/category container index (CompositionCache)
     policy-compositions:
       expire-after-write: ${access-policy.decision-ttl:60s}
       value-serializer: io.micronaut.jackson.serialize.JacksonObjectSerializer

@@ -24,6 +24,8 @@ public class AccessPolicyProperties {
 	public static final int DEFAULT_MAX_WINDOW = 1000;
 	public static final int DEFAULT_MAX_CONCURRENT_LISTS = 32;
 	public static final int DEFAULT_MAX_CONCURRENT_LISTS_PER_SUBJECT = 4;
+	public static final int DEFAULT_MAX_CONTAINER_SCAN = 5000;
+	public static final Duration DEFAULT_INDEX_LOAD_TIMEOUT = Duration.ofSeconds(60);
 	public static final Duration DEFAULT_DECISION_TTL = Duration.ofSeconds(60);
 	public static final String DEFAULT_PDP_PATH = "/validate";
 	public static final Duration DEFAULT_PDP_TIMEOUT = Duration.ofSeconds(2);
@@ -43,11 +45,6 @@ public class AccessPolicyProperties {
 	 * Decision for an entity no policy governs. {@code allow} keeps today's behaviour without any PDP call.
 	 */
 	private Decision defaultDecision = Decision.ALLOW;
-
-	/**
-	 * Derives a catalog's visibility from its offerings. Off by default, the upward rule costs an extra query.
-	 */
-	private boolean deriveCatalogVisibility = false;
 
 	/**
 	 * How {@code X-Total-Count} is computed. {@code exact} degrades to {@code omit} past {@link #maxScan}.
@@ -84,6 +81,18 @@ public class AccessPolicyProperties {
 	 * slot of {@code max-concurrent-lists}.
 	 */
 	private int maxConcurrentListsPerSubject = DEFAULT_MAX_CONCURRENT_LISTS_PER_SUBJECT;
+
+	/**
+	 * Most catalogs and categories, together, read to find the containers that list an entity. Past it, every
+	 * contained entity fails closed.
+	 */
+	private int maxContainerScan = DEFAULT_MAX_CONTAINER_SCAN;
+
+	/**
+	 * How long one load of the container index may take, its scan and one read by id per container included. Past it
+	 * the load fails like a failed scan, so raise it with {@code max-container-scan} or on a slow broker.
+	 */
+	private Duration indexLoadTimeout = DEFAULT_INDEX_LOAD_TIMEOUT;
 
 	/**
 	 * How long a PDP decision is cached. A unit is mandatory.

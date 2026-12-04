@@ -39,7 +39,8 @@ access-policy/             optional per-entity access control (doc/access-polici
                            PolicyCarrier<T> SPI (impls in product-/service-shared-models) + PolicyCarriers registry,
                            ScopedPolicyResolution (uid keying, conflicting-uid -> UnreadablePolicy), DecisionCache
                            (cache `decisions`, declared in every application-{in-memory,redis}.yaml, main and test)
-*-shared-models/           domain classes shared between API modules
+*-shared-models/           domain classes shared between API modules; product-shared-models also holds `Catalog`
+                           under its old package `productcatalog.domain` (like `ServiceSpecification` in service-shared-models)
 <api-module>/              21 API modules, e.g. product-catalog, party-catalog, customer-management
   src/main/java/.../Application.java   Micronaut.run + @Factory
   src/main/resources/application*.yaml profiles: orion-ld|scorpio, in-memory|redis

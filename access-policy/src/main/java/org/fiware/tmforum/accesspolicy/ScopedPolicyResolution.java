@@ -103,7 +103,18 @@ final class ScopedPolicyResolution {
 
 	/** Validates every carried policy, collapses equal uids, fails conflicting ones, then narrows to {@code scope}. */
 	static ResolvedPolicies resolve(List<CarriedPolicy> carried, PolicyScope scope) {
-		List<Reading> readings = carried.stream().map(ScopedPolicyResolution::read).toList();
+		return resolve(carried, carried.size(), scope);
+	}
+
+	/**
+	 * {@link #resolve(List, PolicyScope)} for an entity whose own policies are the first {@code own} of {@code carried},
+	 * the rest inherited: a conflicting uid that involves an inherited copy is fail-closed.
+	 */
+	static ResolvedPolicies resolve(List<CarriedPolicy> carried, int own, PolicyScope scope) {
+		List<Reading> readings = new ArrayList<>();
+		for (int i = 0; i < carried.size(); i++) {
+			readings.add(read(carried.get(i), i < own));
+		}
 		Map<String, List<Reading>> byUid = new HashMap<>();
 		readings.stream().filter(reading -> reading.uid() != null)
 				.forEach(reading -> byUid.computeIfAbsent(reading.uid(), uid -> new ArrayList<>()).add(reading));
@@ -126,7 +137,10 @@ final class ScopedPolicyResolution {
 			if (sharing.stream().map(Reading::canonical).distinct().count() > 1) {
 				String locations = sharing.stream().map(Reading::location)
 						.collect(Collectors.joining(LOCATION_SEPARATOR));
-				unreadable.add(new UnreadablePolicy(locations, reading.uid(), CONFLICTING_UID));
+				// an inherited copy may come from any container writer, who must not be able to lift a restriction
+				// through fail-open
+				unreadable.add(new UnreadablePolicy(locations, reading.uid(), CONFLICTING_UID,
+						!sharing.stream().allMatch(Reading::own)));
 			} else if (failed != null) {
 				unreadable.add(failed.unreadable());
 			} else {
@@ -139,9 +153,9 @@ final class ScopedPolicyResolution {
 		return new ResolvedPolicies(policies, unreadable);
 	}
 
-	private static Reading read(CarriedPolicy carried) {
+	private static Reading read(CarriedPolicy carried, boolean own) {
 		if (carried == null) {
-			return new Reading(UNKNOWN_LOCATION, null, null, null, NULL_CARRIED_POLICY);
+			return new Reading(UNKNOWN_LOCATION, null, null, null, NULL_CARRIED_POLICY, own);
 		}
 		String uid = null;
 		try {
@@ -153,11 +167,11 @@ final class ScopedPolicyResolution {
 			if (uid == null) {
 				throw new Unreadable(NO_UID);
 			}
-			return new Reading(carried.location(), policy, uid, rules(policy, bindings), null);
+			return new Reading(carried.location(), policy, uid, rules(policy, bindings), null, own);
 		} catch (Unreadable e) {
-			return new Reading(carried.location(), carried.value(), uid, null, e.getMessage());
+			return new Reading(carried.location(), carried.value(), uid, null, e.getMessage(), own);
 		} catch (RuntimeException e) {
-			return new Reading(carried.location(), carried.value(), uid, null, UNEXPECTED + e);
+			return new Reading(carried.location(), carried.value(), uid, null, UNEXPECTED + e, own);
 		}
 	}
 
@@ -356,8 +370,12 @@ final class ScopedPolicyResolution {
 		return ruled ? Collections.unmodifiableMap(narrowed) : null;
 	}
 
-	/** One carried policy after validation; {@code reason} is set when it is unreadable. */
-	private record Reading(String location, Object raw, String uid, Map<String, RuleKey> rules, String reason) {
+	/**
+	 * One carried policy after validation; {@code reason} is set when it is unreadable, {@code own} when the entity
+	 * carries it itself.
+	 */
+	private record Reading(String location, Object raw, String uid, Map<String, RuleKey> rules, String reason,
+			boolean own) {
 
 		UnreadablePolicy unreadable() {
 			return new UnreadablePolicy(location, uid, reason);
