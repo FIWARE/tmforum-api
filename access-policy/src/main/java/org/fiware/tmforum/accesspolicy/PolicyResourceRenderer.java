@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * Renders a governed entity into the map sent as {@code resource.entity}: its view's TMF object through the HTTP
@@ -47,10 +48,19 @@ public class PolicyResourceRenderer {
 			}
 			throw new EntityUnrenderableException(NO_RESOURCE_VIEW + type.getName());
 		}
+		return toMap(() -> view(view.get(), entity));
+	}
+
+	/** A TMF object the caller already holds, serialized as {@link #render} does; same failure contract. */
+	public Map<String, Object> renderTmf(Object tmfObject) {
+		return toMap(() -> tmfObject);
+	}
+
+	private Map<String, Object> toMap(Supplier<Object> tmfObject) {
 		// FieldCleaningSerializer cuts any VO to the current request's fields, which must never choose what the PDP sees
 		Map<String, Object> rendered;
 		try (PropagatedContext.Scope ignored = withoutRequest().propagate()) {
-			rendered = jsonMapper.readValue(jsonMapper.writeValueAsBytes(view(view.get(), entity)), ENTITY_MAP);
+			rendered = jsonMapper.readValue(jsonMapper.writeValueAsBytes(tmfObject.get()), ENTITY_MAP);
 		} catch (IOException | RuntimeException e) {
 			throw new EntityUnrenderableException(ENTITY_NOT_RENDERABLE + e, e);
 		}

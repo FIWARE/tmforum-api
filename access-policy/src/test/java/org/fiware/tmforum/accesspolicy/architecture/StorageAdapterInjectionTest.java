@@ -7,6 +7,7 @@ import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
+import org.fiware.tmforum.accesspolicy.ContractPolicyCheck;
 import org.fiware.tmforum.accesspolicy.PolicyEnforcingEntityRepository;
 import org.fiware.tmforum.accesspolicy.PolicyResolver;
 import org.fiware.tmforum.storage.EntityRepository;
@@ -19,8 +20,8 @@ import java.util.List;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.constructors;
 
 /**
- * Pins that the decorator and the composition walk read the undecorated adapter: read through the decorator, a
- * composed entity the caller may not see would hide its own restriction.
+ * Pins that the decorator, the composition walk and the contract check read the undecorated adapter: read through the
+ * decorator, a composed entity the caller may not see would hide its own restriction.
  */
 class StorageAdapterInjectionTest {
 
@@ -41,7 +42,7 @@ class StorageAdapterInjectionTest {
 			};
 
 	@ParameterizedTest
-	@ValueSource(classes = {PolicyResolver.class, PolicyEnforcingEntityRepository.class})
+	@ValueSource(classes = {PolicyResolver.class, PolicyEnforcingEntityRepository.class, ContractPolicyCheck.class})
 	void everyEntityRepositoryParameterIsTheStorageAdapter(Class<?> type) {
 		JavaClasses classes = new ClassFileImporter().importClasses(type);
 		constructors().that().areDeclaredIn(type).should(INJECT_THE_STORAGE_ADAPTER).check(classes);
