@@ -6,6 +6,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -28,6 +29,11 @@ class PolicyCarrierTest {
 		@Override
 		public Class<Offering> carriedType() {
 			return Offering.class;
+		}
+
+		@Override
+		public Set<String> entityTypes() {
+			return Set.of("offering");
 		}
 
 		@Override

@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -43,6 +44,8 @@ import static org.mockito.Mockito.when;
  */
 class PolicyResolverTest {
 
+	static final String NODE_TYPE = "node";
+	static final String BROKEN_TYPE = "broken";
 	private static final String ROOT = "urn:ngsi-ld:node:root";
 	private static final String A = "urn:ngsi-ld:node:a";
 	private static final String B = "urn:ngsi-ld:node:b";
@@ -82,6 +85,11 @@ class PolicyResolverTest {
 		}
 
 		@Override
+		public Set<String> entityTypes() {
+			return Set.of(NODE_TYPE);
+		}
+
+		@Override
 		public URI id(Node entity) {
 			return URI.create(entity.id());
 		}
@@ -109,6 +117,11 @@ class PolicyResolverTest {
 		@Override
 		public Class<Broken> carriedType() {
 			return Broken.class;
+		}
+
+		@Override
+		public Set<String> entityTypes() {
+			return Set.of(BROKEN_TYPE);
 		}
 
 		@Override
@@ -158,7 +171,7 @@ class PolicyResolverTest {
 		});
 		compositionCache = TestCaches.compositionCache(cached);
 		resolver = new PolicyResolver(delegate, new PolicyCarriers(List.of(new NodeCarrier(), new BrokenCarrier())),
-				compositionCache);
+				compositionCache, new AccessPolicyProperties());
 		logger = (Logger) LoggerFactory.getLogger(PolicyResolver.class);
 		appender = new ListAppender<>();
 		appender.start();

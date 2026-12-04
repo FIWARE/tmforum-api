@@ -24,6 +24,7 @@ public class AccessPolicyProperties {
 	public static final int DEFAULT_MAX_WINDOW = 1000;
 	public static final int DEFAULT_MAX_CONCURRENT_LISTS = 32;
 	public static final int DEFAULT_MAX_CONCURRENT_LISTS_PER_SUBJECT = 4;
+	public static final int DEFAULT_MAX_CONTAINER_SCAN = 10000;
 	public static final Duration DEFAULT_DECISION_TTL = Duration.ofSeconds(60);
 	public static final String DEFAULT_PDP_PATH = "/validate";
 	public static final Duration DEFAULT_PDP_TIMEOUT = Duration.ofSeconds(2);
@@ -84,6 +85,12 @@ public class AccessPolicyProperties {
 	 * slot of {@code max-concurrent-lists}.
 	 */
 	private int maxConcurrentListsPerSubject = DEFAULT_MAX_CONCURRENT_LISTS_PER_SUBJECT;
+
+	/**
+	 * Most catalogs and categories, together, read to find the containers that list an entity. Past it, every
+	 * contained entity fails closed.
+	 */
+	private int maxContainerScan = DEFAULT_MAX_CONTAINER_SCAN;
 
 	/**
 	 * How long a PDP decision is cached. A unit is mandatory.

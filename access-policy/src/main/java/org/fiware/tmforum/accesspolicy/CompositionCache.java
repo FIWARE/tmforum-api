@@ -9,14 +9,30 @@ import jakarta.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.storage.EntityChangeListener;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 import java.net.URI;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
- * The {@value #CACHE_NAME} cache of {@link PolicyResolver}'s walk, one {@link CompositionNode} per composed entity id,
- * bounded by {@code decision-ttl}. Eager, so a deployment without the cache fails at startup. Every cache failure is
- * logged and treated as a miss, never as an error. As an {@link EntityChangeListener} it evicts on every API write
- * this process commits; a write in another process is only seen through a shared Redis, else after the TTL.
+ * The {@value #CACHE_NAME} cache of {@link PolicyResolver}'s walk: one {@link CompositionNode} per composed entity id
+ * and the {@link ContainerIndex}, bounded by {@code decision-ttl}. Eager, so a deployment without the cache fails at
+ * startup. Every cache failure is logged and treated as a miss, never as an error; a failed stamp read, or a missing
+ * stamp this process failed to write, keeps the local index copy instead, for at most {@code decision-ttl} after it
+ * was adopted. Concurrent misses of one key share one load. As an {@link EntityChangeListener} it evicts what a write
+ * this process commits can make stale (see {@link #evict(String)}), and a load that overlaps such a write is not
+ * stored; a write in another process is only seen through a shared Redis, else after the TTL.
  */
 @Slf4j
 @Context
@@ -24,22 +40,48 @@ import java.net.URI;
 public class CompositionCache implements EntityChangeListener {
 
 	public static final String CACHE_NAME = "policy-compositions";
+	// never an entity id, so neither collides with a node
+	static final String CONTAINER_INDEX_KEY = "#container-index";
+	static final String CONTAINER_INDEX_STAMP_KEY = "#container-index-stamp";
+	// bounds the scans a persistently failing index costs, and how long contained entities stay closed after recovery
+	static final Duration INDEX_FAILURE_RETRY_INTERVAL = Duration.ofSeconds(5);
+	static final String INDEX_RECENTLY_FAILED = "the container index failed to load less than "
+			+ INDEX_FAILURE_RETRY_INTERVAL + " ago";
+	// ends a read in flight that never terminates (a hung storage or cache call), so its key does not stay wedged; a
+	// timed-out index read counts as a failed load, so a hung broker is retried like a failing one
+	static final Duration LOAD_TIMEOUT = Duration.ofSeconds(60);
 	private static final String NO_CACHE_CONFIGURED = "No cache configured for name: ";
 
 	private final AsyncCache<?> cache;
+	private final PolicyCarriers policyCarriers;
+	private final Clock clock;
+	// bounds how long a copy is served while the stamp cannot be read, like the TTL bounds a cache entry
+	private final Duration localIndexTtl;
+	private final Duration loadTimeout;
+	// moved by a container write, which changes the containers of entities it does not name
+	private final AtomicLong generation = new AtomicLong();
+	private final ConcurrentHashMap<String, InFlight<?>> inFlight = new ConcurrentHashMap<>();
+	private final AtomicReference<LocalCopy> localIndex = new AtomicReference<>();
+	private final AtomicReference<Instant> indexFailedAt = new AtomicReference<>();
 
 	/** Takes the guard first, so an invalid configuration fails on its message before this one. */
 	@Inject
-	public CompositionCache(AccessPolicyConfigurationGuard guard, CacheManager<?> cacheManager) {
-		this(cacheManager);
+	public CompositionCache(AccessPolicyConfigurationGuard guard, AccessPolicyProperties properties,
+			CacheManager<?> cacheManager, PolicyCarriers policyCarriers) {
+		this(cacheManager, policyCarriers, Clock.systemUTC(), properties.getDecisionTtl(), LOAD_TIMEOUT);
 	}
 
-	CompositionCache(CacheManager<?> cacheManager) {
+	CompositionCache(CacheManager<?> cacheManager, PolicyCarriers policyCarriers, Clock clock,
+			Duration localIndexTtl, Duration loadTimeout) {
 		// Caffeine's dynamic cache manager would otherwise create an unconfigured cache silently
 		if (!cacheManager.getCacheNames().contains(CACHE_NAME)) {
 			throw new ConfigurationException(NO_CACHE_CONFIGURED + CACHE_NAME);
 		}
 		this.cache = cacheManager.getCache(CACHE_NAME).async();
+		this.policyCarriers = policyCarriers;
+		this.clock = clock;
+		this.localIndexTtl = localIndexTtl;
+		this.loadTimeout = loadTimeout;
 	}
 
 	/**
@@ -48,12 +90,220 @@ public class CompositionCache implements EntityChangeListener {
 	 */
 	public Mono<CompositionNode> node(ComposedReference reference, Mono<CompositionNode> load) {
 		String id = reference.id();
-		return cached(id).switchIfEmpty(Mono.defer(() -> load.flatMap(node -> store(id, node).thenReturn(node))));
+		// a timed-out node read is retried by the next read, like a failed one
+		return singleFlight(id, entry -> cached(id, CompositionNode.class).switchIfEmpty(Mono.defer(
+						() -> load.flatMap(node -> guardedPut(entry, id, node).thenReturn(node)))),
+				entry -> {
+				});
 	}
 
-	/** Drops {@code id}'s node; completes once the cache has, and empty instead of erroring when it cannot. */
+	/**
+	 * The cached container index, else {@code load}'s, which is stored like a node. A warm read costs one read of the
+	 * small stamp entry; when that read fails, the local copy is served while younger than {@code decision-ttl}.
+	 * Within {@link #INDEX_FAILURE_RETRY_INTERVAL} of a failed load no load starts: it errors unless another process
+	 * stored an index meanwhile.
+	 */
+	public Mono<ContainerIndex> index(Mono<ContainerIndex> load) {
+		return cachedStamp().flatMap(stamp -> localMatching(stamp).map(Mono::just)
+				.orElseGet(() -> singleFlight(CONTAINER_INDEX_KEY, entry -> readIndex(entry, load),
+						this::rememberFailure)));
+	}
+
+	/**
+	 * Drops what a write to {@code id} can make stale: everything for a container (its links change other entities'
+	 * compositions), {@code id}'s node for another governed id, nothing for an ungoverned one. Completes once the cache
+	 * has, and empty instead of erroring when it cannot.
+	 */
 	public Mono<Void> evict(String id) {
-		return Mono.defer(() -> Mono.fromFuture(cache.invalidate(id)))
+		return Mono.defer(() -> {
+			if (policyCarriers.isContainerId(id)) {
+				generation.incrementAndGet();
+				inFlight.forEach((key, entry) -> {
+					entry.stale = true;
+					inFlight.remove(key, entry);
+				});
+				localIndex.set(null);
+				indexFailedAt.set(null);
+				return invalidating(id, cache::invalidateAll);
+			}
+			if (!policyCarriers.isGovernedId(id)) {
+				return Mono.empty();
+			}
+			InFlight<?> entry = inFlight.get(id);
+			if (entry != null) {
+				entry.stale = true;
+				inFlight.remove(id, entry);
+			}
+			return invalidating(id, () -> cache.invalidate(id));
+		});
+	}
+
+	@Override
+	public Mono<Void> entityChanged(URI id) {
+		return evict(id.toString());
+	}
+
+	private Mono<ContainerIndex> readIndex(InFlight<ContainerIndex> entry, Mono<ContainerIndex> load) {
+		// read again: a load that finished after the caller's read has replaced the local copy
+		return cachedStamp().flatMap(stamp -> localMatching(stamp).map(Mono::just)
+				.orElseGet(() -> cached(CONTAINER_INDEX_KEY, ContainerIndex.class)
+						.flatMap(found -> repairStamp(entry, found, stamp).map(confirmed -> {
+							adopt(entry, found, confirmed);
+							return found;
+						}))
+						.switchIfEmpty(Mono.defer(() -> loadIndex(entry, load)))));
+	}
+
+	private Mono<ContainerIndex> loadIndex(InFlight<ContainerIndex> entry, Mono<ContainerIndex> load) {
+		Instant failedAt = indexFailedAt.get();
+		if (failedAt != null && clock.instant().isBefore(failedAt.plus(INDEX_FAILURE_RETRY_INTERVAL))) {
+			return Mono.error(new IllegalStateException(INDEX_RECENTLY_FAILED));
+		}
+		return load.flatMap(index -> storeIndex(entry, index).thenReturn(index))
+				.doOnError(error -> rememberFailure(entry));
+	}
+
+	// index first, then the stamp naming it, so a stamp never names an index that was not written
+	private Mono<Void> storeIndex(InFlight<ContainerIndex> entry, ContainerIndex index) {
+		return guardedPut(entry, CONTAINER_INDEX_KEY, index)
+				.flatMap(stored -> stored
+						? guardedPut(entry, CONTAINER_INDEX_STAMP_KEY, index.stamp())
+						: Mono.just(false))
+				.doOnNext(stampStored -> {
+					if (adopt(entry, index, stampStored)) {
+						indexFailedAt.set(null);
+					}
+				})
+				.then();
+	}
+
+	/**
+	 * Rewrites a stamp that concurrent rebuilds left naming another index, else every process would miss it on each
+	 * read. False when the stamp should name {@code found} but could not be written.
+	 */
+	private Mono<Boolean> repairStamp(InFlight<ContainerIndex> entry, ContainerIndex found, StampRead stamp) {
+		if (stamp.failed() || found.stamp() == null || stamp.value().filter(found.stamp()::equals).isPresent()) {
+			return Mono.just(true);
+		}
+		return guardedPut(entry, CONTAINER_INDEX_STAMP_KEY, found.stamp());
+	}
+
+	/**
+	 * Makes {@code index} the local copy unless a write overlapped; true when it did. {@code confirmed} is false when
+	 * the stamp naming it could not be written, so a missing stamp is not another process's invalidation.
+	 */
+	private boolean adopt(InFlight<?> entry, ContainerIndex index, boolean confirmed) {
+		if (!entry.current()) {
+			return false;
+		}
+		LocalCopy copy = new LocalCopy(index, clock.instant(), confirmed);
+		localIndex.set(copy);
+		// a container evict between the check and the set has cleared the copy already
+		if (!entry.current()) {
+			localIndex.compareAndSet(copy, null);
+			return false;
+		}
+		return true;
+	}
+
+	private void rememberFailure(InFlight<?> entry) {
+		if (!entry.current()) {
+			return;
+		}
+		Instant now = clock.instant();
+		indexFailedAt.set(now);
+		if (!entry.current()) {
+			indexFailedAt.compareAndSet(now, null);
+		}
+	}
+
+	// an unreadable stamp, or a missing one this process could not write, keeps a young local copy: rebuilding on every
+	// decision would only add scans, but another process's container write cannot arrive through a broken cache (and
+	// its invalidation looks like the unwritten stamp), so past the TTL the copy is rebuilt
+	private Optional<ContainerIndex> localMatching(StampRead stamp) {
+		LocalCopy local = localIndex.get();
+		if (local == null) {
+			return Optional.empty();
+		}
+		boolean valid = stamp.value()
+				.map(local.index().stamp()::equals)
+				.orElseGet(() -> (stamp.failed() || !local.confirmed())
+						&& clock.instant().isBefore(local.adoptedAt().plus(localIndexTtl)));
+		return valid ? Optional.of(local.index()) : Optional.empty();
+	}
+
+	private Mono<StampRead> cachedStamp() {
+		return Mono.defer(() -> Mono.fromFuture(cache.get(CONTAINER_INDEX_STAMP_KEY, String.class)))
+				.map(StampRead::read)
+				.onErrorResume(error -> {
+					logReadFailure(CONTAINER_INDEX_STAMP_KEY, error);
+					return Mono.just(StampRead.FAILED);
+				});
+	}
+
+	/**
+	 * Joins the read of {@code key} in flight, or starts one running {@code sequence}. The entry stays until the
+	 * sequence, its store included, has terminated, so no later read loads while a result is on its way into the cache.
+	 * A sequence still running after {@link #LOAD_TIMEOUT} errors, so its callers fail closed, {@code onTimeout} runs
+	 * and the next read loads.
+	 */
+	@SuppressWarnings("unchecked")
+	private <V> Mono<V> singleFlight(String key, Function<InFlight<V>, Mono<V>> sequence,
+			Consumer<InFlight<V>> onTimeout) {
+		return Mono.defer(() -> {
+			InFlight<V> entry = (InFlight<V>) inFlight.get(key);
+			if (entry == null) {
+				InFlight<V> created = new InFlight<>(generation.get());
+				entry = (InFlight<V>) inFlight.putIfAbsent(key, created);
+				if (entry == null) {
+					entry = created;
+					created.start(Mono.defer(() -> sequence.apply(created))
+							.timeout(loadTimeout)
+							.doOnError(TimeoutException.class, error -> {
+								log.warn("Reading {} took longer than {}, its callers fail closed", key, loadTimeout);
+								onTimeout.accept(created);
+							}), () -> inFlight.remove(key, created));
+				}
+			}
+			return entry.result.asMono();
+		});
+	}
+
+	/**
+	 * Stores unless a write overlapped the load; a write between the check and the put invalidates it again. True when
+	 * the value was stored and still stands.
+	 */
+	private Mono<Boolean> guardedPut(InFlight<?> entry, String key, Object value) {
+		return Mono.defer(() -> entry.current()
+				? put(key, value).flatMap(stored -> entry.current() ? Mono.just(stored)
+						: invalidating(key, () -> cache.invalidate(key)).thenReturn(false))
+				: Mono.just(false));
+	}
+
+	private <V> Mono<V> cached(String key, Class<V> type) {
+		return Mono.defer(() -> Mono.fromFuture(cache.get(key, type)))
+				.flatMap(Mono::justOrEmpty)
+				.onErrorResume(error -> {
+					logReadFailure(key, error);
+					return Mono.empty();
+				});
+	}
+
+	private static void logReadFailure(String key, Throwable error) {
+		log.warn("Reading {} from the {} cache failed, reading it from storage: {}", key, CACHE_NAME, error.toString());
+	}
+
+	private Mono<Boolean> put(String key, Object value) {
+		return Mono.defer(() -> Mono.fromFuture(cache.put(key, value)))
+				.thenReturn(true)
+				.onErrorResume(error -> {
+					log.warn("Writing {} to the {} cache failed: {}", key, CACHE_NAME, error.toString());
+					return Mono.just(false);
+				});
+	}
+
+	private Mono<Void> invalidating(String id, Supplier<CompletableFuture<Boolean>> invalidation) {
+		return Mono.defer(() -> Mono.fromFuture(invalidation.get()))
 				.onErrorResume(error -> {
 					log.warn("Evicting {} from the {} cache failed, it ages out with the TTL: {}", id, CACHE_NAME,
 							error.toString());
@@ -62,27 +312,48 @@ public class CompositionCache implements EntityChangeListener {
 				.then();
 	}
 
-	@Override
-	public Mono<Void> entityChanged(URI id) {
-		return evict(id.toString());
+	/** The stamp entry as read: its value, or {@code failed} when the cache could not be read (not a missing entry). */
+	private record StampRead(Optional<String> value, boolean failed) {
+
+		private static final StampRead FAILED = new StampRead(Optional.empty(), true);
+
+		private static StampRead read(Optional<String> value) {
+			return new StampRead(value, false);
+		}
 	}
 
-	private Mono<CompositionNode> cached(String id) {
-		return Mono.defer(() -> Mono.fromFuture(cache.get(id, CompositionNode.class)))
-				.flatMap(Mono::justOrEmpty)
-				.onErrorResume(error -> {
-					log.warn("Reading {} from the {} cache failed, reading the entity: {}", id, CACHE_NAME,
-							error.toString());
-					return Mono.empty();
-				});
+	/** The process-local index copy, when it was adopted, and whether the stamp entry was written to name it. */
+	private record LocalCopy(ContainerIndex index, Instant adoptedAt, boolean confirmed) {
 	}
 
-	private Mono<Void> store(String id, CompositionNode node) {
-		return Mono.defer(() -> Mono.fromFuture(cache.put(id, node)))
-				.onErrorResume(error -> {
-					log.warn("Writing {} to the {} cache failed: {}", id, CACHE_NAME, error.toString());
-					return Mono.empty();
-				})
-				.then();
+	/** One read in flight: the generation it started under, whether a write has made it stale, and its result. */
+	private final class InFlight<V> {
+
+		private final long startGeneration;
+		private final Sinks.One<V> result = Sinks.one();
+		private volatile boolean stale;
+
+		private InFlight(long startGeneration) {
+			this.startGeneration = startGeneration;
+		}
+
+		private boolean current() {
+			return !stale && generation.get() == startGeneration;
+		}
+
+		// runs to the end whoever cancels, so a caller that has its page does not cancel the load for the others; done
+		// runs before the callers hear the result, so a read they start next never joins this finished entry
+		private void start(Mono<V> sequence, Runnable done) {
+			sequence.materialize().subscribe(signal -> {
+				done.run();
+				if (signal.isOnNext()) {
+					result.tryEmitValue(signal.get());
+				} else if (signal.isOnError()) {
+					result.tryEmitError(signal.getThrowable());
+				} else {
+					result.tryEmitEmpty();
+				}
+			});
+		}
 	}
 }

@@ -4,22 +4,29 @@ import io.micronaut.context.annotation.Requires;
 import jakarta.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.storage.EntityRepository;
+import org.fiware.tmforum.storage.PagedResult;
 import org.fiware.tmforum.storage.StorageAdapter;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Resolves an entity's policies together with those of the entities it is composed of (AP-11), as one union keyed by
- * {@code odrl:uid}: one uid carrying different bodies in two places is unreadable and logged as an error. The walk
- * reads the undecorated adapter, so a composed entity the caller may not see still passes its restriction on; each
- * composed node comes from {@link CompositionCache} when it holds one.
+ * Resolves an entity's policies together with those of the entities it is composed of (AP-11) and of the containers
+ * listing it, as one union keyed by {@code odrl:uid}: one uid carrying different bodies in two places is unreadable and
+ * logged as an error. The walk reads the undecorated adapter, so a composed entity the caller may not see still passes
+ * its restriction on; each composed node, and the {@link ContainerIndex}, comes from {@link CompositionCache} when it
+ * holds one.
  */
 @Slf4j
 @Singleton
@@ -31,22 +38,41 @@ public class PolicyResolver {
 	// a composed entity's locations name it, so a collision names both sources; the root's stay as they were
 	static final String COMPOSED_LOCATION = "%s#%s";
 	static final String COMPOSED_OF = "composedOf ";
+	static final String CONTAINED_IN = "containedIn ";
+	static final String CONTAINERS = "containers";
+	static final String CONTAINERS_UNREADABLE = "containers unreadable: ";
 	static final String TOO_DEEP = "composition deeper than " + MAX_COMPOSITION_DEPTH + " levels";
 	static final String COMPOSED_UNREADABLE = "composed entity unreadable: ";
 	static final String RESOLUTION_FAILED = "composition walk failed: ";
+	static final String NO_INDEX = "the container index completed empty";
 	// uid and locations only, never the policy body
 	static final String UID_COLLISION = "Different policies share odrl:uid {} at {}; the entity fails closed";
 	static final String MISSING_COMPOSED = "Entity {} is composed of {}, which does not exist; it adds no policy";
+	static final String INDEX_FAILED = "The container index cannot be loaded, so every entity a catalog or category "
+			+ "can list fails closed: {}";
+	static final String OVER_LIMIT = "the catalogs and categories number more than %d, the limit of "
+			+ "access-policy.max-container-scan";
+	static final String NO_COUNT = "the scan of %s reported no total count at offset %d; general.countHeader is "
+			+ "unset, or the broker does not send that header";
+	static final String COUNT_CHANGED = "the scan of %s reported %d containers on its first page and %d at offset %d";
+	static final String SHORT_PAGE = "the scan of %s read %d of %d distinct containers before a short page at offset %d";
+	static final String TOO_MANY = "the scan of %s read %d distinct containers, more than its total count of %d";
+	static final String NO_PAGE = "the scan of %s returned no page at offset %d";
+	static final String NO_CONTAINER_ID = "a scanned %s has no usable id: %s";
+	private static final int FIRST_OFFSET = 0;
+	private static final String TYPE_SEPARATOR = ",";
 
 	private final EntityRepository delegate;
 	private final PolicyCarriers policyCarriers;
 	private final CompositionCache compositionCache;
+	private final AccessPolicyProperties properties;
 
 	public PolicyResolver(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
-			CompositionCache compositionCache) {
+			CompositionCache compositionCache, AccessPolicyProperties properties) {
 		this.delegate = delegate;
 		this.policyCarriers = policyCarriers;
 		this.compositionCache = compositionCache;
+		this.properties = properties;
 	}
 
 	/** The undecorated adapter, exposed so the wiring can be asserted on a running context. */
@@ -63,27 +89,52 @@ public class PolicyResolver {
 			return Mono.just(ResolvedPolicies.NONE);
 		}
 		return Mono.defer(() -> {
-			Walk walk = new Walk(id.toString());
+			// one index fetch per decision, a failed one included, however many of its nodes are contained
+			// an empty index would skip every container's policy, so it fails closed like a failed one
+			Walk walk = new Walk(id.toString(), compositionCache.index(Mono.defer(this::scanContainers))
+					.switchIfEmpty(Mono.error(() -> new IllegalStateException(NO_INDEX)))
+					.cache());
 			PolicyCarriers.View root = policyCarriers.view(entity);
 			walk.carried.addAll(root.carried());
 			walk.unreadable.addAll(root.unreadable());
-			return walk(walk, walk.rootId, root.composedOf(), 1).then(Mono.fromSupplier(() -> union(walk, scope)));
+			return walk(walk, walk.rootId, root.composedOf(), COMPOSED_OF, 1)
+					.then(Mono.defer(() -> containers(walk, walk.rootId, entity.getClass(), 1)))
+					.then(Mono.fromSupplier(() -> union(walk, scope)));
 		}).onErrorResume(e -> Mono.just(ResolvedPolicies.unreadable(
 				new UnreadablePolicy(String.valueOf(id), null, RESOLUTION_FAILED + e))));
 	}
 
 	// sequential (concatMap), so the walk's plain collections are never touched concurrently
-	private Mono<Void> walk(Walk walk, String referringId, List<ComposedReference> references, int depth) {
-		return Flux.fromIterable(references).concatMap(reference -> visit(walk, referringId, reference, depth)).then();
+	private Mono<Void> walk(Walk walk, String referringId, List<ComposedReference> references, String relation,
+			int depth) {
+		return Flux.fromIterable(references)
+				.concatMap(reference -> visit(walk, referringId, reference, relation, depth))
+				.then();
 	}
 
-	private Mono<Void> visit(Walk walk, String referringId, ComposedReference reference, int depth) {
+	/** Visits the containers listing {@code id}, whose type alone tells whether any can; reads no entity. */
+	private Mono<Void> containers(Walk walk, String id, Class<?> type, int depth) {
+		if (!policyCarriers.isContained(type)) {
+			return Mono.empty();
+		}
+		return walk.index
+				.map(index -> index.containersOf(id).stream()
+						.flatMap(container -> container.toComposed(policyCarriers).stream())
+						.toList())
+				.onErrorResume(e -> {
+					walk.unreadable.add(new UnreadablePolicy(prefixed(id, CONTAINERS), null, CONTAINERS_UNREADABLE + e));
+					return Mono.empty();
+				})
+				.flatMap(found -> walk(walk, id, found, CONTAINED_IN, depth));
+	}
+
+	private Mono<Void> visit(Walk walk, String referringId, ComposedReference reference, String relation, int depth) {
 		String id = reference.id();
-		// a diamond's shared entity or a cycle's way back adds nothing new
+		// a diamond's shared entity, a cycle's way back or a link held by both sides adds nothing new
 		if (!policyCarriers.isGoverned(reference.type()) || walk.visited.contains(id)) {
 			return Mono.empty();
 		}
-		String location = COMPOSED_LOCATION.formatted(referringId, COMPOSED_OF + id);
+		String location = COMPOSED_LOCATION.formatted(referringId, relation + id);
 		if (depth > MAX_COMPOSITION_DEPTH) {
 			walk.unreadable.add(new UnreadablePolicy(location, null, TOO_DEEP));
 			return Mono.empty();
@@ -114,8 +165,95 @@ public class PolicyResolver {
 					List<ComposedReference> children = node.composedOf().stream()
 							.flatMap(child -> child.toComposed(policyCarriers).stream())
 							.toList();
-					return walk(walk, id, children, depth + 1);
+					return walk(walk, id, children, COMPOSED_OF, depth + 1)
+							.then(Mono.defer(() -> containers(walk, id, reference.type(), depth + 1)));
 				});
+	}
+
+	/**
+	 * Builds the container index from an unfiltered scan of every container type: a filter on a list element does not
+	 * match on every storage. Fails, rather than miss a container, when the containers exceed
+	 * {@code max-container-scan} (checked on the first pages, before any further one) or a type's pages disagree with
+	 * its first page's total count.
+	 */
+	private Mono<ContainerIndex> scanContainers() {
+		int window = properties.getMaxWindow();
+		int limit = properties.getMaxContainerScan();
+		AtomicLong counted = new AtomicLong();
+		Map<String, List<CompositionNode.Reference>> containersByChild = new HashMap<>();
+		return Flux.fromIterable(policyCarriers.containerTypes())
+				.concatMap(type -> page(type, FIRST_OFFSET, window).map(first -> {
+					int total = count(type, first, FIRST_OFFSET);
+					if (counted.addAndGet(total) > limit) {
+						throw new ContainerScanException(OVER_LIMIT.formatted(limit));
+					}
+					return new TypeScan(type, first, total);
+				}))
+				.collectList()
+				.flatMap(scans -> Flux.fromIterable(scans)
+						.concatMap(scan -> read(scan, scan.first(), FIRST_OFFSET, window, new HashSet<>(),
+								containersByChild))
+						.then())
+				.then(Mono.fromSupplier(() -> new ContainerIndex(UUID.randomUUID().toString(),
+						Map.copyOf(containersByChild))))
+				.doOnError(e -> log.error(INDEX_FAILED, e.getMessage()));
+	}
+
+	// sequential per page, so the plain collections are never touched concurrently
+	private Mono<Void> read(TypeScan scan, PagedResult<?> page, int offset, int window, Set<String> ids,
+			Map<String, List<CompositionNode.Reference>> containersByChild) {
+		int total = scan.total();
+		int count = count(scan.type(), page, offset);
+		if (count != total) {
+			throw new ContainerScanException(COUNT_CHANGED.formatted(name(scan.type()), total, count, offset));
+		}
+		for (Object item : page.items()) {
+			PolicyCarriers.ListedId listed = policyCarriers.idOf(item);
+			if (listed.id() == null) {
+				throw new ContainerScanException(NO_CONTAINER_ID.formatted(name(scan.type()), listed.unusableReason()));
+			}
+			String id = listed.id().toString();
+			ids.add(id);
+			CompositionNode.Reference container = new CompositionNode.Reference(id, scan.type().type().getName());
+			for (ComposedReference link : policyCarriers.containedLinks(item)) {
+				List<CompositionNode.Reference> containers = containersByChild.computeIfAbsent(link.id(),
+						child -> new ArrayList<>());
+				if (!containers.contains(container)) {
+					containers.add(container);
+				}
+			}
+		}
+		if (ids.size() > total) {
+			throw new ContainerScanException(TOO_MANY.formatted(name(scan.type()), ids.size(), total));
+		}
+		if (ids.size() == total) {
+			return Mono.empty();
+		}
+		if (page.items().size() < window) {
+			throw new ContainerScanException(SHORT_PAGE.formatted(name(scan.type()), ids.size(), total, offset));
+		}
+		int next = offset + window;
+		return page(scan.type(), next, window)
+				.flatMap(nextPage -> read(scan, nextPage, next, window, ids, containersByChild));
+	}
+
+	private Mono<PagedResult<?>> page(PolicyCarriers.ContainerType type, int offset, int window) {
+		return Mono.defer(() -> delegate.findEntities(offset, window, type.type(), null, null,
+						String.join(TYPE_SEPARATOR, new TreeSet<>(type.entityTypes()))))
+				.<PagedResult<?>>map(page -> page)
+				.switchIfEmpty(Mono.error(() -> new ContainerScanException(NO_PAGE.formatted(name(type), offset))));
+	}
+
+	private static int count(PolicyCarriers.ContainerType type, PagedResult<?> page, int offset) {
+		Integer count = page.totalCount();
+		if (count == null) {
+			throw new ContainerScanException(NO_COUNT.formatted(name(type), offset));
+		}
+		return count;
+	}
+
+	private static String name(PolicyCarriers.ContainerType type) {
+		return type.type().getSimpleName() + type.entityTypes();
 	}
 
 	private static String prefixed(String id, String location) {
@@ -130,17 +268,34 @@ public class PolicyResolver {
 		return resolved.withUnreadable(walk.unreadable);
 	}
 
-	/** One resolution's state: carried policies root first, then depth-first in reference order. */
+	/**
+	 * One resolution's state: carried policies root first, then depth-first, each node's composition before its
+	 * containers. {@code index} is fetched at most once.
+	 */
 	private static final class Walk {
 
 		private final String rootId;
+		private final Mono<ContainerIndex> index;
 		private final List<CarriedPolicy> carried = new ArrayList<>();
 		private final List<UnreadablePolicy> unreadable = new ArrayList<>();
 		private final Set<String> visited = new HashSet<>();
 
-		private Walk(String rootId) {
+		private Walk(String rootId, Mono<ContainerIndex> index) {
 			this.rootId = rootId;
+			this.index = index;
 			visited.add(rootId);
+		}
+	}
+
+	/** A container type's first page and the total count every further page must repeat. */
+	private record TypeScan(PolicyCarriers.ContainerType type, PagedResult<?> first, int total) {
+	}
+
+	/** A container scan that cannot vouch for having read every container. */
+	private static final class ContainerScanException extends IllegalStateException {
+
+		private ContainerScanException(String message) {
+			super(message);
 		}
 	}
 }

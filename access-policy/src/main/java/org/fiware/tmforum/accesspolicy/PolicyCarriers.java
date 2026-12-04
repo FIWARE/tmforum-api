@@ -10,8 +10,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -31,10 +33,17 @@ public class PolicyCarriers {
 	static final String NO_ID = "its carrier read no id";
 	static final String ID_FAILED = "its carrier failed to read the id: ";
 	static final String FOREIGN_TYPE = "its id names a type its class does not map";
+	static final String NO_CONTAINED_LINKS = "the carrier returned no contained links";
+	private static final String NGSI_LD_ID_PREFIX = "urn:ngsi-ld:";
+	private static final char ID_SEPARATOR = ':';
 
 	private final List<PolicyCarrier<?>> registered;
 	private final ClassValue<List<PolicyCarrier<?>>> carriersByType;
 	private final Map<String, Class<?>> governedByName = new ConcurrentHashMap<>();
+	private final List<ContainerType> containerTypes;
+	private final Set<String> containerEntityTypes;
+	private final Set<String> governedEntityTypes;
+	private final Set<Class<?>> containedTypes;
 
 	public PolicyCarriers(List<PolicyCarrier<?>> carriers) {
 		this.registered = List.copyOf(carriers);
@@ -49,6 +58,15 @@ public class PolicyCarriers {
 				return registered.stream().filter(carrier -> carrier.carriedType().isAssignableFrom(type)).toList();
 			}
 		};
+		this.containerTypes = registered.stream().filter(carrier -> !carrier.containedTypes().isEmpty())
+				.map(carrier -> new ContainerType(carrier.carriedType(), Set.copyOf(carrier.entityTypes())))
+				.toList();
+		this.containerEntityTypes = containerTypes.stream().flatMap(container -> container.entityTypes().stream())
+				.collect(Collectors.toUnmodifiableSet());
+		this.governedEntityTypes = registered.stream().flatMap(carrier -> carrier.entityTypes().stream())
+				.collect(Collectors.toUnmodifiableSet());
+		this.containedTypes = registered.stream().flatMap(carrier -> carrier.containedTypes().stream())
+				.collect(Collectors.toUnmodifiableSet());
 	}
 
 	private static void requireUnrelated(PolicyCarrier<?> first, PolicyCarrier<?> second) {
@@ -63,6 +81,56 @@ public class PolicyCarriers {
 	/** True when a carrier governs {@code type} or one of its supertypes. */
 	public boolean isGoverned(Class<?> type) {
 		return !carriersByType.get(type).isEmpty();
+	}
+
+	/** The carriers that list other governed entities, in registration order; their scan builds the container index. */
+	public List<ContainerType> containerTypes() {
+		return containerTypes;
+	}
+
+	/** True when some container lists entities of {@code type} or one of its supertypes. */
+	public boolean isContained(Class<?> type) {
+		return containedTypes.stream().anyMatch(contained -> contained.isAssignableFrom(type));
+	}
+
+	/** True when {@code id}'s NGSI-LD type segment is a container's, so a write to it changes other entities' links. */
+	public boolean isContainerId(String id) {
+		return typeSegment(id).filter(containerEntityTypes::contains).isPresent();
+	}
+
+	/** True when {@code id}'s NGSI-LD type segment is one a carrier governs, so a node of it may be cached. */
+	public boolean isGovernedId(String id) {
+		return typeSegment(id).filter(governedEntityTypes::contains).isPresent();
+	}
+
+	/**
+	 * The entities container {@code entity} lists; empty when no single carrier governs it. Entries without id or type
+	 * are dropped, a failing or null walk throws, so a scan reading it fails rather than miss a link.
+	 */
+	public List<ComposedReference> containedLinks(Object entity) {
+		List<PolicyCarrier<?>> matching = entity == null ? List.of() : carriersByType.get(entity.getClass());
+		if (matching.size() != 1) {
+			return List.of();
+		}
+		List<ComposedReference> links = containedLinks(matching.getFirst(), entity);
+		if (links == null) {
+			throw new IllegalStateException(failure(matching.getFirst(), NO_CONTAINED_LINKS).toString());
+		}
+		return links.stream().filter(link -> link != null && link.id() != null && link.type() != null).toList();
+	}
+
+	private static <T> List<ComposedReference> containedLinks(PolicyCarrier<T> carrier, Object entity) {
+		return carrier.containedLinks(carrier.carriedType().cast(entity));
+	}
+
+	/** The {@code <type>} of {@code urn:ngsi-ld:<type>:<id>}; empty for null or any other shape. */
+	static Optional<String> typeSegment(String id) {
+		if (id == null || !id.startsWith(NGSI_LD_ID_PREFIX)) {
+			return Optional.empty();
+		}
+		int end = id.indexOf(ID_SEPARATOR, NGSI_LD_ID_PREFIX.length());
+		return end > NGSI_LD_ID_PREFIX.length() ? Optional.of(id.substring(NGSI_LD_ID_PREFIX.length(), end))
+				: Optional.empty();
 	}
 
 	/**
@@ -189,6 +257,10 @@ public class PolicyCarriers {
 
 	static UnreadablePolicy failure(PolicyCarrier<?> carrier, String reason) {
 		return new UnreadablePolicy(carrier.carriedType().getName(), null, reason);
+	}
+
+	/** A container carrier's governed class and the NGSI-LD types a scan of it lists. */
+	public record ContainerType(Class<?> type, Set<String> entityTypes) {
 	}
 
 	/** A listed entity's id, or the reason it cannot decide the entity; exactly one is set. */

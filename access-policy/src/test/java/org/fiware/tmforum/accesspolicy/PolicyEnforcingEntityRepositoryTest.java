@@ -558,7 +558,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		when(views.find(PolicyResolverTest.Node.class)).thenReturn(Optional.of(new NodeView()));
 		PolicyCarriers carriers = new PolicyCarriers(List.of(new PolicyResolverTest.NodeCarrier()));
 		repository = new PolicyEnforcingEntityRepository(delegate, carriers,
-				new PolicyResolver(delegate, carriers, compositionCache), decisionCache, compositionCache, properties,
+				new PolicyResolver(delegate, carriers, compositionCache, properties), decisionCache, compositionCache, properties,
 				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS);
 		decides(ROOT_UID, true);
 		decides(CHILD_UID, childPermitted);
@@ -651,7 +651,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		when(cacheManager.getCache(CompositionCache.CACHE_NAME).async().invalidate(any()))
 				.thenReturn(CompletableFuture.failedFuture(new IllegalStateException("cache down")));
 		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver, decisionCache,
-				new CompositionCache(cacheManager), properties, new PolicyResourceRenderer(JSON_MAPPER, views),
+				TestCaches.compositionCache(cacheManager), properties, new PolicyResourceRenderer(JSON_MAPPER, views),
 				CLIENT_ADDRESS);
 		AtomicInteger writes = new AtomicInteger();
 		when(write.apply(delegate)).thenReturn(Mono.fromRunnable(writes::incrementAndGet));

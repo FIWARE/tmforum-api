@@ -4,10 +4,16 @@ import io.micronaut.cache.AsyncCache;
 import io.micronaut.cache.CacheManager;
 import io.micronaut.cache.SyncCache;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -29,7 +35,46 @@ final class TestCaches {
 
 	/** A {@link CompositionCache} over {@code store}, for a test without an application context. */
 	static CompositionCache compositionCache(Map<Object, Object> store) {
-		return new CompositionCache(mapBacked(CompositionCache.CACHE_NAME, store));
+		return compositionCache(mapBacked(CompositionCache.CACHE_NAME, store));
+	}
+
+	/** A {@link CompositionCache} over {@code cacheManager}, governing the {@link ContainmentFixture} types. */
+	static CompositionCache compositionCache(CacheManager<?> cacheManager) {
+		return compositionCache(cacheManager, Clock.systemUTC());
+	}
+
+	static CompositionCache compositionCache(CacheManager<?> cacheManager, Clock clock) {
+		return compositionCache(cacheManager, clock, CompositionCache.LOAD_TIMEOUT);
+	}
+
+	static CompositionCache compositionCache(CacheManager<?> cacheManager, Clock clock, Duration loadTimeout) {
+		return new CompositionCache(cacheManager, ContainmentFixture.policyCarriers(), clock,
+				AccessPolicyProperties.DEFAULT_DECISION_TTL, loadTimeout);
+	}
+
+	/** A clock a test moves by hand. */
+	static final class MutableClock extends Clock {
+
+		private final AtomicReference<Instant> now = new AtomicReference<>(Instant.EPOCH);
+
+		void advance(Duration duration) {
+			now.updateAndGet(instant -> instant.plus(duration));
+		}
+
+		@Override
+		public ZoneId getZone() {
+			return ZoneOffset.UTC;
+		}
+
+		@Override
+		public Clock withZone(ZoneId zone) {
+			return this;
+		}
+
+		@Override
+		public Instant instant() {
+			return now.get();
+		}
 	}
 
 	/** A cache manager holding the single cache {@code name}, whose entries live in {@code store}. */
@@ -50,6 +95,10 @@ final class TestCaches {
 		});
 		when(asyncCache.invalidate(any())).thenAnswer(invocation ->
 				CompletableFuture.completedFuture(store.remove(invocation.getArgument(0)) != null));
+		when(asyncCache.invalidateAll()).thenAnswer(invocation -> {
+			store.clear();
+			return CompletableFuture.completedFuture(true);
+		});
 		return cacheManager;
 	}
 }

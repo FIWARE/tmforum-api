@@ -18,7 +18,11 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,6 +41,8 @@ class CatalogAndCategoryPolicyCarrierTest {
 			 "odrl:permission": {"dspace:scope": "catalog", "odrl:action": {"@id": "odrl:read"}}}""".formatted(POLICY_UID);
 	private static final String OTHER_PROPERTY = "otherExtension";
 	private static final String STRING_VALUE = "not a policy";
+	private static final String OTHER_ID_PREFIX = "urn:ngsi-ld:listed:";
+	private static final int SEVERAL = 3;
 
 	private record Governed(String name, PolicyCarrier<EntityWithId> carrier,
 			Function<List<UnmappedProperty>, EntityWithId> entity) {
@@ -114,6 +120,69 @@ class CatalogAndCategoryPolicyCarrierTest {
 		category.setParentId(parent);
 
 		assertEquals(expected, new CategoryPolicyCarrier(OBJECT_MAPPER).composedOf(category), description);
+	}
+
+	static Stream<Arguments> containedTypes() {
+		return Stream.of(
+				Arguments.of(new CatalogPolicyCarrier(OBJECT_MAPPER), Set.of(Category.class)),
+				Arguments.of(new CategoryPolicyCarrier(OBJECT_MAPPER), Set.of(ProductOffering.class, Category.class)),
+				Arguments.of(new ProductOfferingPolicyCarrier(OBJECT_MAPPER), Set.of()));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("containedTypes")
+	void containedTypesNameWhatTheContainerLists(PolicyCarrier<?> carrier, Set<Class<?>> expected) {
+		assertEquals(expected, carrier.containedTypes());
+	}
+
+	static Stream<Arguments> listedIds() {
+		return Stream.of(
+				Arguments.of("none", null),
+				Arguments.of("empty", List.of()),
+				Arguments.of("one", List.of(OTHER_ID_PREFIX + 0)),
+				Arguments.of("several", IntStream.range(0, SEVERAL).mapToObj(i -> OTHER_ID_PREFIX + i).toList()));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listedIds")
+	void aCatalogListsItsCategories(String description, List<String> ids) {
+		Catalog catalog = new Catalog(CATALOG_ID);
+		catalog.setCategory(refs(ids, CategoryRef::new));
+
+		assertEquals(references(ids, Category.class),
+				new CatalogPolicyCarrier(OBJECT_MAPPER).containedLinks(catalog), description);
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listedIds")
+	void aCategoryListsItsOfferingsAndSubCategories(String description, List<String> ids) {
+		Category category = new Category(CATEGORY_ID);
+		category.setProductOffering(refs(ids, ProductOfferingRef::new));
+		category.setSubCategory(refs(ids, CategoryRef::new));
+
+		List<ComposedReference> expected = new ArrayList<>(references(ids, ProductOffering.class));
+		expected.addAll(references(ids, Category.class));
+		assertEquals(expected, new CategoryPolicyCarrier(OBJECT_MAPPER).containedLinks(category), description);
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listedIds")
+	void nullEntriesAreSkipped(String description, List<String> ids) {
+		List<CategoryRef> refs = new ArrayList<>(Arrays.asList((CategoryRef) null));
+		refs.addAll(Objects.requireNonNullElse(refs(ids, CategoryRef::new), List.of()));
+		Catalog catalog = new Catalog(CATALOG_ID);
+		catalog.setCategory(refs);
+
+		assertEquals(references(ids, Category.class),
+				new CatalogPolicyCarrier(OBJECT_MAPPER).containedLinks(catalog), description);
+	}
+
+	private static <R> List<R> refs(List<String> ids, Function<String, R> ref) {
+		return ids == null ? null : ids.stream().map(ref).collect(Collectors.toCollection(ArrayList::new));
+	}
+
+	private static List<ComposedReference> references(List<String> ids, Class<?> type) {
+		return ids == null ? List.of() : ids.stream().map(id -> new ComposedReference(id, type)).toList();
 	}
 
 	private static EntityWithId withProperties(EntityWithId entity, List<UnmappedProperty> properties) {

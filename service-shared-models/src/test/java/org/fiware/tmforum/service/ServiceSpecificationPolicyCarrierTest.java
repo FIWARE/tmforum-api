@@ -3,7 +3,9 @@ package org.fiware.tmforum.service;
 import org.fiware.tmforum.accesspolicy.PolicyScope;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
 import org.fiware.tmforum.accesspolicy.UnreadablePolicy;
+import org.fiware.tmforum.common.mapping.IdHelper;
 import org.fiware.tmforum.servicecatalog.domain.ServiceSpecification;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -21,6 +23,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ServiceSpecificationPolicyCarrierTest {
 
@@ -141,5 +144,11 @@ class ServiceSpecificationPolicyCarrierTest {
 	@MethodSource("typeSegments")
 	void hasOwnTypeOnlyForItsTypeSegment(String description, String id, boolean expected) {
 		assertEquals(expected, CARRIER.hasOwnType(new ServiceSpecification(SPECIFICATION_ID), URI.create(id)));
+	}
+
+	@Test
+	void entityTypesHoldTheTypeSegmentOfACreatedId() {
+		URI createdId = new ServiceSpecification("id").getId();
+		assertTrue(CARRIER.entityTypes().contains(IdHelper.typeSegment(createdId).orElseThrow()));
 	}
 }

@@ -16,6 +16,7 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Reads the policies a {@link ProductSpecification} carries in its {@code authorizationPolicy} characteristics, and its
@@ -36,6 +37,11 @@ public class ProductSpecificationPolicyCarrier implements PolicyCarrier<ProductS
 	@Override
 	public Class<ProductSpecification> carriedType() {
 		return ProductSpecification.class;
+	}
+
+	@Override
+	public Set<String> entityTypes() {
+		return IdHelper.entityTypesOf(carriedType());
 	}
 
 	@Override

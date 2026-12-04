@@ -72,6 +72,8 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxConcurrentLists, 32),
 				Arguments.of("max-concurrent-lists-per-subject", (Function<AccessPolicyProperties, Object>)
 						AccessPolicyProperties::getMaxConcurrentListsPerSubject, 4),
+				Arguments.of("max-container-scan",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxContainerScan, 10000),
 				Arguments.of("decision-ttl",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDecisionTtl,
 						Duration.ofSeconds(60)),
@@ -142,6 +144,8 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxConcurrentLists, 4),
 				Arguments.of("max-concurrent-lists-per-subject", "2", (Function<AccessPolicyProperties, Object>)
 						AccessPolicyProperties::getMaxConcurrentListsPerSubject, 2),
+				Arguments.of("max-container-scan", "50",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxContainerScan, 50),
 				Arguments.of("decision-ttl", "30s",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDecisionTtl,
 						Duration.ofSeconds(30)),
@@ -204,6 +208,7 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("max-concurrent-lists"), "many"), "max-concurrent-lists"),
 				Arguments.of(Map.of(key("max-concurrent-lists-per-subject"), "many"),
 						"max-concurrent-lists-per-subject"),
+				Arguments.of(Map.of(key("max-container-scan"), "many"), "max-container-scan"),
 				Arguments.of(Map.of(key("enabled"), "false", key("decision-ttl"), "60"), "decision-ttl")));
 	}
 

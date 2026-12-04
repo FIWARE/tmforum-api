@@ -165,6 +165,11 @@ class PolicyEnforcingEntityRepositoryContextTest {
 		}
 
 		@Override
+		public Set<String> entityTypes() {
+			return Set.of("wiring-node");
+		}
+
+		@Override
 		public URI id(WiringNode entity) {
 			return URI.create(entity.id());
 		}

@@ -38,6 +38,7 @@ class CompositionEvictionHttpTest {
 	private static final String CACHE_SIZE = "1000";
 	private static final Map<String, Object> PROPERTIES = Map.ofEntries(
 			entry(ScriptedBroker.ENABLED_PROPERTY, "true"),
+			entry(CharacterizationPolicyCarrier.ENABLED_PROPERTY, "true"),
 			entry("micronaut.server.port", "-1"),
 			entry("mapping.strictRelationships", "false"),
 			entry("micronaut.caches.entities.maximum-size", CACHE_SIZE),
