@@ -247,6 +247,16 @@ fail-open window.
   none). A node of a type that no carrier contains never loads the index. The node comes from the cache or from the
   entity, and only its id is needed, so a node served by `CompositionCache` gets its containers without a read. The
   walk's `visited` set dedups a container reached both forwards and through the index.
+* A listed root is not trusted for its composition. The same Orion-LD deviation strips the root of a list decision:
+  an offering whose own `category` holds two ids reaches `PageRefill` without them, so the forward walk would visit
+  nothing and the offering would escape its categories' and catalogs' policies in lists while `404` by id (fail open).
+  `PolicyResolver.resolveListed`, which `PolicyEnforcingEntityRepository` uses for every listed entity, therefore
+  walks the listed entity's references followed by those of the root's stored node, read through
+  `CompositionCache.node` like a composed node (cached under the root's id, evicted by its writes; a container root
+  waits for the index, which seeded its node). A read that fails records an `UnreadablePolicy` at
+  `<id>#storedComposition`; a root deleted since the list keeps its listed references. The root's own carried policies
+  and the PDP `resource` still come from the listed entity: no carrier reads a policy from a relationship list. A
+  `get` decision keeps `resolve`, since the entity it decides was read by id.
 * Eviction: `CompositionCache.evict(String id)` is the one method both write paths reach. `entityChanged` (API
   writes through an `EntityEventPublisher`) delegates to it, and so do `PolicyEnforcingEntityRepository`'s
   `create`/`update`/`deleteDomainEntity` (direct writers). If `id`'s NGSI-LD type segment is one of
@@ -299,6 +309,9 @@ fail-open window.
   failure, a storage outage), a process makes at most one load attempt per `INDEX_FAILURE_RETRY_INTERVAL`, whatever
   the number of decisions. An over-limit attempt costs at most one `findEntities` call per container type, and any
   other failing attempt at most the cold-index formula above plus one `get` per container listed before it failed.
+  A list decision also reads its root's stored node: one `get` per listed governed entity whose node is not cached,
+  0 when warm. A catalog or category write drops every node, so the first list after it re-reads each listed entity
+  once per process, on top of the rebuild.
 * Tests:
   * `PolicyResolverTest`: an offering inherits its catalog's policy through a category and a parent category; the same
     through links held only by the container (`Category.productOffering`, `Category.subCategory`), with each container
@@ -311,7 +324,10 @@ fail-open window.
     index once. Read by id (`PolicyResolverContainerTest`): a scanned container whose `get` errors makes the index
     unreadable, nothing is cached and the next read after `INDEX_FAILURE_RETRY_INTERVAL` scans again; one whose `get` is
     empty (deleted after the scan) adds no link and the index is still built; each container is read once, by the
-    scan, which seeds the walk's node. Completeness (parameterized over the type and the page): a page whose `totalCount` differs from the
+    scan, which seeds the walk's node. Listed roots (`PolicyResolverContainerTest`): an offering listed without its two
+    categories inherits them and their catalog through `resolveListed` (and not through `resolve`); its stored node is
+    read once, then served from the cache until its own evict; a failing read is unreadable at `storedComposition`
+    while the listed links are still followed; a root deleted since the list keeps its listed links. Completeness (parameterized over the type and the page): a page whose `totalCount` differs from the
     first page's, a null `totalCount`, a short page before `totalCount` distinct ids were read (a container skipped
     between pages, or a duplicate id that pushed one out) and more distinct ids than `totalCount` each make the index
     unreadable, nothing is cached, and the next read after `INDEX_FAILURE_RETRY_INTERVAL` scans again. Paging (parameterized over 0, `max-window` - 1,
@@ -319,13 +335,13 @@ fail-open window.
     empty trailing page is requested. Over the limit (parameterized: the catalogs' `totalCount` alone exceeds
     `max-container-scan`, or only the sum with the categories' does): the load fails after 1 or 2 `findEntities` calls
     respectively, no second page of any type is requested, and nothing is cached.
-  * Query count, in `PolicyEnforcingEntityRepositoryTest`, with the delegate's `findEntities` and `get` calls counted:
+  * Query count, in `ContainerQueryCountTest`, with the delegate's `findEntities` and `get` calls counted:
     a list page of 100 offerings spread over 3 categories in 1 catalog (all below `max-window`). The delegate answers
     asynchronously (each call completes after a short delay on another scheduler), so up to `DECISION_CONCURRENCY`
     decisions miss the cache at the same time, which is the case single-flight exists for. Cold: 2 index
-    `findEntities` and 4 container `get`s (by the index build, which seeds the nodes the walk needs) on top of today's
-    count for the same page without containers. Warm: 0 extra. After a category update through the decorator: 2 + 4
-    again, once. The cache is wrapped so its reads are
+    `findEntities`, 4 container `get`s (by the index build, which seeds the nodes the walk needs) and 100 root `get`s
+    (one stored node per listed offering) on top of today's count for the same page without containers. Warm: 0
+    extra. After a category update through the decorator: 2 + 4 + 100 again, once. The cache is wrapped so its reads are
     counted by key as well: warm, the page reads `CONTAINER_INDEX_STAMP_KEY` once per decision and
     `CONTAINER_INDEX_KEY` not at all; cold and after the update, `CONTAINER_INDEX_KEY` once. Assert exact numbers, and
     repeat the cold run (`@RepeatedTest`) so a race shows up. Step 8 records them in ARCHITECTURE.md.
@@ -357,7 +373,7 @@ fail-open window.
     decorator): a cached index is gone afterwards.
 * Acceptance: an offering without a policy, in a category listed by a catalog whose policy denies the subject, answers
   `404` by id and is absent from `/productOffering` lists. That holds whichever side holds each link, and also when
-  the container's list has several entries, on every storage. So does the category on `/category`. The catalog's
+  the container's list has several entries, or the offering's own `category` list has several, on every storage. So does the category on `/category`. The catalog's
   policy is sent to the PDP with the offering (or category) as `resource`.
 
 ### Step 6: Retire `derive-catalog-visibility`
@@ -380,7 +396,8 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
   * a "Partner Preview" catalog with an `accessPolicy` permitting only the partner identity (rules in
     `StubPolicyDecisionPoint`), listing categories `preview` and `preview-extra`. `preview` lists `preview-sub` and
     `preview-extra` in its `subCategory` only (neither has a `parentId`). Two offerings without a policy name
-    `preview` in their own `category`. A third offering without a policy is listed only in `preview-sub`'s
+    `preview` in their own `category`; the second names `public` there too, a two-id list on the child's side, which
+    Orion-LD leaves out of a list's entities (and the public category must not unhide it). A third offering without a policy is listed only in `preview-sub`'s
     `productOffering`, next to the first offering (its own `category` is empty). No preview category has a policy.
     Every container list here holds two ids, the shape Orion-LD's `q` never matches, so the IT proves on every
     storage that the index does not depend on it;
@@ -402,8 +419,8 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
     the three categories and the 3 offerings, and none of them is in the partner's lists.
   * Create (Step 4's create notification): **as the partner**, read `public` and the public offering, which are
     visible and now cached. Create a second catalog listing `public` with an `accessPolicy` permitting only
-    `outsider`. Right after the create returns, the partner gets `404` on `public` and on the public offering, and
-    neither is in the partner's lists, while the public catalog stays visible to them. The non-partner is not used for
+    `outsider`. Right after the create returns, the partner gets `404` on `public`, on the public offering and on the
+    second preview offering (also in `public`), and none of them is in the partner's lists, while the public catalog stays visible to them. The non-partner is not used for
     this check: the offering's own policy already hides it from them, so their view would pass without any eviction.
 * Acceptance: `mvn integration-test -pl product-catalog -Dit.test=AccessPolicyCatalogIT -DskipTests` passes for
   `-Dbroker=orion-ld`, `scorpio` and `postgresql`.
@@ -421,7 +438,8 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
   the property table and the sample yaml. Update the composition section (category/catalog links in both directions,
   categories inheriting as roots, depth 8, the container index (unfiltered scan because of `MULTI_ELEMENT_LIST_NEVER_MATCHES`,
   `max-container-scan`, the per-type completeness check against `totalCount` and the stop at that count, one cache
-  key plus its stamp key, the stamp repair and the process-local copy, one index fetch per walk, single-flight loads (map first, entry removed after the store), the
+  key plus its stamp key, the stamp repair and the process-local copy, one index fetch per walk, `resolveListed`
+  reading a listed root's stored node because of `MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY`, single-flight loads (map first, entry removed after the store), the
   over-limit check on the first pages' counts, the failure retry interval, the stale-store guard (global generation
   for catalog and category writes only, a per-entry mark for others, ungoverned ids ignored)),
   invalidate-all on catalog and category writes from both write paths, create notifications). Add a "cost" paragraph with the Step 5 formula and the counted numbers, and add

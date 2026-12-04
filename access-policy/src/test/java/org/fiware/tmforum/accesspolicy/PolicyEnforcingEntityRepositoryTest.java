@@ -785,7 +785,7 @@ class PolicyEnforcingEntityRepositoryTest {
 					? new PolicyCarriers.ListedId(URI.create(offering.id()), null)
 					: new PolicyCarriers.ListedId(null, PolicyCarriers.NO_ID);
 		});
-		when(policyResolver.resolve(any(), any(), eq(PolicyScope.CATALOG))).thenAnswer(invocation -> Mono.just(
+		when(policyResolver.resolveListed(any(), any(), eq(PolicyScope.CATALOG))).thenAnswer(invocation -> Mono.just(
 				new ResolvedPolicies(Map.of(denied(invocation.getArgument(0)) ? DENIED_UID : ALLOWED_UID,
 						FIRST_POLICY), List.of())));
 		decides(ALLOWED_UID, true);
@@ -901,7 +901,7 @@ class PolicyEnforcingEntityRepositoryTest {
 
 		assertEquals(List.of(other, allowed), pageAsConsumer(FIND_ENTITIES_POLYMORPHIC, OFFSET, LIMIT).items());
 
-		verify(policyResolver, never()).resolve(same(other), any(), any());
+		verify(policyResolver, never()).resolveListed(same(other), any(), any());
 	}
 
 	static Stream<Arguments> nullPages() {
@@ -1017,7 +1017,7 @@ class PolicyEnforcingEntityRepositoryTest {
 
 		assertEquals(mode == Mode.OBSERVE ? stored : List.of(allowed), page.get().items());
 		assertEquals(List.of(allowed), recordingView.rendered);
-		verify(policyResolver, never()).resolve(same(unusable), any(), any());
+		verify(policyResolver, never()).resolveListed(same(unusable), any(), any());
 		verify(decisionCache, times(1)).decide(any(), any(), anyString(), anyString(), any(), any());
 		assertEquals(mode == Mode.OBSERVE ? UNUSABLE_IN_LIST : 0, logged.get().size());
 		logged.get().forEach(event -> assertTrue(event.getFormattedMessage().contains("resource "

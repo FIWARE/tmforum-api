@@ -187,22 +187,27 @@ public class AccessPolicyCatalogIT extends AbstractApiIT implements TestProperty
 				withPolicy(withRefs(named(), CATEGORY, fixture.get(Node.PUBLIC)), OUTSIDER_POLICY_UID));
 
 		// the non-partner is no witness here: the public offering's own policy already hides it from them
-		assertVisible(Caller.PARTNER, fixture, EnumSet.complementOf(EnumSet.of(Node.PUBLIC, Node.PUBLIC_OFFERING)));
+		// the second preview offering is also in the public category
+		assertVisible(Caller.PARTNER, fixture, EnumSet.complementOf(EnumSet.of(Node.PUBLIC, Node.PUBLIC_OFFERING,
+				Node.SECOND_PREVIEW_OFFERING)));
 		assertEquals(HttpStatus.NOT_FOUND, read(CATALOG_PATH, outsiderCatalog, Caller.PARTNER),
 				"The new catalog's own policy must hide it.");
 	}
 
 	/**
 	 * UC-3, created by the partner. Every container list holds two ids, the shape Orion-LD's {@code q} never matches,
-	 * and only {@code PREVIEW_CATALOG} and {@code PUBLIC_OFFERING} carry a policy.
+	 * and so does {@code SECOND_PREVIEW_OFFERING}'s own {@code category} ({@code PREVIEW} and {@code PUBLIC}), the shape
+	 * Orion-LD leaves out of a list's entities. Only {@code PREVIEW_CATALOG} and {@code PUBLIC_OFFERING} carry a policy.
 	 */
 	private Map<Node, String> createFixture() throws Exception {
 		Map<Node, String> ids = new EnumMap<>(Node.class);
+		ids.put(Node.PUBLIC, post(CATEGORY_PATH, named()));
 		ids.put(Node.PREVIEW, post(CATEGORY_PATH, named()));
 		ids.put(Node.PREVIEW_EXTRA, post(CATEGORY_PATH, named()));
 		ids.put(Node.PREVIEW_OFFERING, createOffering(body -> withRefs(body, CATEGORY, ids.get(Node.PREVIEW))));
-		ids.put(Node.SECOND_PREVIEW_OFFERING,
-				createOffering(body -> withRefs(body, CATEGORY, ids.get(Node.PREVIEW))));
+		// its own two-id list is left out of Orion-LD's list results, and the public category must not unhide it
+		ids.put(Node.SECOND_PREVIEW_OFFERING, createOffering(
+				body -> withRefs(body, CATEGORY, ids.get(Node.PREVIEW), ids.get(Node.PUBLIC))));
 		ids.put(Node.SUB_ONLY_OFFERING, createOffering(UnaryOperator.identity()));
 		ids.put(Node.PREVIEW_SUB, post(CATEGORY_PATH, withRefs(named(), PRODUCT_OFFERING,
 				ids.get(Node.PREVIEW_OFFERING), ids.get(Node.SUB_ONLY_OFFERING))));
@@ -212,7 +217,6 @@ public class AccessPolicyCatalogIT extends AbstractApiIT implements TestProperty
 		ids.put(Node.PREVIEW_CATALOG, post(CATALOG_PATH, withPolicy(
 				withRefs(named(), CATEGORY, ids.get(Node.PREVIEW), ids.get(Node.PREVIEW_EXTRA)), PREVIEW_POLICY_UID)));
 
-		ids.put(Node.PUBLIC, post(CATEGORY_PATH, named()));
 		ids.put(Node.PUBLIC_OFFERING, createOffering(
 				body -> AccessPolicyTestSupport.withUc1Term(withRefs(body, CATEGORY, ids.get(Node.PUBLIC)))));
 		ids.put(Node.PUBLIC_CATALOG, post(CATALOG_PATH, withRefs(named(), CATEGORY, ids.get(Node.PUBLIC))));

@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 
 /**
  * Resolves an entity's policies together with those of the entities it is composed of (AP-11) and of the containers
@@ -41,6 +42,7 @@ public class PolicyResolver {
 	static final String CONTAINED_IN = "containedIn ";
 	static final String CONTAINERS = "containers";
 	static final String CONTAINERS_UNREADABLE = "containers unreadable: ";
+	static final String STORED_COMPOSITION = "storedComposition";
 	static final String TOO_DEEP = "composition deeper than " + MAX_COMPOSITION_DEPTH + " levels";
 	static final String COMPOSED_UNREADABLE = "composed entity unreadable: ";
 	static final String RESOLUTION_FAILED = "composition walk failed: ";
@@ -87,6 +89,19 @@ public class PolicyResolver {
 	 * completes empty: a failure comes back unreadable; {@link ResolvedPolicies#NONE} for null or ungoverned.
 	 */
 	public Mono<ResolvedPolicies> resolve(Object entity, URI id, PolicyScope scope) {
+		return resolve(entity, id, scope, false);
+	}
+
+	/**
+	 * {@link #resolve} for an entity a list returned, which may lack a relationship list of two or more elements
+	 * ({@code KnownDeviation.MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY}): the root's composition also comes from its stored
+	 * node, cached like a composed one, so a dropped list cannot hide a composed entity's policy.
+	 */
+	public Mono<ResolvedPolicies> resolveListed(Object entity, URI id, PolicyScope scope) {
+		return resolve(entity, id, scope, true);
+	}
+
+	private Mono<ResolvedPolicies> resolve(Object entity, URI id, PolicyScope scope, boolean listed) {
 		if (entity == null || !policyCarriers.isGoverned(entity.getClass())) {
 			return Mono.just(ResolvedPolicies.NONE);
 		}
@@ -99,7 +114,10 @@ public class PolicyResolver {
 			PolicyCarriers.View root = policyCarriers.view(entity);
 			walk.carried.addAll(root.carried());
 			walk.unreadable.addAll(root.unreadable());
-			return walk(walk, walk.rootId, root.composedOf(), COMPOSED_OF, 1)
+			Mono<List<ComposedReference>> composedOf = listed
+					? storedComposition(walk, new ComposedReference(walk.rootId, entity.getClass()), root.composedOf())
+					: Mono.just(root.composedOf());
+			return composedOf.flatMap(references -> walk(walk, walk.rootId, references, COMPOSED_OF, 1))
 					.then(Mono.defer(() -> containers(walk, walk.rootId, entity.getClass(), 1)))
 					.then(Mono.fromSupplier(() -> union(walk, scope)));
 		}).onErrorResume(e -> Mono.just(ResolvedPolicies.unreadable(
@@ -142,14 +160,7 @@ public class PolicyResolver {
 			return Mono.empty();
 		}
 		walk.visited.add(id);
-		Mono<CompositionNode> read = Mono.defer(() -> delegate.get(URI.create(id), reference.type()))
-				.map(entity -> CompositionNode.of(policyCarriers.view(entity)));
-		// an index load caches every container's node, so a container waits for it rather than read itself twice; a
-		// failed index is recorded where the walk asks it for containers
-		Mono<Void> seeded = policyCarriers.isContainerId(id)
-				? walk.index.onErrorResume(e -> Mono.empty()).then()
-				: Mono.empty();
-		return seeded.then(compositionCache.node(reference, read))
+		return node(walk, reference)
 				.map(Optional::of)
 				.defaultIfEmpty(Optional.empty())
 				.onErrorResume(e -> {
@@ -174,6 +185,37 @@ public class PolicyResolver {
 							.toList();
 					return walk(walk, id, children, COMPOSED_OF, depth + 1)
 							.then(Mono.defer(() -> containers(walk, id, reference.type(), depth + 1)));
+				});
+	}
+
+	/** {@code reference}'s node from the cache, else read by id; empty when the entity does not exist. */
+	private Mono<CompositionNode> node(Walk walk, ComposedReference reference) {
+		String id = reference.id();
+		Mono<CompositionNode> read = Mono.defer(() -> delegate.get(URI.create(id), reference.type()))
+				.map(entity -> CompositionNode.of(policyCarriers.view(entity)));
+		// an index load caches every container's node, so a container waits for it rather than read itself twice; a
+		// failed index is recorded where the walk asks it for containers
+		Mono<Void> seeded = policyCarriers.isContainerId(id)
+				? walk.index.onErrorResume(e -> Mono.empty()).then()
+				: Mono.empty();
+		return seeded.then(compositionCache.node(reference, read));
+	}
+
+	/**
+	 * The listed root's references followed by its stored node's; a duplicate is skipped by the walk. A root deleted
+	 * since the list keeps the listed ones, and an unreadable node is recorded as unreadable.
+	 */
+	private Mono<List<ComposedReference>> storedComposition(Walk walk, ComposedReference root,
+			List<ComposedReference> listed) {
+		return node(walk, root)
+				.map(node -> Stream.concat(listed.stream(), node.composedOf().stream()
+								.flatMap(child -> child.toComposed(policyCarriers).stream()))
+						.toList())
+				.defaultIfEmpty(listed)
+				.onErrorResume(e -> {
+					walk.unreadable.add(new UnreadablePolicy(prefixed(root.id(), STORED_COMPOSITION), null,
+							COMPOSED_UNREADABLE + e));
+					return Mono.just(listed);
 				});
 	}
 

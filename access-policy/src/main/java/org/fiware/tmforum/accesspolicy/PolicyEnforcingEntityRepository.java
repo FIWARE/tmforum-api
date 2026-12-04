@@ -130,7 +130,17 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	/** The entity's single outcome: the default, an unrenderable entity, or the first denial, else the last permit. */
 	Mono<AccessDecision> decide(Object entity, String type, URI id, Subject subject) {
-		return policyResolver.resolve(entity, id, PolicyScope.CATALOG)
+		return decideOn(policyResolver.resolve(entity, id, PolicyScope.CATALOG), entity, type, id, subject);
+	}
+
+	// a listed entity may lack a relationship list a get returns, so its composition is read from storage as well
+	private Mono<AccessDecision> decideListed(Object entity, String type, URI id, Subject subject) {
+		return decideOn(policyResolver.resolveListed(entity, id, PolicyScope.CATALOG), entity, type, id, subject);
+	}
+
+	private Mono<AccessDecision> decideOn(Mono<ResolvedPolicies> policies, Object entity, String type, URI id,
+			Subject subject) {
+		return policies
 				// the composition walk may complete on the adapter's I/O thread, and the render below may block
 				.publishOn(Schedulers.boundedElastic())
 				.flatMap(resolved -> decide(resolved, entity, type, id, subject));
@@ -308,7 +318,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		}
 		String type = resourceType(id, entityClass);
 		// the delegate may emit on the event loop: keep the resolver's synchronous part off it, too
-		return Mono.defer(() -> decide(entity, type, id, subject))
+		return Mono.defer(() -> decideListed(entity, type, id, subject))
 				.subscribeOn(Schedulers.boundedElastic())
 				.map(decision -> {
 					failOnPdpOutage(decision);
