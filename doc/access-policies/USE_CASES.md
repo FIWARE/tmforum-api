@@ -15,7 +15,7 @@ resolved from the caller's token satisfies the policy's constraints.
 |---|---|---|---|
 | [UC-1](#uc-1--an-entity-restricted-by-a-subject-attribute) | Entity restricted by a subject attribute | `catalog` + `contract.negotiation` | 2–4 |
 | [UC-2](#uc-2--visible-but-not-orderable) | Visible but not orderable | `contract.negotiation` | 4 |
-| [UC-3](#uc-3--a-private-catalog-for-a-named-partner) | Private catalog for a named partner | `catalog`, derived | 3 |
+| [UC-3](#uc-3--a-private-catalog-for-a-named-partner) | Private catalog for a named partner | `catalog`, inherited | 3 |
 | [UC-4](#uc-4--one-policy-one-answer-on-every-path) | One policy, one answer on every path | both | 3 |
 | [UC-5](#uc-5--a-caller-acting-for-a-user) | A caller acting for a user | `catalog` | 3 |
 | [UC-6](#uc-6--a-restriction-inherited-from-a-shared-service-specification) | Restriction inherited from a composed specification | `catalog` | 3 |
@@ -96,28 +96,29 @@ product-order collection is unchanged.
 **Goal.** A "Partner Preview" `Catalog` holding several offerings, visible to one named subject. The
 provider wants to write the restriction **once**, on the catalog, not on every offering in it.
 
-**Preconditions.** A policy targeting the catalog by id, registered at the PDP
-([POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#a-catalog-restricted-to-a-named-partner)). The offerings
-in it carry no policy of their own.
+**Preconditions.** The policy is carried on the catalog as a top-level `accessPolicy` extension,
+with a `@schemaLocation` that admits it
+([POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#a-catalog-restricted-to-a-named-partner)); nothing is
+registered at the PDP. The categories and offerings in it carry no policy of their own. An offering
+is in the catalog through any link, held by either side: its `category`, or a category's
+`productOffering`, with the category listed in the catalog's `category` directly or below a parent
+(`parentId` or the parent's `subCategory`).
 
 **Main flow.**
-1. The partner lists catalogs; the preview catalog is present, and its offerings are listed.
-2. Any other consumer lists catalogs; the preview catalog is absent — and **its offerings are absent
-   too**, by downward derivation.
-3. That consumer reads a preview offering by id: `404`.
+1. The partner lists catalogs; the preview catalog is present, and its categories and offerings are
+   listed.
+2. Any other consumer lists catalogs; the preview catalog is absent — and **its categories and
+   offerings are absent too**, by downward inheritance.
+3. That consumer reads a preview category or offering by id: `404`.
 
 **Acceptance criteria.**
-* One policy on the catalog governs every offering in it.
+* One policy on the catalog governs every category and offering in it, whichever side holds each
+  link.
 * An offering's own policy, where it has one, is combined with the catalog's, never overridden.
-* With `derive-catalog-visibility: true`, a catalog that becomes empty for a subject is itself
-  hidden from them; with it `false`, it stays visible and empty.
+* An empty catalog stays visible: a catalog's visibility is its own policy's, there is no upward
+  rule.
 
-**Open point.** TMF620 gives `Catalog` no characteristic array, so the policy has no carrier on the
-entity. Matching a PDP-registered policy by target id avoids a schema change — this use case is the
-test of whether that is sufficient in practice.
-
-**Integration test** — `AccessPolicyCatalogIT`, parameterized over
-`derive-catalog-visibility` true/false.
+**Integration test** — `AccessPolicyCatalogIT`, on every storage.
 
 ---
 

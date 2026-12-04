@@ -23,7 +23,7 @@ asks. Everything here follows the conventions already used in
 | `tmf:resource` | the resource **type** (`productOffering`, `catalog`, …) | exists in the reference PDP |
 | `tmf:resourceId` | the instance id | **new** |
 | `tmf:relatedParty` | the caller's role on the entity. The right operand is a `role` string; `odrl:eq` holds when some entry of the forwarded entity's `relatedParty` has that `role` and an `id` the PAP resolves (e.g. `urn:ngsi-ld:organization:<uuid>` to a DID) to the subject's identity | **new** |
-| `tmf:catalog`, `tmf:category` | the containing catalog / category, read by the PAP from the forwarded entity | **new** |
+| `tmf:catalog`, `tmf:category` | the containing catalog / category, read by the PAP from the forwarded entity. That entity shows only the links it holds itself (e.g. `ProductOffering.category`), not container-side ones such as `Category.productOffering`, so such a constraint sees less than the API's composition does | **new** |
 | `vc:type`, `vc:role` | credential type, role claim | exist in the reference PDP |
 | `vc:<claim>` | any claim of a presented, verified credential — `vc:country`, `vc:legalName`, … | **new** (generic form) |
 | `odrl:spatial` | the standard ODRL spatial operand, mapped onto the subject's established country | **new**, optional sugar over `vc:country` |
@@ -163,43 +163,40 @@ This is byte-for-byte the shape the DSP path already uses
 
 ## A catalog restricted to a named partner
 
-[UC-3](./USE_CASES.md#uc-3--a-private-catalog-for-a-named-partner). Assignee-based rather than
-constraint-based, because the audience is enumerated rather than described:
+[UC-3](./USE_CASES.md#uc-3--a-private-catalog-for-a-named-partner). Carried on the `Catalog` as a
+top-level `accessPolicy` extension; TMF620 gives `Catalog` no characteristic array, so the catalog
+names a `@schemaLocation` whose schema admits an object `accessPolicy`. Nothing is registered at the
+PDP. Assignee-based rather than constraint-based, because the audience is enumerated rather than
+described:
 
 ```json
 {
-  "@context": { "odrl": "http://www.w3.org/ns/odrl/2/", "dspace": "https://w3id.org/dspace/2024/1/" },
-  "@id": "https://mp-operation.org/policy/catalog/partner-preview/access",
-  "odrl:uid": "https://mp-operation.org/policy/catalog/partner-preview/access",
-  "@type": "odrl:Policy",
-  "odrl:permission": {
-    "odrl:assigner": { "@id": "did:web:mp-operations.org" },
-    "odrl:assignee": { "@id": "did:web:fancy-marketplace.biz" },
-    "odrl:target": {
-      "@type": "odrl:AssetCollection",
-      "odrl:source": "urn:tmf",
-      "odrl:refinement": [
-        { "@type": "odrl:Constraint",
-          "odrl:leftOperand": "tmf:resource",
-          "odrl:operator": { "@id": "odrl:eq" },
-          "odrl:rightOperand": "catalog" },
-        { "@type": "odrl:Constraint",
-          "odrl:leftOperand": "tmf:resourceId",
-          "odrl:operator": { "@id": "odrl:eq" },
-          "odrl:rightOperand": "urn:ngsi-ld:Catalog:partner-preview" }
-      ]
-    },
-    "dspace:scope": "catalog",
-    "odrl:action": { "@id": "odrl:read" }
+  "id": "urn:ngsi-ld:catalog:partner-preview",
+  "name": "Partner Preview",
+  "@schemaLocation": "https://mp-operation.org/schemas/entity-access-policy.json",
+  "category": [ { "id": "urn:ngsi-ld:category:preview" } ],
+  "accessPolicy": {
+    "@context": { "odrl": "http://www.w3.org/ns/odrl/2/", "dspace": "https://w3id.org/dspace/2024/1/" },
+    "@id": "https://mp-operation.org/policy/catalog/partner-preview/access",
+    "odrl:uid": "https://mp-operation.org/policy/catalog/partner-preview/access",
+    "@type": "odrl:Policy",
+    "odrl:permission": {
+      "odrl:assigner": { "@id": "did:web:mp-operations.org" },
+      "odrl:assignee": { "@id": "did:web:fancy-marketplace.biz" },
+      "dspace:scope": "catalog",
+      "odrl:action": { "@id": "odrl:read" }
+    }
   }
 }
 ```
 
-A policy written this way can equally be installed **directly at the PAP** rather than attached to
-the entity — it names its target by id. That is the fallback if no carrier for catalog-level
-characteristics is agreed
-([ARCHITECTURE.md § Open questions](./ARCHITECTURE.md#open-questions)): the provider writes it once
-at the PAP, and the resolver picks it up by target match instead of by attachment.
+The same policy decides the catalog, every category in it and every offering in those categories,
+each time with the entity being read as `resource`. So it names no `odrl:target` refinement on
+`tmf:resource` or `tmf:resourceId`: one pinned to the catalog would deny every offering it is meant
+to admit. An offering or category is in the catalog through any link, held by either side
+(`ProductOffering.category` or `Category.productOffering`, `Category.parentId` or the parent's
+`subCategory`, `Catalog.category`): an offering listed only in a category's `productOffering`
+inherits the policy too. A `Category` carries its policy the same way.
 
 ## A visibility policy on a service specification
 

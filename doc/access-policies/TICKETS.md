@@ -761,29 +761,43 @@ scorpio, always present on postgresql.
 ([UC-3](./USE_CASES.md#uc-3--a-private-catalog-for-a-named-partner)).
 
 **In scope.**
-* Matching policies registered at the PDP whose `odrl:target` names the entity by id — TMF620 gives
-  `Catalog` and `Category` no characteristic array, so there is no carrier on the entity
-  ([open question 3](./ARCHITECTURE.md#open-questions)).
-* **Downward derivation:** an offering is visible only if its `Catalog` and `Category` are.
-* **Upward derivation** behind `derive-catalog-visibility` (default `false`): a catalog with no policy
-  of its own is visible if at least one of its offerings is. It costs an extra query per candidate,
-  which is why it is off.
+* The policy rides on the entity: `Catalog` and `Category` carry a top-level `accessPolicy`
+  extension (`@schemaLocation` → `Entity.additionalProperties`), read by `CatalogPolicyCarrier` and
+  `CategoryPolicyCarrier` in `product-shared-models` like every other carried policy. Nothing is
+  registered at the PDP and no policy is matched by `odrl:target` id: the owner decided against that
+  in the review of the plan (PR #3), and `PolicyDecisionPoint` only calls `/validate` with the policy
+  in the request, so target matching would need a new PDP contract
+  ([open question 3](./ARCHITECTURE.md#open-questions), resolved).
+* **Downward inheritance only:** a catalog's visibility is its own policy's; a category and an
+  offering inherit from their containers. A category is decided by its own, its parent categories'
+  and every listing catalog's policies, an offering by its own (and its specification's, AP-11), its
+  categories' and everything those inherit. An empty catalog stays visible: there is no upward rule
+  and no `derive-catalog-visibility` (a deployment that still sets the key fails the startup).
+* A link counts from either side: `ProductOffering.category` or `Category.productOffering`,
+  `Category.parentId` or the parent's `Category.subCategory`, and `Catalog.category`. Links held by
+  the child are followed forwards (`composedOf`); links held by the container come from the
+  container index, an unfiltered scan of every catalog and category cached in
+  `policy-compositions` (`containedTypes`, `containedLinks`, `max-container-scan`; see
+  [ARCHITECTURE.md § Where a provider writes a policy](./ARCHITECTURE.md#where-a-provider-writes-a-policy)).
 * An offering's own policy is combined with its catalog's, never overridden.
-* Since [AP-09](#ap-09--bypass-owner-exemption-and-observe-mode) the PDP request has no
-  `resource.catalog` or `resource.category` field: the PAP reads the catalog and the categories from
-  the forwarded entity (`resource.entity`), and this ticket extracts nothing from it.
+* Catalog and category policies are composed in by the API, like AP-11 composed policies, and decided
+  against the entity being read as `resource`. The PDP request still has no `resource.catalog` or
+  `resource.category` field ([AP-09](#ap-09--bypass-owner-exemption-and-observe-mode)).
+* `EntityChangeListener`s hear about creates too, and every catalog or category write invalidates
+  the whole composition cache, so a new or changed container takes effect at once.
 
 **Acceptance criteria.**
-* A non-partner sees neither the preview catalog nor its offerings, and gets `404` on an offering id.
-* With `derive-catalog-visibility: false` a catalog that is empty for a subject stays visible and
-  empty; with `true` it is hidden.
-* The extra queries the upward rule costs are counted in a test, so the default is justified by a
-  number.
+* A non-partner sees neither the preview catalog nor its categories nor its offerings, and gets `404`
+  on each id, whichever side holds each link and however many entries a list has.
+* A catalog's visibility is its own policy's; a category and an offering inherit from their
+  containers. A catalog that is empty for a subject stays visible.
+* The index's storage calls are counted in a test (`ContainerQueryCountTest`).
 
-**Tests.** `AccessPolicyCatalogIT`, parameterized over `derive-catalog-visibility`.
+**Tests.** `AccessPolicyCatalogIT` on every storage, including revocation by a catalog `PATCH` and by
+creating a catalog that lists an existing category.
 
-**Risk.** This is the ticket that tests whether target-id matching is sufficient in practice. If it is
-not, the outcome is a schema proposal, not a workaround.
+**Risk.** Whether target-id matching is sufficient. Outcome: it was not needed. The policy is an
+`@schemaLocation` extension on the entity, so no TMF620 schema change was proposed.
 
 ---
 
