@@ -34,6 +34,7 @@ final class StorageContractDeviations {
 		}
 		deviations.add(KnownDeviation.SEVERAL_IDS_WITH_SEVERAL_TYPES_FAIL);
 		deviations.add(KnownDeviation.MULTI_ELEMENT_LIST_NEVER_MATCHES);
+		deviations.add(KnownDeviation.MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY);
 		if (!replaceOnUpdate) {
 			deviations.add(KnownDeviation.EMPTIED_LIST_BREAKS_READS);
 			deviations.add(KnownDeviation.REFERENCE_LIST_UPDATE_MERGES);

@@ -8,6 +8,7 @@ import io.micronaut.context.exceptions.ConfigurationException;
 import jakarta.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.storage.EntityChangeListener;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 
@@ -15,6 +16,7 @@ import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -51,6 +53,8 @@ public class CompositionCache implements EntityChangeListener {
 	// timed-out index read counts as a failed load, so a hung broker is retried like a failing one
 	static final Duration LOAD_TIMEOUT = Duration.ofSeconds(60);
 	private static final String NO_CACHE_CONFIGURED = "No cache configured for name: ";
+	// bounds the node puts that seed a freshly scanned index's containers
+	private static final int SEED_CONCURRENCY = 16;
 
 	private final AsyncCache<?> cache;
 	private final PolicyCarriers policyCarriers;
@@ -98,12 +102,13 @@ public class CompositionCache implements EntityChangeListener {
 	}
 
 	/**
-	 * The cached container index, else {@code load}'s, which is stored like a node. A warm read costs one read of the
-	 * small stamp entry; when that read fails, the local copy is served while younger than {@code decision-ttl}.
-	 * Within {@link #INDEX_FAILURE_RETRY_INTERVAL} of a failed load no load starts: it errors unless another process
-	 * stored an index meanwhile.
+	 * The cached container index, else {@code load}'s, which is stored like a node after its containers' nodes, so a
+	 * caller holding the index finds them cached. A warm read costs one read of the small stamp entry; when that read
+	 * fails, the local copy is served while younger than {@code decision-ttl}. Within
+	 * {@link #INDEX_FAILURE_RETRY_INTERVAL} of a failed load no load starts: it errors unless another process stored an
+	 * index meanwhile.
 	 */
-	public Mono<ContainerIndex> index(Mono<ContainerIndex> load) {
+	public Mono<ContainerIndex> index(Mono<ScannedIndex> load) {
 		return cachedStamp().flatMap(stamp -> localMatching(stamp).map(Mono::just)
 				.orElseGet(() -> singleFlight(CONTAINER_INDEX_KEY, entry -> readIndex(entry, load),
 						this::rememberFailure)));
@@ -143,7 +148,7 @@ public class CompositionCache implements EntityChangeListener {
 		return evict(id.toString());
 	}
 
-	private Mono<ContainerIndex> readIndex(InFlight<ContainerIndex> entry, Mono<ContainerIndex> load) {
+	private Mono<ContainerIndex> readIndex(InFlight<ContainerIndex> entry, Mono<ScannedIndex> load) {
 		// read again: a load that finished after the caller's read has replaced the local copy
 		return cachedStamp().flatMap(stamp -> localMatching(stamp).map(Mono::just)
 				.orElseGet(() -> cached(CONTAINER_INDEX_KEY, ContainerIndex.class)
@@ -154,18 +159,22 @@ public class CompositionCache implements EntityChangeListener {
 						.switchIfEmpty(Mono.defer(() -> loadIndex(entry, load)))));
 	}
 
-	private Mono<ContainerIndex> loadIndex(InFlight<ContainerIndex> entry, Mono<ContainerIndex> load) {
+	private Mono<ContainerIndex> loadIndex(InFlight<ContainerIndex> entry, Mono<ScannedIndex> load) {
 		Instant failedAt = indexFailedAt.get();
 		if (failedAt != null && clock.instant().isBefore(failedAt.plus(INDEX_FAILURE_RETRY_INTERVAL))) {
 			return Mono.error(new IllegalStateException(INDEX_RECENTLY_FAILED));
 		}
-		return load.flatMap(index -> storeIndex(entry, index).thenReturn(index))
+		return load.flatMap(scanned -> storeIndex(entry, scanned).thenReturn(scanned.index()))
 				.doOnError(error -> rememberFailure(entry));
 	}
 
-	// index first, then the stamp naming it, so a stamp never names an index that was not written
-	private Mono<Void> storeIndex(InFlight<ContainerIndex> entry, ContainerIndex index) {
-		return guardedPut(entry, CONTAINER_INDEX_KEY, index)
+	// the containers' nodes, then the index, then the stamp naming it, so a stamp never names an index that was not
+	// written; a container write moves the generation, so the index's guard covers its containers' nodes too
+	private Mono<Void> storeIndex(InFlight<ContainerIndex> entry, ScannedIndex scanned) {
+		ContainerIndex index = scanned.index();
+		return Flux.fromIterable(scanned.containers().entrySet())
+				.flatMap(container -> guardedPut(entry, container.getKey(), container.getValue()), SEED_CONCURRENCY)
+				.then(guardedPut(entry, CONTAINER_INDEX_KEY, index))
 				.flatMap(stored -> stored
 						? guardedPut(entry, CONTAINER_INDEX_STAMP_KEY, index.stamp())
 						: Mono.just(false))
@@ -310,6 +319,10 @@ public class CompositionCache implements EntityChangeListener {
 					return Mono.empty();
 				})
 				.then();
+	}
+
+	/** A freshly scanned index and the node of every container the scan read, by id. */
+	public record ScannedIndex(ContainerIndex index, Map<String, CompositionNode> containers) {
 	}
 
 	/** The stamp entry as read: its value, or {@code failed} when the cache could not be read (not a missing entry). */

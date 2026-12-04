@@ -144,7 +144,12 @@ public class PolicyResolver {
 		walk.visited.add(id);
 		Mono<CompositionNode> read = Mono.defer(() -> delegate.get(URI.create(id), reference.type()))
 				.map(entity -> CompositionNode.of(policyCarriers.view(entity)));
-		return compositionCache.node(reference, read)
+		// an index load caches every container's node, so a container waits for it rather than read itself twice; a
+		// failed index is recorded where the walk asks it for containers
+		Mono<Void> seeded = policyCarriers.isContainerId(id)
+				? walk.index.onErrorResume(e -> Mono.empty()).then()
+				: Mono.empty();
+		return seeded.then(compositionCache.node(reference, read))
 				.map(Optional::of)
 				.defaultIfEmpty(Optional.empty())
 				.onErrorResume(e -> {
@@ -174,13 +179,14 @@ public class PolicyResolver {
 
 	/**
 	 * Builds the container index from an unfiltered scan of every container type: a filter on a list element does not
-	 * match on every storage. The scan only yields ids; each container's links come from a read by id, because
-	 * Orion-LD 1.9.0 leaves a list of two or more elements out of a query's entities. Fails, rather than miss a
-	 * container, when the containers exceed
+	 * match on every storage. The scan only yields ids; each container's links and node come from a read by id, because
+	 * Orion-LD 1.9.0 leaves a list of two or more elements out of a query's entities
+	 * ({@code KnownDeviation.MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY}). Fails, rather than miss a container, when a read
+	 * fails or the containers exceed
 	 * {@code max-container-scan} (checked on the first pages, before any further one) or a type's pages disagree with
 	 * its first page's total count.
 	 */
-	private Mono<ContainerIndex> scanContainers() {
+	private Mono<CompositionCache.ScannedIndex> scanContainers() {
 		int window = properties.getMaxWindow();
 		int limit = properties.getMaxContainerScan();
 		AtomicLong counted = new AtomicLong();
@@ -241,12 +247,14 @@ public class PolicyResolver {
 		return delegate.get(container.id(), container.type())
 				.map(entity -> new ContainerLinks(
 						new CompositionNode.Reference(container.id().toString(), container.type().getName()),
-						policyCarriers.containedLinks(entity)));
+						policyCarriers.containedLinks(entity), CompositionNode.of(policyCarriers.view(entity))));
 	}
 
-	private static ContainerIndex index(List<ContainerLinks> containers) {
+	private static CompositionCache.ScannedIndex index(List<ContainerLinks> containers) {
 		Map<String, List<CompositionNode.Reference>> containersByChild = new HashMap<>();
+		Map<String, CompositionNode> nodes = new HashMap<>();
 		for (ContainerLinks container : containers) {
+			nodes.put(container.container().id(), container.node());
 			for (ComposedReference link : container.links()) {
 				List<CompositionNode.Reference> listing = containersByChild.computeIfAbsent(link.id(),
 						child -> new ArrayList<>());
@@ -255,7 +263,8 @@ public class PolicyResolver {
 				}
 			}
 		}
-		return new ContainerIndex(UUID.randomUUID().toString(), Map.copyOf(containersByChild));
+		return new CompositionCache.ScannedIndex(
+				new ContainerIndex(UUID.randomUUID().toString(), Map.copyOf(containersByChild)), Map.copyOf(nodes));
 	}
 
 	private Mono<PagedResult<?>> page(PolicyCarriers.ContainerType type, int offset, int window) {
@@ -316,8 +325,9 @@ public class PolicyResolver {
 	private record ListedContainer(URI id, Class<?> type) {
 	}
 
-	/** A container read by id and the links it holds. */
-	private record ContainerLinks(CompositionNode.Reference container, List<ComposedReference> links) {
+	/** A container read by id, the links it holds and its node. */
+	private record ContainerLinks(CompositionNode.Reference container, List<ComposedReference> links,
+			CompositionNode node) {
 	}
 
 	/** A container scan that cannot vouch for having read every container. */

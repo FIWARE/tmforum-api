@@ -194,8 +194,14 @@ fail-open window.
   `delegate.findEntities(offset, maxWindow, type, null, null, entityType)`. No query is passed (see the
   "No filter on a list element" decision), and so no sort either: both brokers ignore `orderBy`
   (`KnownDeviation.SORT_IS_IGNORED`), so a sort could not make the pages stable anyway. The scan only yields the
-  container ids: Orion-LD 1.9.0 leaves a list of two or more elements out of a query's entities (found by Step 7's IT),
-  so each scanned container is read by id and its `containedLinks` go into the map. Unsorted offset paging is not pinned by the storage contract, and a container
+  container ids: Orion-LD 1.9.0 leaves a list of two or more elements out of a query's entities (found by Step 7's IT,
+  pinned by the storage contract as `KnownDeviation.MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY`), so each scanned container
+  is read by id (`CONTAINER_READ_CONCURRENCY`, 16, at a time) and its `containedLinks` go into the map. A read that
+  fails fails the load like a failing page; a container deleted between the scan and its read adds no link. The read
+  also yields the container's `CompositionNode`, and the load hands these nodes to `CompositionCache` with the index
+  (`ScannedIndex`): it stores them before the index, each under the index load's stale-store guard (a container write
+  moves the generation, so the guard covers them), and the walk waits for the index before it reads a container node,
+  so it finds the seeded node instead of reading the container a second time. Unsorted offset paging is not pinned by the storage contract, and a container
   skipped between pages would let its children escape its policy. So a scan of a type is checked for completeness
   against the `totalCount` of its first page: every page must report that same non-null `totalCount`, and paging
   stops as soon as the number of distinct container ids read reaches it (a `totalCount` of 0 stops after the first
@@ -273,8 +279,17 @@ fail-open window.
   `max(1, ceil(catalogs / max-window)) + max(1, ceil(categories / max-window))` `findEntities` calls per process and
   TTL (a type with no containers still costs the one call that reports its count of 0), whatever the
   page size, the number of offerings read or the decision concurrency, because concurrent misses share one load, and
-  whatever the write traffic on non-container types, because only a catalog or category write discards a scan. Each
-  distinct container also costs one `get` when its node is not cached. A warm cache costs no storage call and one
+  whatever the write traffic on non-container types, because only a catalog or category write discards a scan. On top
+  of that, every rebuild reads each container once by id: `catalogs + categories` `get`s (at most `max-container-scan`)
+  at 16 in flight, and writes as many node entries into `policy-compositions` (Redis SETs on `redis`). The walk then
+  reads no container itself, because the rebuild seeded its node; a container node a later decision misses (TTL or
+  size eviction, or an index another process stored) costs one `get`. Seeding puts every container's node into the
+  cache, so the cache's `maximumSize` (10000 in the in-memory profiles) should exceed the container count with room for
+  the other governed nodes. The `max-container-scan` default of 10000 stays: at that bound a rebuild is 10000 `get`s,
+  625 rounds of 16, which fits `CompositionCache.LOAD_TIMEOUT` (60 s) as long as a `get` takes under about 90 ms, and a
+  rebuild happens only once per process after a catalog or category write. A deployment with that many containers and
+  frequent container writes should lower the limit, so it fails closed visibly instead of rebuilding constantly. A warm
+  cache costs no storage call and one
   read of the small stamp entry per decision (a Redis GET on `redis`, an in-memory lookup otherwise); the index
   entry is read and deserialized once per process after each rebuild, not per decision or per node. A catalog or
   category write, in this process or (through a shared Redis) another, costs one rebuild on the next read, and a
@@ -283,7 +298,7 @@ fail-open window.
   `DECISION_CONCURRENCY` times the scan. While the index cannot be loaded (over the limit, a persistent completeness
   failure, a storage outage), a process makes at most one load attempt per `INDEX_FAILURE_RETRY_INTERVAL`, whatever
   the number of decisions. An over-limit attempt costs at most one `findEntities` call per container type, and any
-  other failing attempt at most the cold-index formula above.
+  other failing attempt at most the cold-index formula above plus one `get` per container listed before it failed.
 * Tests:
   * `PolicyResolverTest`: an offering inherits its catalog's policy through a category and a parent category; the same
     through links held only by the container (`Category.productOffering`, `Category.subCategory`), with each container
@@ -293,7 +308,10 @@ fail-open window.
     index and reads no entity; a link present in both directions visits the container once; a type that is never
     contained (e.g. `ProductSpecification`) does not load the index; every index `findEntities` call carries a null
     query, which pins the no-filter decision; a walk over an offering, two categories and a parent category fetches the
-    index once. Completeness (parameterized over the type and the page): a page whose `totalCount` differs from the
+    index once. Read by id (`PolicyResolverContainerTest`): a scanned container whose `get` errors makes the index
+    unreadable, nothing is cached and the next read after `INDEX_FAILURE_RETRY_INTERVAL` scans again; one whose `get` is
+    empty (deleted after the scan) adds no link and the index is still built; each container is read once, by the
+    scan, which seeds the walk's node. Completeness (parameterized over the type and the page): a page whose `totalCount` differs from the
     first page's, a null `totalCount`, a short page before `totalCount` distinct ids were read (a container skipped
     between pages, or a duplicate id that pushed one out) and more distinct ids than `totalCount` each make the index
     unreadable, nothing is cached, and the next read after `INDEX_FAILURE_RETRY_INTERVAL` scans again. Paging (parameterized over 0, `max-window` - 1,
@@ -305,8 +323,9 @@ fail-open window.
     a list page of 100 offerings spread over 3 categories in 1 catalog (all below `max-window`). The delegate answers
     asynchronously (each call completes after a short delay on another scheduler), so up to `DECISION_CONCURRENCY`
     decisions miss the cache at the same time, which is the case single-flight exists for. Cold: 2 index
-    `findEntities` and 8 container `get`s (4 by the index build, 4 by the walk) on top of today's count for the same page without containers. Warm: 0
-    extra. After a category update through the decorator: 2 + 8 again, once. The cache is wrapped so its reads are
+    `findEntities` and 4 container `get`s (by the index build, which seeds the nodes the walk needs) on top of today's
+    count for the same page without containers. Warm: 0 extra. After a category update through the decorator: 2 + 4
+    again, once. The cache is wrapped so its reads are
     counted by key as well: warm, the page reads `CONTAINER_INDEX_STAMP_KEY` once per decision and
     `CONTAINER_INDEX_KEY` not at all; cold and after the update, `CONTAINER_INDEX_KEY` once. Assert exact numbers, and
     repeat the cold run (`@RepeatedTest`) so a race shows up. Step 8 records them in ARCHITECTURE.md.

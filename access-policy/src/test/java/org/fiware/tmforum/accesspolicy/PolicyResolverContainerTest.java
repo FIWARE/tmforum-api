@@ -45,6 +45,8 @@ import static org.mockito.ArgumentMatchers.intThat;
 import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
@@ -196,9 +198,9 @@ class PolicyResolverContainerTest {
 
 		assertEquals(Set.of(CHILD_UID, PARENT_UID, CATALOG_UID), uids(resolved));
 		assertEquals(List.of(), resolved.unreadable());
-		// one read by the scan, one by the walk
+		// read once, by the scan, which caches the node the walk needs
 		for (String container : List.of(CHILD, PARENT, CATALOG)) {
-			verify(delegate, times(2)).get(eq(URI.create(container)), any());
+			verify(delegate, times(1)).get(eq(URI.create(container)), any());
 		}
 		verify(delegate, times(1)).get(eq(URI.create(OTHER_CATEGORY)), any());
 	}
@@ -408,6 +410,44 @@ class PolicyResolverContainerTest {
 		assertEquals(Set.of(), uids(resolved));
 		assertFalse(cached.containsKey(CompositionCache.CONTAINER_INDEX_KEY));
 		assertFalse(cached.containsKey(CompositionCache.CONTAINER_INDEX_STAMP_KEY));
+	}
+
+	@Test
+	void aFailingContainerReadIsUnreadableNotCachedAndRetriedAfterTheInterval() {
+		stored(category(CHILD, CHILD_UID, null, List.of(OFFERING), List.of()), catalog(CATALOG, CATALOG_UID, CHILD));
+		doReturn(Mono.error(new IllegalStateException(PAGE_FAILURE))).when(delegate).get(eq(URI.create(CATALOG)), any());
+
+		ResolvedPolicies failed = resolve(offering(List.of()));
+
+		assertTrue(containersUnreadable(failed), failed.unreadable().toString());
+		assertEquals(Set.of(), uids(failed));
+		assertFalse(cached.containsKey(CompositionCache.CONTAINER_INDEX_KEY));
+		assertFalse(cached.containsKey(CompositionCache.CONTAINER_INDEX_STAMP_KEY));
+		clearInvocations(delegate);
+		assertTrue(containersUnreadable(resolve(offering(List.of()))), "Within the interval the failure stands.");
+		verify(delegate, never()).findEntities(any(), any(), any(Class.class), any(), any(), any());
+
+		doAnswer(invocation -> Mono.just(store.get(CATALOG))).when(delegate).get(eq(URI.create(CATALOG)), any());
+		clock.advance(CompositionCache.INDEX_FAILURE_RETRY_INTERVAL);
+		ResolvedPolicies retried = resolve(offering(List.of()));
+
+		assertEquals(List.of(), retried.unreadable());
+		assertEquals(Set.of(CHILD_UID, CATALOG_UID), uids(retried));
+	}
+
+	@Test
+	void aContainerGoneBetweenScanAndReadAddsNoLink() {
+		stored(category(CHILD, CHILD_UID, null, List.of(OFFERING), List.of()), catalog(CATALOG, CATALOG_UID, CHILD));
+		// still listed by the scan, deleted before its read by id
+		doReturn(Mono.empty()).when(delegate).get(eq(URI.create(CATALOG)), any());
+
+		ResolvedPolicies resolved = resolve(offering(List.of()));
+
+		assertEquals(List.of(), resolved.unreadable());
+		assertEquals(Set.of(CHILD_UID), uids(resolved));
+		ContainerIndex index = (ContainerIndex) cached.get(CompositionCache.CONTAINER_INDEX_KEY);
+		assertEquals(List.of(), index.containersOf(CHILD));
+		assertFalse(cached.containsKey(CATALOG));
 	}
 
 	@Test

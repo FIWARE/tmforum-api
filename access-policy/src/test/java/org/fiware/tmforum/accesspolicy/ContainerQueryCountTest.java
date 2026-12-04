@@ -55,8 +55,8 @@ class ContainerQueryCountTest {
 
 	private static final int OFFERINGS = 100;
 	private static final int CATEGORIES = 3;
-	// every category and the catalog, each read once by the index build and once by the walk
-	private static final int CONTAINER_GETS = 2 * (CATEGORIES + 1);
+	// every category and the catalog, read once by the index build, which caches their nodes for the walk
+	private static final int CONTAINER_GETS = CATEGORIES + 1;
 	// both container types are below max-window, so one page each
 	private static final int SCANS_PER_TYPE = 1;
 	private static final int COLD_RUNS = 10;
@@ -172,7 +172,7 @@ class ContainerQueryCountTest {
 	}
 
 	@RepeatedTest(COLD_RUNS)
-	void aColdPageScansEachContainerTypeOnceAndGetsEachContainerTwice() {
+	void aColdPageScansEachContainerTypeOnceAndGetsEachContainerOnce() {
 		listPage();
 
 		assertContainerCost(SCANS_PER_TYPE, CONTAINER_GETS, 1);
