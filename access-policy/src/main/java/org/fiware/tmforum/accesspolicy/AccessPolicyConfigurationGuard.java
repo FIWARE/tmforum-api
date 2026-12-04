@@ -55,7 +55,6 @@ public class AccessPolicyConfigurationGuard {
 			typedKey("enabled", Boolean.class),
 			typedKey("mode", Mode.class),
 			typedKey("default-decision", Decision.class),
-			typedKey("derive-catalog-visibility", Boolean.class),
 			typedKey("total-count", TotalCount.class),
 			typedKey("max-scan", Integer.class),
 			typedKey("overfetch-factor", Integer.class),
@@ -76,22 +75,28 @@ public class AccessPolicyConfigurationGuard {
 			AccessPolicyProperties.PREFIX + ".max-concurrent-lists-per-subject",
 			AccessPolicyProperties.PREFIX + ".max-container-scan");
 
+	private static final String PDP_DECIDES = "the PDP now decides it";
+	private static final String NO_UPWARD_RULE = "no rule derives it any more";
 	private static final String OWNER_HINT = "write the owner exemption in the policy over the forwarded entity's "
 			+ "relatedParty, see doc/access-policies/POLICY_EXAMPLES.md";
 	private static final String ANONYMOUS_HINT = "a request without a valid token goes to the PDP as anonymous";
 	private static final String INFRASTRUCTURE_HINT = "an infrastructure caller presents a token the PAP permits, "
 			+ "see doc/access-policies/ARCHITECTURE.md § Bypass";
+	private static final String CATALOG_VISIBILITY_HINT = "a catalog's visibility follows its own accessPolicy only, "
+			+ "never its offerings";
 
-	// AP-09 moved every access decision to the PDP, so a leftover key would otherwise be dropped without notice
+	// AP-09 moved every access decision to the PDP and AP-14 dropped the upward catalog rule, so a leftover key would
+	// otherwise be dropped without notice
 	private static final Map<String, String> REMOVED_KEYS = Map.ofEntries(
-			removedKey("owner-exempt", OWNER_HINT),
-			removedKey("anonymous-decision", ANONYMOUS_HINT),
-			removedKey("bypass-unauthenticated", ANONYMOUS_HINT),
-			removedKey("bypass-roles", INFRASTRUCTURE_HINT),
-			removedKey("bypass-subjects", INFRASTRUCTURE_HINT));
+			removedKey("owner-exempt", PDP_DECIDES, OWNER_HINT),
+			removedKey("anonymous-decision", PDP_DECIDES, ANONYMOUS_HINT),
+			removedKey("bypass-unauthenticated", PDP_DECIDES, ANONYMOUS_HINT),
+			removedKey("bypass-roles", PDP_DECIDES, INFRASTRUCTURE_HINT),
+			removedKey("bypass-subjects", PDP_DECIDES, INFRASTRUCTURE_HINT),
+			removedKey("derive-catalog-visibility", NO_UPWARD_RULE, CATALOG_VISIBILITY_HINT));
 
 	public AccessPolicyConfigurationGuard(Environment environment) {
-		REMOVED_KEYS.forEach((key, hint) -> checkRemoved(environment, key, hint));
+		REMOVED_KEYS.forEach((key, explanation) -> checkRemoved(environment, key, explanation));
 		Optional<String> enabled = environment.getProperty(AccessPolicyProperties.ENABLED_PROPERTY, String.class);
 		enabled.ifPresent(AccessPolicyConfigurationGuard::checkEnabled);
 		TYPED_KEYS.forEach((key, type) -> environment.getProperty(key, String.class)
@@ -214,15 +219,14 @@ public class AccessPolicyConfigurationGuard {
 		return Map.entry(AccessPolicyProperties.PREFIX + "." + suffix, type);
 	}
 
-	private static Map.Entry<String, String> removedKey(String suffix, String hint) {
-		return Map.entry(AccessPolicyProperties.PREFIX + "." + suffix, hint);
+	private static Map.Entry<String, String> removedKey(String suffix, String reason, String hint) {
+		return Map.entry(AccessPolicyProperties.PREFIX + "." + suffix, reason + "; " + hint);
 	}
 
 	// containsProperties also catches a list key set only through its indexed entries (bypass-roles[0])
-	private static void checkRemoved(Environment environment, String key, String hint) {
+	private static void checkRemoved(Environment environment, String key, String explanation) {
 		if (environment.containsProperty(key) || environment.containsProperties(key)) {
-			throw new ConfigurationException(
-					String.format("%s: was removed, the PDP now decides it; %s", key, hint));
+			throw new ConfigurationException(String.format("%s: was removed, %s", key, explanation));
 		}
 	}
 

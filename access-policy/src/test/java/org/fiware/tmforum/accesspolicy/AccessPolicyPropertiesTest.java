@@ -56,9 +56,6 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("default-decision",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDefaultDecision,
 						Decision.ALLOW),
-				Arguments.of("derive-catalog-visibility",
-						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isDeriveCatalogVisibility,
-						false),
 				Arguments.of("total-count",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getTotalCount,
 						TotalCount.EXACT),
@@ -229,36 +226,47 @@ class AccessPolicyPropertiesTest {
 				String.format("The guard should reject %s, but the failure was: %s", rejectedKey, thrown));
 	}
 
-	private static final String REMOVED_KEY_MESSAGE = "the PDP now decides it";
+	private static final String PDP_DECIDES = "was removed, the PDP now decides it";
+	private static final String NO_UPWARD_RULE = "was removed, no rule derives it any more; a catalog's visibility "
+			+ "follows its own accessPolicy only";
+
+	private record RemovedKey(String suffix, Object value, String reason) {
+	}
 
 	private static Stream<Arguments> removedKeys() {
-		Map<String, Object> removed = Map.of(
-				"owner-exempt", "true",
-				"anonymous-decision", "allow",
-				"bypass-unauthenticated", "true",
-				"bypass-roles", List.of("admin"),
-				"bypass-subjects", List.of("did:web:connector.example.org"));
-		return removed.entrySet().stream().flatMap(entry -> {
+		List<RemovedKey> removed = List.of(
+				new RemovedKey("owner-exempt", "true", PDP_DECIDES),
+				new RemovedKey("anonymous-decision", "allow", PDP_DECIDES),
+				new RemovedKey("bypass-unauthenticated", "true", PDP_DECIDES),
+				new RemovedKey("bypass-roles", List.of("admin"), PDP_DECIDES),
+				new RemovedKey("bypass-subjects", List.of("did:web:connector.example.org"), PDP_DECIDES),
+				new RemovedKey("derive-catalog-visibility", "true", NO_UPWARD_RULE),
+				new RemovedKey("derive-catalog-visibility", "false", NO_UPWARD_RULE));
+		return removed.stream().flatMap(entry -> {
 			Map<String, Object> disabled = new HashMap<>(Map.of(key("enabled"), "false"));
 			Map<String, Object> enabled = enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL));
 			return Stream.of(disabled, enabled).map(configuration -> {
-				configuration.put(key(entry.getKey()), entry.getValue());
-				return Arguments.of(entry.getKey(), configuration.get(key("enabled")), configuration);
+				configuration.put(key(entry.suffix()), entry.value());
+				return Arguments.of(entry.suffix(), entry.value(), configuration.get(key("enabled")), entry.reason(),
+						configuration);
 			});
 		});
 	}
 
-	@DisplayName("A key AP-09 removed fails the startup and says the PDP decides now, whether enabled or not.")
-	@ParameterizedTest(name = "{0}, enabled {1}")
+	@DisplayName("A removed key fails the startup and names its own reason, whatever its value and whether enabled "
+			+ "or not.")
+	@ParameterizedTest(name = "{0}: {1}, enabled {2}")
 	@MethodSource("removedKeys")
-	void removedKeysFailStartup(String property, Object enabled, Map<String, Object> configuration) {
+	void removedKeysFailStartup(String property, Object value, Object enabled, String reason,
+			Map<String, Object> configuration) {
 		Throwable thrown = assertThrows(Throwable.class, () -> {
 			try (ApplicationContext context = withCaches(configuration)) {
 				context.getBean(AccessPolicyProperties.class);
 			}
 		}, String.format("A removed %s must fail the startup.", property));
-		assertTrue(guardRejected(thrown, key(property), REMOVED_KEY_MESSAGE),
-				String.format("The guard should reject %s as removed, but the failure was: %s", property, thrown));
+		assertTrue(guardRejected(thrown, key(property), reason),
+				String.format("The guard should reject %s with \"%s\", but the failure was: %s", property, reason,
+						thrown));
 	}
 
 	private static final String VALID_JWKS_URI = "https://keycloak.example.org/realms/test/protocol/openid-connect/certs";

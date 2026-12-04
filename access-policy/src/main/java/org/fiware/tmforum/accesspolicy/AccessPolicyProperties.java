@@ -46,11 +46,6 @@ public class AccessPolicyProperties {
 	private Decision defaultDecision = Decision.ALLOW;
 
 	/**
-	 * Derives a catalog's visibility from its offerings. Off by default, the upward rule costs an extra query.
-	 */
-	private boolean deriveCatalogVisibility = false;
-
-	/**
 	 * How {@code X-Total-Count} is computed. {@code exact} degrades to {@code omit} past {@link #maxScan}.
 	 */
 	private TotalCount totalCount = TotalCount.EXACT;

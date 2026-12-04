@@ -615,7 +615,6 @@ access-policy:
   enabled: false
   mode: enforce                 # enforce | observe
   default-decision: allow       # allow | deny
-  derive-catalog-visibility: false
   total-count: exact            # exact | omit | upstream
   max-scan: 2000                # storage entities one list request may read; a page needing more answers 400
   overfetch-factor: 4           # window = remaining work × this, so sparse collections need fewer round trips
