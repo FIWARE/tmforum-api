@@ -6,6 +6,7 @@ import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.PolicyCarriers;
 import org.fiware.tmforum.accesspolicy.PolicyScope;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
+import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import org.fiware.tmforum.common.domain.EntityWithId;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.product.Category;
@@ -119,7 +120,7 @@ class PolicyCarriersStartupTest {
 	}
 
 	private static EntityWithId withAccessPolicy(EntityWithId entity, Object policy) {
-		entity.setAdditionalProperties(List.of(new UnmappedProperty(ProductOfferingPolicyCarrier.ACCESS_POLICY, policy)));
+		entity.setAdditionalProperties(List.of(new UnmappedProperty(PolicyValues.ACCESS_POLICY, policy)));
 		return entity;
 	}
 

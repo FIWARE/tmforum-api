@@ -16,7 +16,8 @@ import org.fiware.tmforum.common.CommonConstants;
 public class AccessPolicyCountHeaderGuard {
 
 	static final String NO_COUNT_HEADER = "general.countHeader must be set while "
-			+ AccessPolicyProperties.ENABLED_PROPERTY + " is true: the container index needs the broker's total count";
+			+ AccessPolicyProperties.ENABLED_PROPERTY + " is true (Orion-LD and Scorpio: NGSILD-Results-Count, also "
+			+ "GENERAL_COUNTHEADER): the catalog and category container index needs the broker's total count";
 
 	public AccessPolicyCountHeaderGuard(GeneralProperties generalProperties) {
 		String countHeader = generalProperties.getCountHeader();

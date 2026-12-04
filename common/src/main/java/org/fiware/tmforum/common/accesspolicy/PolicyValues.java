@@ -10,6 +10,9 @@ import java.util.Map;
  */
 public final class PolicyValues {
 
+	/** The extension holding a visibility policy: on an offering term, or top-level on a catalog or category. */
+	public static final String ACCESS_POLICY = "accessPolicy";
+
 	private PolicyValues() {
 	}
 

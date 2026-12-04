@@ -51,13 +51,20 @@ public class PolicyResolver {
 	static final String UID_COLLISION = "Different policies share odrl:uid {} at {}; the entity fails closed";
 	static final String MISSING_COMPOSED = "Entity {} is composed of {}, which does not exist; it adds no policy";
 	static final String INDEX_FAILED = "The container index cannot be loaded, so every entity a catalog or category "
-			+ "can list fails closed: {}";
-	static final String OVER_LIMIT = "the catalogs and categories number more than %d, the limit of "
-			+ "access-policy.max-container-scan";
+			+ "can list fails closed; retried after " + CompositionCache.INDEX_FAILURE_RETRY_INTERVAL.toSeconds()
+			+ " s or after the next catalog or category write: {}";
+	static final String OVER_LIMIT = "there are more than %d catalogs and categories together; raise "
+			+ "access-policy.max-container-scan above that number (and the policy-compositions cache size with it), "
+			+ "or remove unused catalogs and categories";
 	static final String NO_COUNT = "the scan of %s reported no total count at offset %d; general.countHeader is "
 			+ "unset, or the broker does not send that header";
-	static final String COUNT_CHANGED = "the scan of %s reported %d containers on its first page and %d at offset %d";
-	static final String SHORT_PAGE = "the scan of %s read %d of %d distinct containers before a short page at offset %d";
+	// a container write during the scan is the usual cause, and the next attempt succeeds
+	private static final String TRANSIENT_HINT = "; usually a catalog or category written during the scan, and the next "
+			+ "attempt succeeds. If it repeats, the broker's count header disagrees with its pages";
+	static final String COUNT_CHANGED = "the scan of %s reported %d containers on its first page and %d at offset %d"
+			+ TRANSIENT_HINT;
+	static final String SHORT_PAGE = "the scan of %s read %d of %d distinct containers before a short page at offset %d"
+			+ TRANSIENT_HINT;
 	static final String TOO_MANY = "the scan of %s read %d distinct containers, more than its total count of %d";
 	static final String NO_PAGE = "the scan of %s returned no page at offset %d";
 	static final String NO_CONTAINER_ID = "a scanned %s has no usable id: %s";

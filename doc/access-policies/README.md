@@ -81,3 +81,11 @@ with `403` before anything is written.
   decide up to `max-scan` entities, and the list caps bound requests in flight per identity, not the
   number of identities. See
   [ARCHITECTURE.md § Scan budget and load bound](./ARCHITECTURE.md#scan-budget-and-load-bound-enforce-mode).
+* **On Orion-LD or Scorpio, the broker's result count.** Every module ships
+  `general.countHeader: NGSILD-Results-Count`. Keep it set, and make sure your broker returns that
+  header: without it the startup fails, or, if the broker ignores the header, every offering and
+  category in a catalog answers `404`. See
+  [ARCHITECTURE.md § Defaults and failure modes](./ARCHITECTURE.md#defaults-and-failure-modes).
+* **Catalog and category writes restricted to trusted parties.** A catalog or category passes its
+  `accessPolicy` to every entity it lists, whoever owns that entity. See
+  [ARCHITECTURE.md § How inherited policies are found](./ARCHITECTURE.md#how-inherited-policies-are-found).

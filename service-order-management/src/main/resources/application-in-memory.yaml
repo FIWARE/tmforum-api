@@ -14,7 +14,7 @@ micronaut:
     decisions:
       maximumSize: 10000
       expire-after-write: ${access-policy.decision-ttl:60s}
-    # access-policy composition walk, one node per composed entity id (CompositionCache)
+    # access-policy composition walk: one node per composed entity id, plus the catalog/category container index; size it above your number of catalogs and categories (CompositionCache)
     policy-compositions:
       maximumSize: 10000
       expire-after-write: ${access-policy.decision-ttl:60s}

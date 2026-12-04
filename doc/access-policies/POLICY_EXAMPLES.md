@@ -190,6 +190,15 @@ described:
 }
 ```
 
+The schema at `@schemaLocation` only has to admit the property, for example:
+
+```json
+{ "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "properties": { "accessPolicy": { "type": "object" } } }
+```
+
+Without a schema there, a catalog carrying `accessPolicy` is rejected with `400`. The same schema
+serves a `Category`.
+
 The same policy decides the catalog, every category in it and every offering in those categories,
 each time with the entity being read as `resource`. So it names no `odrl:target` refinement on
 `tmf:resource` or `tmf:resourceId`: one pinned to the catalog would deny every offering it is meant

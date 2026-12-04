@@ -67,8 +67,8 @@ reads. Add no new schema.
 * Catalog and category policies have no characteristic array in TMF620. They ride on the entity
   as a top-level `accessPolicy` extension (`@schemaLocation`), read by a carrier like every other
   policy; no TMF620 change is needed. Nothing is registered at the PDP and nothing is matched by
-  target id: the owner decided against that in AP-14's plan review, and the PDP contract has no
-  lookup by target. Inheritance runs downwards only and is a union: a category inherits from its
+  target id: the project decided against that in AP-14, because every policy stays in the TMForum
+  entity, and the PDP contract has no lookup by target. Inheritance runs downwards only and is a union: a category inherits from its
   parent categories and every catalog listing it, an offering from its categories and everything
   those inherit. There is no upward rule, so a catalog is visible unless its own policy prevents it.
   A link counts from either side (`category`/`productOffering`, `parentId`/`subCategory`,

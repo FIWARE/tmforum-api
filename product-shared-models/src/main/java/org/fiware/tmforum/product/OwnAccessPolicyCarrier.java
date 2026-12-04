@@ -44,8 +44,8 @@ abstract class OwnAccessPolicyCarrier<T extends EntityWithId> implements PolicyC
 		}
 		return properties.stream()
 				.filter(Objects::nonNull)
-				.filter(property -> ProductOfferingPolicyCarrier.ACCESS_POLICY.equals(property.getName()))
-				.map(property -> PolicyValues.carried(ProductOfferingPolicyCarrier.ACCESS_POLICY,
+				.filter(property -> PolicyValues.ACCESS_POLICY.equals(property.getName()))
+				.map(property -> PolicyValues.carried(PolicyValues.ACCESS_POLICY,
 						property.getValue(), objectMapper))
 				.toList();
 	}

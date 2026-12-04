@@ -14,11 +14,11 @@ import jakarta.inject.Inject;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.CompositionCache;
 import org.fiware.tmforum.accesspolicy.DecisionCache;
+import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.product.Category;
 import org.fiware.tmforum.product.ProductOffering;
-import org.fiware.tmforum.product.ProductOfferingPolicyCarrier;
 import org.fiware.tmforum.productcatalog.domain.Catalog;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -287,7 +287,7 @@ public class AccessPolicyCatalogIT extends AbstractApiIT implements TestProperty
 		ObjectNode policy = (ObjectNode) fixture(PREVIEW_POLICY_FIXTURE);
 		policy.put(ODRL_UID, uid);
 		body.put(SCHEMA_LOCATION, ENTITY_SCHEMA_LOCATION);
-		body.set(ProductOfferingPolicyCarrier.ACCESS_POLICY, policy);
+		body.set(PolicyValues.ACCESS_POLICY, policy);
 		return body;
 	}
 }

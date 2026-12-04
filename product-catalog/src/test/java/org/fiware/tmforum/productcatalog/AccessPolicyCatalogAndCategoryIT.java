@@ -12,6 +12,7 @@ import io.micronaut.test.support.TestPropertyProvider;
 import jakarta.inject.Inject;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.DecisionCache;
+import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.common.test.TestEntityCleaner;
@@ -234,7 +235,7 @@ public class AccessPolicyCatalogAndCategoryIT extends AbstractApiIT implements T
 	private String create(String path, JsonNode policy) throws Exception {
 		ObjectNode body = JsonNodeFactory.instance.objectNode().put(NAME, ENTITY_NAME);
 		body.put(SCHEMA_LOCATION, ENTITY_SCHEMA_LOCATION);
-		body.set(ProductOfferingPolicyCarrier.ACCESS_POLICY, policy);
+		body.set(PolicyValues.ACCESS_POLICY, policy);
 		return post(path, body);
 	}
 

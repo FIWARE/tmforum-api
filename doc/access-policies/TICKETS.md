@@ -764,9 +764,9 @@ scorpio, always present on postgresql.
 * The policy rides on the entity: `Catalog` and `Category` carry a top-level `accessPolicy`
   extension (`@schemaLocation` → `Entity.additionalProperties`), read by `CatalogPolicyCarrier` and
   `CategoryPolicyCarrier` in `product-shared-models` like every other carried policy. Nothing is
-  registered at the PDP and no policy is matched by `odrl:target` id: the owner decided against that
-  in the review of the plan (PR #3), and `PolicyDecisionPoint` only calls `/validate` with the policy
-  in the request, so target matching would need a new PDP contract
+  registered at the PDP and no policy is matched by `odrl:target` id: the project decided against
+  that, because every policy stays in the TMForum entity, and `PolicyDecisionPoint` only calls
+  `/validate` with the policy in the request, so target matching would need a new PDP contract
   ([open question 3](./ARCHITECTURE.md#open-questions), resolved).
 * **Downward inheritance only:** a catalog's visibility is its own policy's; a category and an
   offering inherit from their containers. A category is decided by its own, its parent categories'

@@ -191,6 +191,10 @@ so the collision names both sources. The root's locations stay unprefixed. A ref
 `MAX_COMPOSITION_DEPTH` (8; each category parent hop and each container hop counts) is not read and
 becomes an unreadable. Bundles (`bundledProductSpecification`, `bundledProductOffering`) are not walked.
 
+See [How inherited policies are found](#how-inherited-policies-are-found).
+
+## How inherited policies are found
+
 **Links held by the container.** TMF620 lets a provider build the tree from either side, and a
 child only its container points at must not escape the container's policy. So a link counts from
 either side: `ProductOffering.category` or `Category.productOffering`, `Category.parentId` or the
@@ -239,48 +243,18 @@ failing read is an unreadable at `<id>#storedComposition`; a root deleted since 
 listed references. The root's own carried policies and the PDP `resource` still come from the listed
 entity. A `get` uses `resolve`, since its entity was read by id.
 
-**`CompositionCache`** keeps the nodes and the index in `policy-compositions`:
+**Who may write a container.** A link held by the container needs no consent from the entity it
+names: `ReferenceValidationService` only checks that the target exists, and this feature decides
+reads, not writes. So whoever may create or update a catalog or category decides, through its
+`accessPolicy`, over every offering and category it lists. It can hide them from everyone (a
+denying policy, or a reused `odrl:uid` with another body, which is `CONFLICTING_UID`), and under
+`default-decision: deny` it can expose an offering that carries no policy of its own, since an
+inherited permitting policy replaces the default. Every catalog or category write also makes every
+process rebuild the index, and more than `max-container-scan` containers fail every contained entity
+closed. With `access-policy.enabled`, restrict catalog and category writes to parties trusted over
+every offering they may list. Whether a container-side link should count only when the container
+and the contained entity share an owner is [open question 7](#open-questions).
 
-* The index sits under one key, `CONTAINER_INDEX_KEY`, next to a tiny `CONTAINER_INDEX_STAMP_KEY`
-  holding its `stamp` (a UUID drawn per load). A process keeps a local copy of the index and reads
-  only the stamp per decision; a matching stamp serves the local copy, anything else (no copy, other
-  stamp, no stamp after another process's `invalidateAll`) reads or loads the index entry. A store
-  writes the index, then the stamp. Concurrent rebuilds can interleave the two `put`s, so a reader
-  that finds an index whose `stamp` differs from the stamp entry (or no stamp) rewrites the stamp.
-* **Single-flight.** One in-flight read per key (the index key or a node id). The in-flight map is
-  consulted before the cache, and an entry is removed only after its store has finished or been
-  skipped, so no interleaving starts a second load while the first result is on its way into the
-  cache. A failure or empty result reaches the callers already waiting and is not stored; a caller
-  that cancels does not cancel the load for the others.
-* **Eviction.** `evict(id)` is reached from both write paths: `entityChanged` (the API writes; both
-  `EntityEventPublisher`s notify every `EntityChangeListener` after a create, update or delete) and
-  the decorator's `create`/`update`/`deleteDomainEntity` (direct writers). A catalog or category id
-  runs `invalidateAll`, dropping the index, every node and the local copy, since such a write
-  changes the containers of entities it does not name. Any other governed id evicts `<id>` only; an
-  id of an ungoverned type nothing, since no node of it is cached.
-* **Stale stores.** A catalog or category evict bumps a global generation and marks every in-flight
-  load stale; any other governed evict marks only that id's in-flight load. A load stores only if
-  it is not stale and the generation is unchanged, and checks again after the `put` (invalidating
-  the key if either moved). Its result still reaches the callers waiting on it. An offering or order
-  write therefore never discards an index scan. The guard covers this process's writes; a write in
-  another process can still be overtaken by an in-flight store here until the TTL.
-
-**Cost.** A cold index costs `max(1, ceil(catalogs / max-window)) + max(1, ceil(categories / max-window))`
-`findEntities` calls per process and TTL, whatever the page size, the decision concurrency (concurrent
-misses share one load) or the write traffic on other types. A rebuild also reads every container
-once by id (`catalogs + categories` `get`s, at most `max-container-scan`, 16 in flight) and writes as
-many node entries; the walk then reads no container itself. Seeding puts every container's node
-into the cache, so its `maximumSize` (10000 in the in-memory profiles) should exceed the container
-count. At the default limit of 10000, a rebuild is 625 rounds of 16 `get`s, which fits
-`CompositionCache.LOAD_TIMEOUT` (60 s) while a `get` takes under about 90 ms. A list decision also
-reads its root's stored node, one `get` per listed governed entity not yet cached. Counted in
-`ContainerQueryCountTest` for a page of 100 offerings in 3 categories of 1 catalog, with the storage
-answering asynchronously: cold, 2 index `findEntities`, 4 container `get`s and 100 root `get`s on top
-of the page itself, and one read of `CONTAINER_INDEX_KEY`; warm, 0 storage calls, one stamp read per
-decision and no index read; after a category update through the decorator, 2 + 4 + 100 again, once.
-While the index cannot load, a process makes at most one attempt per `INDEX_FAILURE_RETRY_INTERVAL`.
-A deployment with many containers and frequent container writes should lower `max-container-scan`,
-so it fails closed visibly instead of rebuilding constantly.
 
 ## Components
 
@@ -648,6 +622,53 @@ in the decision key matters: a subject presenting a different credential set is 
 for policy purposes, and keying on identity alone would let a weak presentation inherit a strong
 one's decision.
 
+**`CompositionCache`** keeps the nodes and the index in `policy-compositions`:
+
+* The index sits under one key, `CONTAINER_INDEX_KEY`, next to a tiny `CONTAINER_INDEX_STAMP_KEY`
+  holding its `stamp` (a UUID drawn per load). A process keeps a local copy of the index and reads
+  only the stamp per decision; a matching stamp serves the local copy, anything else (no copy, other
+  stamp, no stamp after another process's `invalidateAll`) reads or loads the index entry. A store
+  writes the index, then the stamp. Concurrent rebuilds can interleave the two `put`s, so a reader
+  that finds an index whose `stamp` differs from the stamp entry (or no stamp) rewrites the stamp.
+* **Single-flight.** One in-flight read per key (the index key or a node id). The in-flight map is
+  consulted before the cache, and an entry is removed only after its store has finished or been
+  skipped, so no interleaving starts a second load while the first result is on its way into the
+  cache. A failure or empty result reaches the callers already waiting and is not stored; a caller
+  that cancels does not cancel the load for the others.
+* **Eviction.** `evict(id)` is reached from both write paths: `entityChanged` (the API writes; both
+  `EntityEventPublisher`s notify every `EntityChangeListener` after a create, update or delete) and
+  the decorator's `create`/`update`/`deleteDomainEntity` (direct writers). A catalog or category id
+  runs `invalidateAll`, dropping the index, every node and the local copy, since such a write
+  changes the containers of entities it does not name. Any other governed id evicts `<id>` only; an
+  id of an ungoverned type nothing, since no node of it is cached.
+* **Stale stores.** A catalog or category evict bumps a global generation and marks every in-flight
+  load stale; any other governed evict marks only that id's in-flight load. A load stores only if
+  it is not stale and the generation is unchanged, and checks again after the `put` (invalidating
+  the key if either moved). Its result still reaches the callers waiting on it. An offering or order
+  write therefore never discards an index scan. The guard covers this process's writes; a write in
+  another process can still be overtaken by an in-flight store here until the TTL.
+
+**Cost.** A cold index costs `max(1, ceil(catalogs / max-window)) + max(1, ceil(categories / max-window))`
+`findEntities` calls per process and TTL, whatever the page size, the decision concurrency (concurrent
+misses share one load) or the write traffic on other types. A rebuild also reads every container
+once by id (`catalogs + categories` `get`s, at most `max-container-scan`, 16 in flight) and writes as
+many node entries; the walk then reads no container itself. Seeding puts every container's node
+into the cache, so its `maximumSize` (10000 in the in-memory profiles) should exceed the container
+count. At the default limit of 10000, a rebuild is 625 rounds of 16 `get`s, which fits
+`CompositionCache.LOAD_TIMEOUT` (60 s) while a `get` takes under about 90 ms. A list decision also
+reads its root's stored node, one `get` per listed governed entity not yet cached (a catalog or
+category root waits for the index instead, which seeded its node). Only Orion-LD needs that read
+(`MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY`), but Scorpio and PostgreSQL pay it too: one NGSI-LD adapter
+serves both brokers and cannot tell which one answers, and guessing wrong would fail open. With
+`total-count: exact` a cold list can read up to `max-scan` such nodes, and since a catalog or
+category write drops every node, the first list after one pays it again in every process. Counted in
+`ContainerQueryCountTest` for a page of 100 offerings in 3 categories of 1 catalog, with the storage
+answering asynchronously: cold, 2 index `findEntities`, 4 container `get`s and 100 root `get`s on top
+of the page itself, and one read of `CONTAINER_INDEX_KEY`; warm, 0 storage calls, one stamp read per
+decision and no index read; after a category update through the decorator, 2 + 4 + 100 again, once.
+While the index cannot load, a process makes at most one attempt per `INDEX_FAILURE_RETRY_INTERVAL`.
+A deployment with many containers and frequent container writes should lower `max-container-scan`,
+so it fails closed visibly instead of rebuilding constantly.
 ## Defaults and failure modes
 
 | Setting | Default | Why |
@@ -689,6 +710,7 @@ Failure modes that are not settings:
 | a governed entity cannot be rendered for the PDP (no `PolicyResourceView` for its type, or the view or mapper throws) | **deny**, whatever `fail-open` is; the PDP is not called | `ENTITY_UNRENDERABLE` |
 | a list page cannot be filled within `max-scan` storage entities and the match set continues | `400`, `ErrorDetails` asks the caller to narrow the filter or use a smaller offset or limit and does not name the budget; `WARN` log names path, offset, limit, budget | — |
 | more than `max-concurrent-lists`, or `max-concurrent-lists-per-subject` for one identity (or one anonymous client address), decided lists in flight | `503` with `Retry-After`; `WARN` log names the cap to raise | — |
+| the catalog/category container index cannot be loaded: more than `max-container-scan` catalogs and categories, a scan whose pages disagree with the broker's total count (also caused by a catalog or category created or deleted during the scan), or a storage error | every offering and category that a catalog or category could list is denied, or permitted with `fail-open: true`; catalogs themselves are unaffected. The `ERROR` log starts with *The container index cannot be loaded*, names the cause and what to change. The load is retried at most every 5 s, or at once after a catalog or category write | `UNREADABLE_POLICY` |
 
 An unrenderable entity is a code defect, not an operator's policy, so `fail-open` does not apply to
 it; its own source keeps the audit from reporting a broken policy when the policy is fine.
@@ -701,8 +723,9 @@ would lock everyone, the owner included, out of every specification and offering
 read, nobody could repair the dangling reference through the API either.
 
 There is no `owner-exempt`, `anonymous-decision`, `bypass-unauthenticated`, `bypass-roles` or
-`bypass-subjects` any more: they were removed by AP-09, and setting one fails the boot
-([Bypass](#bypass-no-caller-is-exempted-locally)).
+`bypass-subjects` any more (removed by AP-09, see [Bypass](#bypass-no-caller-is-exempted-locally)),
+and no `derive-catalog-visibility` (removed by AP-14: a catalog's visibility follows its own
+`accessPolicy` only). Setting any of them fails the boot.
 
 ## Audit
 
@@ -820,3 +843,10 @@ Following the project's conventions ([AGENTS.md](../../AGENTS.md)):
 6. **Sorting.** `orderBy` is applied by the broker over the unfiltered set. Filtering afterwards
    preserves relative order, so a sorted filtered page is still correctly sorted — but this should be
    asserted in a test rather than assumed.
+7. **Who may list an entity in a container.** A catalog or category passes its policy to whatever it
+   lists, and the contained entity's owner has no say
+   ([Who may write a container](#how-inherited-policies-are-found)). Today that is an operational
+   requirement: container writes are restricted to trusted parties. Counting a container-side link
+   only when the container and the contained entity share an owning `relatedParty` (or when the child
+   holds the link too) would remove it, at the price of ignoring links a provider wrote from one side
+   only.
