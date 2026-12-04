@@ -121,7 +121,8 @@ Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/`.
       `TmForumException` is the controllers' job.
 * Unit tests in `access-policy/src/test/...`, with Mockito and parameterized where possible:
   * `ContractPolicyCheckTest`, parameterized over `AccessDecision.Source` × mode × fail-open → expected outcome. Also:
-    * an offering hidden at `catalog` is still decided at `contract.negotiation`;
+    * an offering hidden at `catalog` is still decided at `contract.negotiation`, and its denial still answers
+      `ContractPolicyDeniedException` (the check reads through the delegate, not the decorator);
     * the PDP gets scope `contract.negotiation`, action `use`, and the passed order as `resource` (type, id, entity),
       never the offering's body;
     * the order is rendered once for several offerings, and not at all when none carries a contract policy;
@@ -198,8 +199,14 @@ File: `product-ordering-management/.../rest/ProductOrderingApiController.java`.
   * Parameterized cases (catalog verdict × contract verdict → order status):
     * permit × deny → `403`; the body names the offering id and the contract uid; the `GET /productOrder` collection
       is unchanged;
-    * deny × permit → `201`, which shows the offering hidden at `catalog` still resolves through the delegate;
+    * deny × deny → `403` naming the contract uid. This is the row that shows the offering is loaded through the
+      delegate: loaded through the `@Primary` decorator, the catalog denial (and, in this module, the missing
+      ProductOffering `PolicyResourceView`) would make `get` empty, the offering would be skipped, and the order
+      would answer `201`;
+    * deny × permit → `201`;
     * permit × permit → `201`.
+  * In every row, the stub recorded **no** request for the access-policy uid: creating an order never evaluates
+    `catalog`.
   * The stub's `requests()` shows scope `contract.negotiation` and action `use` for the contract uid, with
     `resource.type` `ProductOrder` and a `resource.entity` whose `productOrderItem[].productOffering.id` is the
     offering.
@@ -222,7 +229,7 @@ File: `quote/.../rest/QuoteApiController.java`. Same pattern as Step 3.
 * Leave `patchQuote` unchanged.
 * Pass `(Quote.TYPE_QUOTE, quote.getId(), tmForumMapper.map(quote))` as the resource.
 * Add `AccessPolicyQuoteIT` in `quote/src/test/java/org/fiware/tmforum/quote/`, with the same parameterized matrix as
-  Step 3 against `/quote`, including a nested `quoteItem` and an inline `quoteItem[].product.productOffering`. Assert the quote collection is unchanged after a `403`.
+  Step 3 against `/quote` (including the deny × deny → `403` row and no request for the access-policy uid), including a nested `quoteItem` and an inline `quoteItem[].product.productOffering`. Assert the quote collection is unchanged after a `403`.
 * Acceptance: `mvn integration-test -pl quote -Dit.test=AccessPolicyQuoteIT -DskipTests` passes, and `QuoteApiIT`
   stays green.
 
