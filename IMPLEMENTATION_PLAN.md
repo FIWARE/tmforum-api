@@ -15,24 +15,39 @@ ARCHITECTURE.md "Writes: ordering and quoting").
    `product-ordering-management` and `quote`. Two other modules get smaller changes:
    * the shared `access-policy` library gets a small public API, scoped by scope and action, that reuses the
      decorator's decision loop instead of copying it;
-   * `product-catalog` gets test changes only.
+   * `product-catalog` and `product-shared-models` get test changes only (Step 2 moves a shared test fixture).
 
-   `common`, the shared-models modules and every other API module stay untouched.
+   `common`, the main code of the shared-models modules and every other API module stay untouched.
 2. **At `contract.negotiation` the PDP's resource is the order or quote, not the offering.** The offering only
    supplies the policy, its `contract.negotiation` policies resolved through `PolicyResolver`. The `resource` of the
    validate request is the entity the caller is trying to create:
    * `resource.type` is `ProductOrder` or `Quote`;
    * `resource.id` is the id the create assigns before `getCheckingMono`;
    * `resource.entity` is that order or quote in its TMF format, i.e. the VO the module's own `TMForumMapper` maps
-     the domain object to, as `POST` answers and `GET` later returns it. The order items carry the offering ids
-     (`productOrderItem[].productOffering.id`, `quoteItem[].productOffering.id`), so the PAP can see which offering
-     each item is about.
+     the domain object to, as `POST` answers and `GET` later returns it. The order items carry the offering ids,
+     either directly (`productOrderItem[].productOffering.id`, `quoteItem[].productOffering.id`) or inline on the
+     product (`productOrderItem[].product.productOffering.id`, `quoteItem[].product.productOffering.id`), so the PAP
+     can see which offerings the order is about.
+
+   **Consequences to confirm.** This changes what two documented operands mean at `contract.negotiation`:
+   * `tmf:resource` is `ProductOrder` or `Quote`, not `productOffering`, and `tmf:resourceId` is the order or quote id,
+     not the offering id. A contract policy written as `tmf:resource eq productOffering` or
+     `tmf:resourceId eq <offering id>` therefore denies on the TMF path. On the DSP path the resource is the
+     offering, so it permits there. Such a policy is no longer enforced identically on both paths. Policies that
+     read only the subject (`dspace:membershipType`, `vc:*`, like the UC-1 and UC-2 contract policies) are
+     unaffected, and those stay byte-for-byte the DSP shape.
+   * When an order references several offerings, every offering's policy is decided against the same whole order.
+     Nothing in the request says which item, or which offering, the policy came from. A policy that has to tell
+     them apart must name its offering itself, e.g. in a constraint over `productOrderItem[].productOffering.id`.
+   * The alternative is to keep the offering as `resource` (as the DSP path does) and to forward the order only as
+     an additional field. That needs a field outside the DSP request shape and a ProductOffering render in both
+     modules, which is the gap the previous revision of this plan had to close with per-module mappers.
 
    The entity is rendered through the same codec `JsonMapper` and outside the request context, as the read path
    does. Neither module therefore needs a product-catalog schema, a `ProductOfferingVO`, a mapper or a
    `PolicyResourceView`, and all-in-one needs no gate. The read path is unchanged: at `catalog` the resource is still
-   the offering, rendered by product-catalog's view. Step 5 adds this distinction to the PDP contract in
-   `ARCHITECTURE.md`.
+   the offering, rendered by product-catalog's view. Step 5 adds this distinction, and the consequences above, to
+   `ARCHITECTURE.md` and `POLICY_EXAMPLES.md`.
 3. **PATCH is out of scope.** PATCH also runs `getCheckingMono`, so a PATCH that adds an order or quote item still
    bypasses the check. This should become a follow-up ticket.
 4. **The existence oracle stays open.** The `403` names the offering even when the offering is invisible at
@@ -47,7 +62,7 @@ ARCHITECTURE.md "Writes: ordering and quoting").
    | default-deny on an offering without policies | `403`, no uid |
    | order/quote unrenderable (codec failure, a code defect) | `403`, no uid; logged at WARN |
    | PDP failure without verdict, `enforce`, no `fail-open` | `PolicyDecisionPointUnavailableException`, so `503` through the existing handler in `common` |
-   | `mode: observe` | logs the would-be denial with the decorator's `OBSERVED_DENIAL` fields and permits |
+   | `mode: observe` | logs the would-be denial at INFO and permits; the message is create-specific (see Step 1), not the decorator's read-worded `OBSERVED_DENIAL` |
 
    The 403 message carries the offering id and the policy uid. It never carries claims, the token, the PDP reason or
    the rendered order or quote.
@@ -89,11 +104,18 @@ Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/`.
     * Resolve with `policyResolver.resolve(entity, id, PolicyScope.CONTRACT_NEGOTIATION)` and decide with action
       `use`, against the resource `(resourceType, resourceId, renderTmf(tmfResource))`.
     * Render that resource at most once per call, and only when some offering carries a contract policy
-      (`Mono.fromCallable(...).cache()` or an equivalent memo). Every offering's decision shares it, and its
-      `DecisionCache` key therefore differs per order, which is correct: the order is part of what is decided.
+      (`Mono.fromCallable(...).cache()` or an equivalent memo). Every offering's decision shares it.
+    * `DecisionCache` keys carry the resource only when `ResourceConstraintDetector.constrainsResource(policy)` is
+      true (`DecisionKey.of`). A subject-only contract policy such as UC-1's therefore shares one key across all
+      orders and quotes of the same subject: a cached verdict is reused, and a second order within the TTL asks the
+      PDP nothing. That is correct, since such a policy cannot depend on the order. A policy the detector cannot prove
+      subject-only gets a key per order. Tests must expect exactly this, not a PDP call per order.
   * Outcomes follow the table in Scope decision 5:
     * `PDP_FAILURE`, not permitted, in `enforce` → `PolicyDecisionPointUnavailableException`.
-    * In `observe` → log at INFO and permit.
+    * In `observe` → log at INFO and permit. Use a create-specific message constant, e.g. `OBSERVED_CONTRACT_DENIAL
+      = "access-policy observe: contract policy {} of offering {} would deny {} {} for {} (source {})"`, with
+      resource type, resource id, subject identity and source. Do not reuse the decorator's `OBSERVED_DENIAL`, which
+      says the entity is one a read would drop.
     * Any other denial → a new `ContractPolicyDeniedException` (access-policy, `RuntimeException`, getters
       `entityId()`, `policyUid()` (nullable), `source()`). `access-policy` may not depend on `common`, so mapping it to
       `TmForumException` is the controllers' job.
@@ -106,7 +128,9 @@ Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/`.
     * the first denial stops further PDP calls;
     * no request means pass-through;
     * an ungoverned class means pass-through;
-    * a missing entity is skipped.
+    * a missing entity is skipped;
+    * a second call for another order with a subject-only policy is answered from the `DecisionCache` (one PDP
+      request in total), and a resource-constraining policy is asked once per order.
   * The existing `PolicyEnforcingEntityRepositoryTest`, `PolicyEnforcingEntityRepositoryContextTest` and
     `ContainerQueryCountTest` stay green unchanged. That shows the extraction is behaviour-neutral.
 * `StubPolicyDecisionPoint` needs no scope dimension: the access policy and the contract policy carry different uids,
@@ -126,10 +150,17 @@ The ordering and quote ITs need the JWKS server, token minting and the stub PDP 
   * `jwksFetches()`.
 * `product-catalog`'s `AccessPolicyTestSupport` delegates to it and keeps its catalog-specific helpers (`uc1Term`,
   `createOffering`, `createSpecification`, ...). No IT changes its assertions.
-* Make the UC-1 term fixture reachable from the ordering and quote tests without a copy. It lives in
-  `product-shared-models/src/test/resources/access-policy/uc1-product-offering-term.json`. Either move it into the
-  `access-policy` test-jar's resources, or depend on a `product-shared-models` test-jar if one exists. Pick whichever
-  touches fewer poms.
+* Make the UC-1 term fixture reachable from the ordering and quote tests without a copy. Today two identical copies
+  exist: `product-shared-models/src/test/resources/access-policy/uc1-product-offering-term.json` and
+  `product-catalog/src/test/resources/access-policy/uc1-product-offering-term.json`.
+  * Move it into `access-policy/src/test/resources/access-policy/uc1-product-offering-term.json`, so it ships in the
+    `access-policy` test-jar under the same classpath path. `product-shared-models` has no test-jar.
+  * **Delete both old copies** (`git rm`), so exactly one copy is on any classpath and `getResourceAsStream` cannot
+    pick a drifted one by classpath order.
+  * Add the `access-policy` test-jar (test scope) to `product-shared-models/pom.xml`, because
+    `ProductOfferingPolicyCarrierTest` reads the fixture. `product-catalog` already has it.
+  * The readers (`ProductOfferingPolicyCarrierTest`, `ProductOfferingPolicyRoundTripIT`, `AccessPolicyTestSupport`,
+    `PolicyCarryingOfferingReferenceFixture`) keep their resource path unchanged.
 * Add the `access-policy` test-jar (test scope) to `product-ordering-management/pom.xml` and `quote/pom.xml`, as
   `product-catalog/pom.xml` does.
 * Acceptance: `mvn test -pl access-policy` is green, and
@@ -140,8 +171,14 @@ File: `product-ordering-management/.../rest/ProductOrderingApiController.java`.
 
 * Inject `Optional<ContractPolicyCheck>` (or `@Nullable`). The bean exists only when the feature is on.
 * In `createProductOrder`:
-  * Collect the offering ids of every `ProductOrderItem.productOffering`, recursing into nested `productOrderItem`,
-    in a private helper.
+  * Collect the offering ids in a private helper, recursing into nested `productOrderItem`. Per item, collect both:
+    * `ProductOrderItem.productOffering`;
+    * `ProductOrderItem.product.productOffering` (`ProductRefOrValue.productOffering`, an inline product value).
+      `getOrderItemCheckingMono` validates `product` only when it has an entity id, so this offering is not
+      reference-checked. Without this path an order could name a contract-denied offering inline and skip the
+      check. A non-existent offering on this path is skipped by `ContractPolicyCheck` (no entity, no policy), so
+      the order still answers `201` as today. Adding a reference check for it changes existing `400` behaviour and
+      is out of scope.
   * Call `requireContractable(ids, ProductOffering.class, ProductOrder.TYPE_PRODUCT_ORDER, productOrder.getId(),
     tmForumMapper.map(productOrder))` **in the controller method**, on the request thread. The VO is the order as
     the create answers it; no new mapper or model is needed.
@@ -167,6 +204,8 @@ File: `product-ordering-management/.../rest/ProductOrderingApiController.java`.
     `resource.type` `ProductOrder` and a `resource.entity` whose `productOrderItem[].productOffering.id` is the
     offering.
   * A nested order item that references the denied offering also answers `403`.
+  * An item that names the denied offering only inline, as `{action: "add", product: {productOffering: {id:
+    <offering>}}}`, also answers `403`, and the stub recorded the contract request.
   * An unknown offering id still answers `400` and the PDP is not asked.
   * A PDP outage (`failWith(500)`) answers `503` and writes nothing.
   * With the feature off, the existing `ProductOrderingApiIT` stays green unchanged.
@@ -176,13 +215,14 @@ File: `product-ordering-management/.../rest/ProductOrderingApiController.java`.
 ### Step 4: Contract check on `POST /quote`
 File: `quote/.../rest/QuoteApiController.java`. Same pattern as Step 3.
 
-* Collect the ids of `QuoteItem.productOffering`, recursing into nested `quoteItem`.
+* Collect the ids of `QuoteItem.productOffering` and `QuoteItem.product.productOffering`, recursing into nested
+  `quoteItem`. The inline path has the same gap as in Step 3, and a missing offering there is skipped the same way.
 * Chain the check after `getCheckingMono(quote)` and outside its `onErrorMap`.
 * Map the denial to `403 FORBIDDEN` with a quote-worded message constant.
 * Leave `patchQuote` unchanged.
 * Pass `(Quote.TYPE_QUOTE, quote.getId(), tmForumMapper.map(quote))` as the resource.
 * Add `AccessPolicyQuoteIT` in `quote/src/test/java/org/fiware/tmforum/quote/`, with the same parameterized matrix as
-  Step 3 against `/quote`, including a nested `quoteItem`. Assert the quote collection is unchanged after a `403`.
+  Step 3 against `/quote`, including a nested `quoteItem` and an inline `quoteItem[].product.productOffering`. Assert the quote collection is unchanged after a `403`.
 * Acceptance: `mvn integration-test -pl quote -Dit.test=AccessPolicyQuoteIT -DskipTests` passes, and `QuoteApiIT`
   stays green.
 
@@ -199,7 +239,17 @@ File: `quote/.../rest/QuoteApiController.java`. Same pattern as Step 3.
   short notes on:
   * the PDP contract (`resource.entity`): at `catalog` it is the governed entity, at `contract.negotiation` it is
     the order or quote being created, while the policy comes from the offering;
+  * both offering paths of an item (`productOffering`, `product.productOffering`);
   * the status mapping (`403`, `503`, observe);
   * PATCH being out of scope;
   * the oracle being deferred to AP-17.
+* In `doc/access-policies/POLICY_EXAMPLES.md`:
+  * Vocabulary: `tmf:resource` and `tmf:resourceId` are the governed entity at `catalog`, and the order or quote
+    being created at `contract.negotiation` (the offering is not the resource there);
+  * "Visible but not orderable": the DSP-parity statement holds for subject-only contract policies; a contract
+    policy that reads `tmf:resource`/`tmf:resourceId` decides differently on the TMF and DSP paths;
+  * "What the PDP receives": a contract-scope request example (`scope` `contract.negotiation`, `action` `use`,
+    `resource.type` `ProductOrder`, `resource.entity` an order whose item names the offering), and the note that
+    with several offerings every policy sees the whole order;
+  * "enforced identically on both paths": qualify it for `contract.negotiation` policies that read the resource.
 * Acceptance: `mvn integration-test -pl product-catalog -Dit.test=AccessPolicyProductOfferingIT -DskipTests` is green.
