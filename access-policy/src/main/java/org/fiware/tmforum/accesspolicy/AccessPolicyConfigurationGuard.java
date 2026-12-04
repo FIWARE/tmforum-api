@@ -55,7 +55,6 @@ public class AccessPolicyConfigurationGuard {
 			typedKey("enabled", Boolean.class),
 			typedKey("mode", Mode.class),
 			typedKey("default-decision", Decision.class),
-			typedKey("derive-catalog-visibility", Boolean.class),
 			typedKey("total-count", TotalCount.class),
 			typedKey("max-scan", Integer.class),
 			typedKey("overfetch-factor", Integer.class),
@@ -81,14 +80,18 @@ public class AccessPolicyConfigurationGuard {
 	private static final String ANONYMOUS_HINT = "a request without a valid token goes to the PDP as anonymous";
 	private static final String INFRASTRUCTURE_HINT = "an infrastructure caller presents a token the PAP permits, "
 			+ "see doc/access-policies/ARCHITECTURE.md § Bypass";
+	private static final String CATALOG_VISIBILITY_HINT = "a catalog's visibility follows its own accessPolicy only, "
+			+ "never its offerings";
 
-	// AP-09 moved every access decision to the PDP, so a leftover key would otherwise be dropped without notice
+	// AP-09 moved every access decision to the PDP and AP-14 dropped the upward catalog rule, so a leftover key would
+	// otherwise be dropped without notice
 	private static final Map<String, String> REMOVED_KEYS = Map.ofEntries(
 			removedKey("owner-exempt", OWNER_HINT),
 			removedKey("anonymous-decision", ANONYMOUS_HINT),
 			removedKey("bypass-unauthenticated", ANONYMOUS_HINT),
 			removedKey("bypass-roles", INFRASTRUCTURE_HINT),
-			removedKey("bypass-subjects", INFRASTRUCTURE_HINT));
+			removedKey("bypass-subjects", INFRASTRUCTURE_HINT),
+			removedKey("derive-catalog-visibility", CATALOG_VISIBILITY_HINT));
 
 	public AccessPolicyConfigurationGuard(Environment environment) {
 		REMOVED_KEYS.forEach((key, hint) -> checkRemoved(environment, key, hint));

@@ -56,9 +56,6 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("default-decision",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDefaultDecision,
 						Decision.ALLOW),
-				Arguments.of("derive-catalog-visibility",
-						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isDeriveCatalogVisibility,
-						false),
 				Arguments.of("total-count",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getTotalCount,
 						TotalCount.EXACT),
@@ -232,26 +229,30 @@ class AccessPolicyPropertiesTest {
 	private static final String REMOVED_KEY_MESSAGE = "the PDP now decides it";
 
 	private static Stream<Arguments> removedKeys() {
-		Map<String, Object> removed = Map.of(
-				"owner-exempt", "true",
-				"anonymous-decision", "allow",
-				"bypass-unauthenticated", "true",
-				"bypass-roles", List.of("admin"),
-				"bypass-subjects", List.of("did:web:connector.example.org"));
-		return removed.entrySet().stream().flatMap(entry -> {
+		List<Map.Entry<String, Object>> removed = List.of(
+				Map.entry("owner-exempt", "true"),
+				Map.entry("anonymous-decision", "allow"),
+				Map.entry("bypass-unauthenticated", "true"),
+				Map.entry("bypass-roles", List.of("admin")),
+				Map.entry("bypass-subjects", List.of("did:web:connector.example.org")),
+				Map.entry("derive-catalog-visibility", "true"),
+				Map.entry("derive-catalog-visibility", "false"));
+		return removed.stream().flatMap(entry -> {
 			Map<String, Object> disabled = new HashMap<>(Map.of(key("enabled"), "false"));
 			Map<String, Object> enabled = enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL));
 			return Stream.of(disabled, enabled).map(configuration -> {
 				configuration.put(key(entry.getKey()), entry.getValue());
-				return Arguments.of(entry.getKey(), configuration.get(key("enabled")), configuration);
+				return Arguments.of(entry.getKey(), entry.getValue(), configuration.get(key("enabled")),
+						configuration);
 			});
 		});
 	}
 
-	@DisplayName("A key AP-09 removed fails the startup and says the PDP decides now, whether enabled or not.")
-	@ParameterizedTest(name = "{0}, enabled {1}")
+	@DisplayName("A removed key fails the startup and says the PDP decides now, whatever its value and whether enabled "
+			+ "or not.")
+	@ParameterizedTest(name = "{0}: {1}, enabled {2}")
 	@MethodSource("removedKeys")
-	void removedKeysFailStartup(String property, Object enabled, Map<String, Object> configuration) {
+	void removedKeysFailStartup(String property, Object value, Object enabled, Map<String, Object> configuration) {
 		Throwable thrown = assertThrows(Throwable.class, () -> {
 			try (ApplicationContext context = withCaches(configuration)) {
 				context.getBean(AccessPolicyProperties.class);
