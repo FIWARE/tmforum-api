@@ -39,6 +39,8 @@ access-policy/             optional per-entity access control (doc/access-polici
                            PolicyCarrier<T> SPI (impls in product-/service-shared-models) + PolicyCarriers registry,
                            ScopedPolicyResolution (uid keying, conflicting-uid -> UnreadablePolicy), DecisionCache
                            (cache `decisions`, declared in every application-{in-memory,redis}.yaml, main and test)
+                           PolicyResourceView<T> renders a governed type for the PDP (one per type, related views fail the
+                           boot); views live in the module serving the type (product-catalog, service-catalog), no view = denied
 *-shared-models/           domain classes shared between API modules; product-shared-models also holds `Catalog`
                            under its old package `productcatalog.domain` (like `ServiceSpecification` in service-shared-models)
 <api-module>/              21 API modules, e.g. product-catalog, party-catalog, customer-management
@@ -78,6 +80,7 @@ Use `-pl common -am` or `-pl <module> -am` to build just the parts you need.
 - Doc density is sparse. Some non-obvious public methods in `common` have a short Javadoc. Many public methods and most module classes have none. Match the file you edit. Indentation mixes tabs and spaces by file, so keep the file's style.
 - `mapping.strictRelationships` (ngsi-ld-java-mapping) defaults to `true`, which fails the read of an unresolvable relationship without `fromProperties = true`. `common`'s `StrictRelationshipsDefault` sets it to `false` unless a deployment configures it, so such a target reads back id-only; every module's main and test `application.yaml` carries the block explicitly, and a new module should too.
 - Storage adapters (ticket 180): every adapter bean carries `@StorageAdapter` (`storage-api`, a `jakarta.inject.Qualifier`) and is selected by `@Requires` alone (Postgres `env = postgresql`, NGSI-LD `notEnv = postgresql`), never `@Primary`. A port decorator is `@Primary`, injects `@StorageAdapter EntityRepository`, and never names an adapter class (ArchUnit forbids it). `@Replaces` cannot be used for this, because it hides the adapter from the decorator.
+- `getCheckingMono` in the ordering/quote controllers wraps every error into `400 INVALID_RELATIONSHIP`; a check answering another status must be chained outside it.
 - Tests (73 `*IT.java`): `*Test.java` are unit tests (JUnit5/Mockito). `*IT.java` extend `AbstractApiIT` and use `@MicronautTest(packages=...)`. Use parameterized tests where possible.
 
 ## Important Files
