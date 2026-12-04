@@ -60,6 +60,8 @@ public class PolicyResolver {
 	static final String NO_PAGE = "the scan of %s returned no page at offset %d";
 	static final String NO_CONTAINER_ID = "a scanned %s has no usable id: %s";
 	private static final int FIRST_OFFSET = 0;
+	// bounds the reads by id that follow a scan; the scan itself stays one page at a time
+	private static final int CONTAINER_READ_CONCURRENCY = 16;
 	private static final String TYPE_SEPARATOR = ",";
 
 	private final EntityRepository delegate;
@@ -172,7 +174,9 @@ public class PolicyResolver {
 
 	/**
 	 * Builds the container index from an unfiltered scan of every container type: a filter on a list element does not
-	 * match on every storage. Fails, rather than miss a container, when the containers exceed
+	 * match on every storage. The scan only yields ids; each container's links come from a read by id, because
+	 * Orion-LD 1.9.0 leaves a list of two or more elements out of a query's entities. Fails, rather than miss a
+	 * container, when the containers exceed
 	 * {@code max-container-scan} (checked on the first pages, before any further one) or a type's pages disagree with
 	 * its first page's total count.
 	 */
@@ -180,7 +184,7 @@ public class PolicyResolver {
 		int window = properties.getMaxWindow();
 		int limit = properties.getMaxContainerScan();
 		AtomicLong counted = new AtomicLong();
-		Map<String, List<CompositionNode.Reference>> containersByChild = new HashMap<>();
+		List<ListedContainer> listed = new ArrayList<>();
 		return Flux.fromIterable(policyCarriers.containerTypes())
 				.concatMap(type -> page(type, FIRST_OFFSET, window).map(first -> {
 					int total = count(type, first, FIRST_OFFSET);
@@ -191,36 +195,31 @@ public class PolicyResolver {
 				}))
 				.collectList()
 				.flatMap(scans -> Flux.fromIterable(scans)
-						.concatMap(scan -> read(scan, scan.first(), FIRST_OFFSET, window, new HashSet<>(),
-								containersByChild))
+						.concatMap(scan -> read(scan, scan.first(), FIRST_OFFSET, window, new HashSet<>(), listed))
 						.then())
-				.then(Mono.fromSupplier(() -> new ContainerIndex(UUID.randomUUID().toString(),
-						Map.copyOf(containersByChild))))
+				.thenMany(Flux.defer(() -> Flux.fromIterable(listed))
+						.flatMapSequential(this::linksOf, CONTAINER_READ_CONCURRENCY))
+				.collectList()
+				.map(PolicyResolver::index)
 				.doOnError(e -> log.error(INDEX_FAILED, e.getMessage()));
 	}
 
 	// sequential per page, so the plain collections are never touched concurrently
 	private Mono<Void> read(TypeScan scan, PagedResult<?> page, int offset, int window, Set<String> ids,
-			Map<String, List<CompositionNode.Reference>> containersByChild) {
+			List<ListedContainer> listed) {
 		int total = scan.total();
 		int count = count(scan.type(), page, offset);
 		if (count != total) {
 			throw new ContainerScanException(COUNT_CHANGED.formatted(name(scan.type()), total, count, offset));
 		}
 		for (Object item : page.items()) {
-			PolicyCarriers.ListedId listed = policyCarriers.idOf(item);
-			if (listed.id() == null) {
-				throw new ContainerScanException(NO_CONTAINER_ID.formatted(name(scan.type()), listed.unusableReason()));
+			PolicyCarriers.ListedId listedId = policyCarriers.idOf(item);
+			if (listedId.id() == null) {
+				throw new ContainerScanException(NO_CONTAINER_ID.formatted(name(scan.type()),
+						listedId.unusableReason()));
 			}
-			String id = listed.id().toString();
-			ids.add(id);
-			CompositionNode.Reference container = new CompositionNode.Reference(id, scan.type().type().getName());
-			for (ComposedReference link : policyCarriers.containedLinks(item)) {
-				List<CompositionNode.Reference> containers = containersByChild.computeIfAbsent(link.id(),
-						child -> new ArrayList<>());
-				if (!containers.contains(container)) {
-					containers.add(container);
-				}
+			if (ids.add(listedId.id().toString())) {
+				listed.add(new ListedContainer(listedId.id(), scan.type().type()));
 			}
 		}
 		if (ids.size() > total) {
@@ -234,7 +233,29 @@ public class PolicyResolver {
 		}
 		int next = offset + window;
 		return page(scan.type(), next, window)
-				.flatMap(nextPage -> read(scan, nextPage, next, window, ids, containersByChild));
+				.flatMap(nextPage -> read(scan, nextPage, next, window, ids, listed));
+	}
+
+	// a container deleted since the scan lists nothing any more, so it adds no link
+	private Mono<ContainerLinks> linksOf(ListedContainer container) {
+		return delegate.get(container.id(), container.type())
+				.map(entity -> new ContainerLinks(
+						new CompositionNode.Reference(container.id().toString(), container.type().getName()),
+						policyCarriers.containedLinks(entity)));
+	}
+
+	private static ContainerIndex index(List<ContainerLinks> containers) {
+		Map<String, List<CompositionNode.Reference>> containersByChild = new HashMap<>();
+		for (ContainerLinks container : containers) {
+			for (ComposedReference link : container.links()) {
+				List<CompositionNode.Reference> listing = containersByChild.computeIfAbsent(link.id(),
+						child -> new ArrayList<>());
+				if (!listing.contains(container.container())) {
+					listing.add(container.container());
+				}
+			}
+		}
+		return new ContainerIndex(UUID.randomUUID().toString(), Map.copyOf(containersByChild));
 	}
 
 	private Mono<PagedResult<?>> page(PolicyCarriers.ContainerType type, int offset, int window) {
@@ -289,6 +310,14 @@ public class PolicyResolver {
 
 	/** A container type's first page and the total count every further page must repeat. */
 	private record TypeScan(PolicyCarriers.ContainerType type, PagedResult<?> first, int total) {
+	}
+
+	/** A container the scan listed, still to be read for its links. */
+	private record ListedContainer(URI id, Class<?> type) {
+	}
+
+	/** A container read by id and the links it holds. */
+	private record ContainerLinks(CompositionNode.Reference container, List<ComposedReference> links) {
 	}
 
 	/** A container scan that cannot vouch for having read every container. */

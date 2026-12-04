@@ -188,15 +188,28 @@ class PolicyResolverContainerTest {
 	@MethodSource("linkSides")
 	void anOfferingInheritsItsCategoriesAndCatalog(String name, Offering root, List<Object> containers) {
 		stored(containers.toArray());
+		// Orion-LD lists a container without its lists of two or more elements, so only a read by id holds them
+		pages = (type, page) -> Mono.just(new PagedResult<>(page.items().stream().map(PolicyResolverContainerTest::unlinked)
+				.toList(), page.offset(), page.limit(), page.totalCount()));
 
 		ResolvedPolicies resolved = resolve(root);
 
 		assertEquals(Set.of(CHILD_UID, PARENT_UID, CATALOG_UID), uids(resolved));
 		assertEquals(List.of(), resolved.unreadable());
+		// one read by the scan, one by the walk
 		for (String container : List.of(CHILD, PARENT, CATALOG)) {
-			verify(delegate, times(1)).get(eq(URI.create(container)), any());
+			verify(delegate, times(2)).get(eq(URI.create(container)), any());
 		}
-		verify(delegate, never()).get(eq(URI.create(OTHER_CATEGORY)), any());
+		verify(delegate, times(1)).get(eq(URI.create(OTHER_CATEGORY)), any());
+	}
+
+	private static Object unlinked(Object container) {
+		return switch (container) {
+			case Category category -> new Category(category.id(), category.policies(), category.parent(), List.of(),
+					List.of());
+			case Catalog catalog -> new Catalog(catalog.id(), catalog.policies(), List.of());
+			default -> container;
+		};
 	}
 
 	@Test

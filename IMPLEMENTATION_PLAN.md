@@ -193,8 +193,9 @@ fail-open window.
 * Building the index (`PolicyResolver`): for each of `policyCarriers.containerTypes()`, page through
   `delegate.findEntities(offset, maxWindow, type, null, null, entityType)`. No query is passed (see the
   "No filter on a list element" decision), and so no sort either: both brokers ignore `orderBy`
-  (`KnownDeviation.SORT_IS_IGNORED`), so a sort could not make the pages stable anyway. Every container's
-  `containedLinks` goes into the map. Unsorted offset paging is not pinned by the storage contract, and a container
+  (`KnownDeviation.SORT_IS_IGNORED`), so a sort could not make the pages stable anyway. The scan only yields the
+  container ids: Orion-LD 1.9.0 leaves a list of two or more elements out of a query's entities (found by Step 7's IT),
+  so each scanned container is read by id and its `containedLinks` go into the map. Unsorted offset paging is not pinned by the storage contract, and a container
   skipped between pages would let its children escape its policy. So a scan of a type is checked for completeness
   against the `totalCount` of its first page: every page must report that same non-null `totalCount`, and paging
   stops as soon as the number of distinct container ids read reaches it (a `totalCount` of 0 stops after the first
@@ -304,8 +305,8 @@ fail-open window.
     a list page of 100 offerings spread over 3 categories in 1 catalog (all below `max-window`). The delegate answers
     asynchronously (each call completes after a short delay on another scheduler), so up to `DECISION_CONCURRENCY`
     decisions miss the cache at the same time, which is the case single-flight exists for. Cold: 2 index
-    `findEntities` and 4 container `get`s on top of today's count for the same page without containers. Warm: 0
-    extra. After a category update through the decorator: 2 + 4 again, once. The cache is wrapped so its reads are
+    `findEntities` and 8 container `get`s (4 by the index build, 4 by the walk) on top of today's count for the same page without containers. Warm: 0
+    extra. After a category update through the decorator: 2 + 8 again, once. The cache is wrapped so its reads are
     counted by key as well: warm, the page reads `CONTAINER_INDEX_STAMP_KEY` once per decision and
     `CONTAINER_INDEX_KEY` not at all; cold and after the update, `CONTAINER_INDEX_KEY` once. Assert exact numbers, and
     repeat the cold run (`@RepeatedTest`) so a race shows up. Step 8 records them in ARCHITECTURE.md.
