@@ -5,7 +5,7 @@ Short records of the decisions behind the design: context, decision, consequence
 | # | Decision | Status |
 |---|---|---|
 | [AP-1](#ap-1--delegate-evaluation-never-implement-a-policy-engine-here) | Delegate evaluation; never implement a policy engine here | Proposed |
-| [AP-2](#ap-2--read-the-policies-the-entities-already-carry) | Read the policies the entities already carry | Proposed |
+| [AP-2](#ap-2--read-the-policies-the-entities-already-carry) | Read the policies the entities already carry | Proposed (catalog and category policies settled by AP-14) |
 | [AP-3](#ap-3--enforce-at-the-storage-port) | Enforce at the storage port | Proposed |
 | [AP-3a](#ap-3a--rejected-enforce-in-a-gateway-plugin) | *Enforce in a gateway plugin* | **Rejected** |
 | [AP-4](#ap-4--validate-the-token-here-and-require-callers-to-forward-it) | Validate the token here; require callers to forward it | Proposed |
@@ -64,9 +64,17 @@ reads. Add no new schema.
 * A permission carrying **no** `dspace:scope` keeps the meaning it has elsewhere — a data-plane
   policy applied after an order completes — and is ignored here. The feature is additive, not a
   migration.
-* Catalog and category policies have no carrier in TMF620. Rather than extend the model, the
-  resolver also matches policies registered at the PDP whose target names the entity by id.
-  [UC-3](./USE_CASES.md#uc-3--a-private-catalog-for-a-named-partner) tests whether that suffices.
+* Catalog and category policies have no characteristic array in TMF620. They ride on the entity
+  as a top-level `accessPolicy` extension (`@schemaLocation`), read by a carrier like every other
+  policy; no TMF620 change is needed. Nothing is registered at the PDP and nothing is matched by
+  target id: the owner decided against that in AP-14's plan review, and the PDP contract has no
+  lookup by target. Inheritance runs downwards only and is a union: a category inherits from its
+  parent categories and every catalog listing it, an offering from its categories and everything
+  those inherit. There is no upward rule, so a catalog is visible unless its own policy prevents it.
+  A link counts from either side (`category`/`productOffering`, `parentId`/`subCategory`,
+  `Catalog.category`), since a child only its container points at must not escape the container's
+  policy; the price is that every catalog or category write invalidates the composition cache
+  ([UC-3](./USE_CASES.md#uc-3--a-private-catalog-for-a-named-partner)).
 * [AP-01](./AP-01_FINDINGS.md) confirmed that all three carriers keep the policy on every storage.
   The pair on the offering term is an extension, so the term has to name a `@schemaLocation` that
   admits it. The DSP path already uses such a schema, so this adds no new one.
@@ -78,6 +86,11 @@ reads. Add no new schema.
   to say the same thing twice.
 * *Reuse `authorizationPolicy` with no scope discriminator.* Rejected: an existing data-plane policy
   would silently become a visibility rule on upgrade.
+* *Register catalog and category policies at the PDP and match them by `odrl:target` id.* Rejected
+  in AP-14: every policy stays in the TMForum entity, and the PDP is only ever asked `/validate` with
+  the policy in the request.
+* *Derive a catalog's visibility upwards from its offerings* (`derive-catalog-visibility`).
+  Rejected in AP-14: a catalog is decided by its own policy; the key is removed and fails the boot.
 
 ---
 

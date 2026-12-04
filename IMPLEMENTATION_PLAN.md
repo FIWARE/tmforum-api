@@ -453,7 +453,8 @@ like `AccessPolicyCompositionIT`. It is not parameterized over a flag (there is 
   point and the flag parameterization; add that the catalog's categories are hidden with it. `POLICY_EXAMPLES.md` "a
   catalog restricted to a named partner": same carrier change, not registered at the PDP, and a precondition that
   membership is any link from either side (an offering listed only in a category's `productOffering` inherits too).
-* `AGENTS.md`: the new carriers and SPI methods (`containedTypes`, `containedLinks`,
+* `AGENTS.md` (deferred to the plan branch: step agents must not edit `AGENTS.md`, so the step-8 PR leaves it
+  unchanged and a plan-mode agent applies this bullet): the new carriers and SPI methods (`containedTypes`, `containedLinks`,
   `ContainerIndex` with its stamp and process-local copy, `max-container-scan` and the `totalCount` completeness
   check, `AccessPolicyCountHeaderGuard`, single-flight `CompositionCache` with its generation guard and `INDEX_FAILURE_RETRY_INTERVAL`) in the
   `access-policy/` entry,
