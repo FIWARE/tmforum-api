@@ -5,6 +5,9 @@ import io.micronaut.cache.CacheManager;
 import io.micronaut.context.annotation.Context;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.exceptions.ConfigurationException;
+import io.micronaut.core.annotation.Nullable;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.storage.EntityChangeListener;
@@ -46,14 +49,25 @@ public class CompositionCache implements EntityChangeListener {
 	static final Duration INDEX_FAILURE_RETRY_INTERVAL = Duration.ofSeconds(5);
 	static final Duration INDEX_FAILURE_MAX_RETRY_INTERVAL = Duration.ofSeconds(60);
 	static final String INDEX_RECENTLY_FAILED = "the container index failed to load less than %s ago";
+	static final String INDEX_FAILED = "The container index cannot be loaded, so every entity a catalog or category "
+			+ "can list resolves as unreadable (denied, also under fail-open); retried after "
+			+ INDEX_FAILURE_RETRY_INTERVAL.toSeconds() + " s, doubling with each further failure up to "
+			+ INDEX_FAILURE_MAX_RETRY_INTERVAL.toSeconds() + " s, or after the next catalog or category write: {}";
 	// the index's own timeout, logged like a failed load, since it is one
 	static final String INDEX_TIMED_OUT = "The container index cannot be loaded: its load took longer than {} "
 			+ "(access-policy.index-load-timeout), so every entity a catalog or category can list resolves as unreadable "
-			+ "(denied, also under fail-open). Raise access-policy.index-load-timeout, or lower "
-			+ "access-policy.max-container-scan, or check the broker's latency";
+			+ "(denied, also under fail-open). Raise access-policy.index-load-timeout (the default fits 5000 containers "
+			+ "at about 190 ms per read by id), or check the broker's latency";
 	private static final String NODE_TIMED_OUT = "Reading {} took longer than {}; its callers resolve as unreadable "
-			+ "(denied, or permitted under fail-open)";
+			+ "(denied, or permitted under fail-open); check the broker's latency for that entity";
 	static final String INDEX_LOAD_SUPERSEDED = "a catalog or category write superseded the container index load";
+	private static final String INDEX_SUPERSEDED_RETRY = "A catalog or category write overlapped the container index "
+			+ "load, which is retried: {}";
+	/** Counts container index loads that failed, so an operator can alert on contained entities being denied. */
+	public static final String INDEX_FAILURES_METRIC = "tmforum.access-policy.container-index.failures";
+	public static final String CAUSE_TAG = "cause";
+	static final String CAUSE_TIMEOUT = "timeout";
+	static final String CAUSE_FAILED = "failed";
 	// ends a node read in flight that never terminates (a hung storage or cache call), so its key does not stay wedged;
 	// an index read has its own, configurable bound and counts as a failed load when it times out
 	static final Duration LOAD_TIMEOUT = Duration.ofSeconds(60);
@@ -71,17 +85,28 @@ public class CompositionCache implements EntityChangeListener {
 	private final ConcurrentHashMap<String, InFlight<?>> inFlight = new ConcurrentHashMap<>();
 	private final AtomicReference<LocalCopy> localIndex = new AtomicReference<>();
 	private final AtomicReference<IndexFailure> indexFailure = new AtomicReference<>();
+	@Nullable
+	private final MeterRegistry meterRegistry;
 
-	/** Takes the guard first, so an invalid configuration fails on its message before this one. */
+	/**
+	 * Takes the guard first, so an invalid configuration fails on its message before this one. Without a registry,
+	 * index failures are only logged.
+	 */
 	@Inject
 	public CompositionCache(AccessPolicyConfigurationGuard guard, AccessPolicyProperties properties,
-			CacheManager<?> cacheManager, PolicyCarriers policyCarriers) {
+			CacheManager<?> cacheManager, PolicyCarriers policyCarriers, @Nullable MeterRegistry meterRegistry) {
 		this(cacheManager, policyCarriers, Clock.systemUTC(), properties.getDecisionTtl(), LOAD_TIMEOUT,
-				properties.getIndexLoadTimeout());
+				properties.getIndexLoadTimeout(), meterRegistry);
 	}
 
 	CompositionCache(CacheManager<?> cacheManager, PolicyCarriers policyCarriers, Clock clock,
 			Duration localIndexTtl, Duration loadTimeout, Duration indexLoadTimeout) {
+		this(cacheManager, policyCarriers, clock, localIndexTtl, loadTimeout, indexLoadTimeout, null);
+	}
+
+	CompositionCache(CacheManager<?> cacheManager, PolicyCarriers policyCarriers, Clock clock,
+			Duration localIndexTtl, Duration loadTimeout, Duration indexLoadTimeout,
+			@Nullable MeterRegistry meterRegistry) {
 		// Caffeine's dynamic cache manager would otherwise create an unconfigured cache silently
 		if (!cacheManager.getCacheNames().contains(CACHE_NAME)) {
 			throw new ConfigurationException(NO_CACHE_CONFIGURED + CACHE_NAME);
@@ -92,6 +117,7 @@ public class CompositionCache implements EntityChangeListener {
 		this.localIndexTtl = localIndexTtl;
 		this.loadTimeout = loadTimeout;
 		this.indexLoadTimeout = indexLoadTimeout;
+		this.meterRegistry = meterRegistry;
 	}
 
 	/**
@@ -119,6 +145,7 @@ public class CompositionCache implements EntityChangeListener {
 				.orElseGet(() -> singleFlight(CONTAINER_INDEX_KEY, entry -> readIndex(entry, load),
 						indexLoadTimeout, entry -> {
 							log.error(INDEX_TIMED_OUT, indexLoadTimeout);
+							countFailure(CAUSE_TIMEOUT);
 							rememberFailure(entry);
 						})));
 	}
@@ -192,8 +219,23 @@ public class CompositionCache implements EntityChangeListener {
 		// like a cancelled one, since that write made its result useless anyway
 		return scan.flatMap(scanned -> storeIndex(entry, scanned).thenReturn(scanned.index()))
 				.onErrorMap(error -> !entry.current() && !(error instanceof SupersededLoadException),
-						error -> new SupersededLoadException())
-				.doOnError(error -> rememberFailure(entry));
+						error -> new SupersededLoadException(error))
+				.doOnError(error -> {
+					// a superseded load is retried at once and usually succeeds, so it denies nothing worth an ERROR
+					if (error instanceof SupersededLoadException) {
+						log.debug(INDEX_SUPERSEDED_RETRY, String.valueOf(error.getCause()));
+					} else {
+						log.error(INDEX_FAILED, error.getMessage());
+						countFailure(CAUSE_FAILED);
+					}
+					rememberFailure(entry);
+				});
+	}
+
+	private void countFailure(String cause) {
+		if (meterRegistry != null) {
+			Counter.builder(INDEX_FAILURES_METRIC).tag(CAUSE_TAG, cause).register(meterRegistry).increment();
+		}
 	}
 
 	// the containers' nodes, then the index, then the stamp naming it, so a stamp never names an index that was not
@@ -381,6 +423,11 @@ public class CompositionCache implements EntityChangeListener {
 
 		private SupersededLoadException() {
 			super(INDEX_LOAD_SUPERSEDED);
+		}
+
+		// keeps the error the overlapping write caused, for the debug log
+		private SupersededLoadException(Throwable cause) {
+			super(INDEX_LOAD_SUPERSEDED, cause);
 		}
 	}
 

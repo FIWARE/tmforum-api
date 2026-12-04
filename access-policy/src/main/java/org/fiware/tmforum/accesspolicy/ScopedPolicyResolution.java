@@ -9,7 +9,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -109,7 +108,7 @@ final class ScopedPolicyResolution {
 
 	/**
 	 * {@link #resolve(List, PolicyScope)} for an entity whose own policies are the first {@code own} of {@code carried},
-	 * the rest inherited: a conflicting uid still fails, but an inherited copy never removes the entity's own body.
+	 * the rest inherited: a conflicting uid that involves an inherited copy is fail-closed.
 	 */
 	static ResolvedPolicies resolve(List<CarriedPolicy> carried, int own, PolicyScope scope) {
 		List<Reading> readings = new ArrayList<>();
@@ -142,9 +141,6 @@ final class ScopedPolicyResolution {
 				// through fail-open
 				unreadable.add(new UnreadablePolicy(locations, reading.uid(), CONFLICTING_UID,
 						!sharing.stream().allMatch(Reading::own)));
-				// else a container could strip the entity's own restriction by reusing its uid, under fail-open
-				ownBody(sharing).map(owned -> narrow(owned, scope)).ifPresent(narrowed ->
-						policies.put(reading.uid(), narrowed));
 			} else if (failed != null) {
 				unreadable.add(failed.unreadable());
 			} else {
@@ -155,16 +151,6 @@ final class ScopedPolicyResolution {
 			}
 		}
 		return new ResolvedPolicies(policies, unreadable);
-	}
-
-	/** The entity's own reading in a conflicting group, when it holds exactly one readable body. */
-	private static Optional<Reading> ownBody(List<Reading> sharing) {
-		List<Reading> owned = sharing.stream().filter(Reading::own).toList();
-		if (owned.isEmpty() || owned.size() == sharing.size() || owned.stream().anyMatch(shared -> shared.reason() != null)
-				|| owned.stream().map(Reading::canonical).distinct().count() > 1) {
-			return Optional.empty();
-		}
-		return Optional.of(owned.getFirst());
 	}
 
 	private static Reading read(CarriedPolicy carried, boolean own) {

@@ -264,11 +264,18 @@ a write. Restrict catalog and category writes in front of the API (gateway, iden
 was decided for [AP-14](./TICKETS.md#ap-14--catalog-and-category-policies). What such a write can do
 follows from the evaluation: through its `accessPolicy` a container decides over every offering and
 category it lists. A denying policy hides them. A reused `odrl:uid` with another body
-(`CONFLICTING_UID`) makes them unreadable, which hides them; an entity's own body under that uid is
-still evaluated. Under `default-decision: deny` a permitting policy exposes an offering that carries
-no policy of its own, since an inherited policy replaces the default. Every catalog or category
+(`CONFLICTING_UID`) makes them unreadable, which hides them. A container can narrow the default
+decision but never widen it: when every policy that applies to an entity came over a link a
+container holds (`ResolvedPolicies.containerHeldOnly`), `default-decision: deny` still denies it
+without asking the PDP, so a permitting container policy cannot expose an offering that carries no
+policy of its own. A link the entity holds itself (an offering's `category`, a category's
+`parentId`, any `composedOf` link of its own) counts as its consent, and the policies reached
+through it replace the default as before. Every catalog or category
 write also makes every process rebuild the index, and more than `max-container-scan` containers, or
 container writes faster than a scan, make the index unreadable, which denies every contained entity.
+A failed or timed-out index load increments the counter
+`tmforum.access-policy.container-index.failures` (tag `cause`: `failed` or `timeout`) when a
+Micrometer registry is present, so an operator can alert on it.
 Because container writers can cause them, these unreadables are fail-closed: a failed or over-limit
 index, a uid collision that involves an inherited copy, and a depth overrun through a container deny
 even under `fail-open: true` (`UnreadablePolicy.failClosed`), so `fail-open` never lets a container
@@ -301,9 +308,11 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
   PolicyScope.java                     enum CATALOG | CONTRACT_NEGOTIATION, the dspace:scope values evaluated here
   CarriedPolicy.java                   record CarriedPolicy(String location, Object value): one raw policy
   ResolvedPolicies.java                record ResolvedPolicies(Map<uid, policy> policies, List<UnreadablePolicy>
-                                              unreadable); NONE; isEmpty() only when both are empty
-  UnreadablePolicy.java                record UnreadablePolicy(String location, String policyUid, String reason);
-                                              decision(failOpen)
+                                              unreadable, boolean containerHeldOnly); NONE; isEmpty() only when both are
+                                              empty; containerHeldOnly: no policy came over a link the entity holds
+  UnreadablePolicy.java                record UnreadablePolicy(String location, String policyUid, String reason,
+                                              boolean failClosed); decision(failOpen), which failClosed
+                                              (container-derived unreadables) ignores
   ScopedPolicyResolution.java          validation, uid de-duplication and narrowing to the rules at one scope
   PolicyResolver.java                  composition walk, container index scan, resolveListed, over the *delegate* port
   ComposedReference.java               record ComposedReference(String id, Class<?> type): one composedOf entry
@@ -531,7 +540,9 @@ A PDP call that returns no verdict (timeout, error, unparsable answer) ends an e
 with `503` and `Retry-After`, unless `fail-open` is set. Such failures are never cached, so scanning on
 would cost one failing PDP call per entity and end in a misleading `400`.
 
-`max-scan` also bounds the renders and PDP calls of one request, and any caller,
+`max-scan` also bounds the renders and PDP calls of one request, and, on an NGSI-LD broker, the stored-node
+reads of `resolveListed` (one broker `get` per listed governed entity not yet in `policy-compositions`, so
+up to `max-scan` per list after every cache expiry). Any caller,
 anonymous included, can make a list spend it before the `400`. At most `max-concurrent-lists` decided
 lists run at once across all requests, and at most `max-concurrent-lists-per-subject` per identity
 (anonymous callers per client address), so one caller cannot take every slot. One more answers `503` with
@@ -706,7 +717,7 @@ stop constant rebuilds: past the limit every contained offering and category is 
 | `enabled` | `false` | the feature is opt-in and its beans do not exist when off |
 | `default-decision` | `allow` | an entity no policy governs behaves as it does today; a deployment with no policies makes zero PDP calls |
 | `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, both permit, except the unreadables a catalog or category write can cause (see the failure-mode table) |
-| `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls, including the count `total-count: exact` computes on every page. A page that cannot be filled within it answers `400` instead of a short page, so raise it if clients page deep into large governed collections |
+| `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls, including the count `total-count: exact` computes on every page, and on an NGSI-LD broker the uncached stored-node reads (one `get` each) of a list. A page that cannot be filled within it answers `400` instead of a short page, so raise it if clients page deep into large governed collections |
 | `max-concurrent-lists` | `32` | bounds the decided lists in flight across all requests, so list work is at most about this × `max-scan`. One more answers `503` instead of queueing in `enforce`; `observe` returns its page undecided |
 | `max-concurrent-lists-per-subject` | `4` | bounds the decided lists in flight per identity, anonymous callers per client address, so one caller cannot take every slot of `max-concurrent-lists` |
 | `overfetch-factor` | `4` | each storage window is the remaining work × this, so a collection where most entities are hidden needs fewer round trips; higher values read more entities per request (still bounded by `max-scan`) |
@@ -744,7 +755,7 @@ Failure modes that are not settings:
 | more than `max-concurrent-lists`, or `max-concurrent-lists-per-subject` for one identity (or one anonymous client address), decided lists in flight | `503` with `Retry-After`; `WARN` log names the cap to raise | — |
 | the catalog/category container index cannot be loaded: more than `max-container-scan` catalogs and categories, a scan whose pages disagree with the broker's total count (also caused by a catalog or category created or deleted during the scan), or a storage error | every offering and category that a catalog or category could list is **denied**, whatever `fail-open` is; catalogs themselves are unaffected. The `ERROR` log starts with *The container index cannot be loaded*, names the cause and what to change. A load running longer than `index-load-timeout` fails too, with an `ERROR` of the same start that names that property. The load is retried after 5 s, doubling with each further failure up to 60 s, or at once after a catalog or category write | `UNREADABLE_POLICY` |
 | an offering or category sits more than `MAX_COMPOSITION_DEPTH` (8) hops below a catalog along its shortest path: an offering may sit at most 7 category levels below its catalog (8 links, counting the one to the catalog) | the levels past the limit add an unreadable policy, so the entity is **denied**, whatever `fail-open` is | `UNREADABLE_POLICY` |
-| different policies share an `odrl:uid`, and at least one of them is inherited | the entity is **denied**, whatever `fail-open` is; its own body under that uid is still evaluated. A collision among the entity's own policies is denied, or permitted with `fail-open: true` | `UNREADABLE_POLICY` |
+| different policies share an `odrl:uid`, and at least one of them is inherited | the entity is **denied**, whatever `fail-open` is. A collision among the entity's own policies is denied, or permitted with `fail-open: true` | `UNREADABLE_POLICY` |
 
 An unrenderable entity is a code defect, and the container-derived unreadables above are open to
 anyone who can write a catalog or category, not an operator's policy, so `fail-open` does not apply to

@@ -92,7 +92,7 @@ class PolicyResolverContainerTest {
 	private EntityRepository delegate;
 	private CompositionCache compositionCache;
 	private PolicyResolver resolver;
-	private Logger logger;
+	private List<Logger> loggers;
 	private ListAppender<ILoggingEvent> appender;
 
 	@BeforeEach
@@ -114,15 +114,17 @@ class PolicyResolverContainerTest {
 		asyncCache = cacheManager.getCache(CompositionCache.CACHE_NAME).async();
 		compositionCache = TestCaches.compositionCache(cacheManager, clock);
 		resolver = new PolicyResolver(delegate, ContainmentFixture.policyCarriers(), compositionCache, properties);
-		logger = (Logger) LoggerFactory.getLogger(PolicyResolver.class);
+		// the index's failures are logged by the cache that loads it
+		loggers = Stream.of(PolicyResolver.class, CompositionCache.class)
+				.map(type -> (Logger) LoggerFactory.getLogger(type)).toList();
 		appender = new ListAppender<>();
 		appender.start();
-		logger.addAppender(appender);
+		loggers.forEach(logger -> logger.addAppender(appender));
 	}
 
 	@AfterEach
 	void tearDown() {
-		logger.detachAppender(appender);
+		loggers.forEach(logger -> logger.detachAppender(appender));
 	}
 
 	private void stored(Object... entities) {
@@ -190,21 +192,22 @@ class PolicyResolverContainerTest {
 				Arguments.of("held by the children", offering(List.of(), CHILD), List.of(
 						category(CHILD, CHILD_UID, PARENT, List.of(), List.of()),
 						category(PARENT, PARENT_UID, null, List.of(), List.of()),
-						catalog(CATALOG, CATALOG_UID, PARENT), unrelated)),
+						catalog(CATALOG, CATALOG_UID, PARENT), unrelated), false),
 				Arguments.of("held by the containers, in longer lists", offering(List.of()), List.of(
 						category(CHILD, CHILD_UID, null, List.of(OTHER_OFFERING, OFFERING), List.of()),
 						category(PARENT, PARENT_UID, null, List.of(OTHER_OFFERING),
 								List.of(OTHER_CATEGORY, CHILD)),
-						catalog(CATALOG, CATALOG_UID, OTHER_CATEGORY, PARENT), unrelated)),
+						catalog(CATALOG, CATALOG_UID, OTHER_CATEGORY, PARENT), unrelated), true),
 				Arguments.of("held by both sides", offering(List.of(), CHILD), List.of(
 						category(CHILD, CHILD_UID, PARENT, List.of(OFFERING, OTHER_OFFERING), List.of()),
 						category(PARENT, PARENT_UID, null, List.of(), List.of(CHILD, OTHER_CATEGORY)),
-						catalog(CATALOG, CATALOG_UID, PARENT, OTHER_CATEGORY), unrelated)));
+						catalog(CATALOG, CATALOG_UID, PARENT, OTHER_CATEGORY), unrelated), false));
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("linkSides")
-	void anOfferingInheritsItsCategoriesAndCatalog(String name, Offering root, List<Object> containers) {
+	void anOfferingInheritsItsCategoriesAndCatalog(String name, Offering root, List<Object> containers,
+			boolean containerHeldOnly) {
 		stored(containers.toArray());
 		// Orion-LD lists a container without its lists of two or more elements, so only a read by id holds them
 		pages = (type, page) -> Mono.just(new PagedResult<>(page.items().stream().map(PolicyResolverContainerTest::unlinked)
@@ -214,6 +217,8 @@ class PolicyResolverContainerTest {
 
 		assertEquals(Set.of(CHILD_UID, PARENT_UID, CATALOG_UID), uids(resolved));
 		assertEquals(List.of(), resolved.unreadable());
+		// only the offering's own links say it agreed to its containers' policies
+		assertEquals(containerHeldOnly, resolved.containerHeldOnly());
 		// read once, by the scan, which caches the node the walk needs
 		for (String container : List.of(CHILD, PARENT, CATALOG)) {
 			verify(delegate, times(1)).get(eq(URI.create(container)), any());
@@ -249,21 +254,21 @@ class PolicyResolverContainerTest {
 		ResolvedPolicies resolved = resolve(offering(List.of(policy(OFFERING_UID))));
 
 		assertEquals(Set.of(OFFERING_UID, CHILD_UID, CATALOG_UID, OTHER_CATALOG_UID), uids(resolved));
+		assertFalse(resolved.containerHeldOnly(), "The offering's own policy applies.");
 	}
 
 	@Test
-	void aUidCollisionBetweenOfferingAndCatalogFailsClosedButKeepsTheOfferingsOwnPolicy() {
+	void aUidCollisionBetweenOfferingAndCatalogFailsClosed() {
 		stored(new Category(CHILD, List.of(), null, List.of(OFFERING), List.of()),
 				new Catalog(CATALOG, List.of(policy(SHARED_UID, OTHER_BODY)), List.of(CHILD)));
 
 		ResolvedPolicies resolved = resolve(offering(List.of(policy(SHARED_UID, BODY))));
 
-		// under fail-open the conflict permits, so the offering's own restriction must still reach the PDP
-		assertEquals(Set.of(SHARED_UID), resolved.policies().keySet());
-		assertFalse(resolved.policies().toString().contains(OTHER_BODY), resolved.policies().toString());
+		assertEquals(Set.of(), resolved.policies().keySet());
 		assertEquals(1, resolved.unreadable().size(), resolved.unreadable().toString());
 		assertEquals(ScopedPolicyResolution.CONFLICTING_UID, resolved.unreadable().getFirst().reason());
 		assertEquals(SHARED_UID, resolved.unreadable().getFirst().policyUid());
+		assertTrue(resolved.unreadable().getFirst().failClosed(), "A container's copy must not lift it under fail-open.");
 	}
 
 	@Test

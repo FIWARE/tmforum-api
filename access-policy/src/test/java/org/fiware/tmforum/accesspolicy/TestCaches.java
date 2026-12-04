@@ -1,6 +1,7 @@
 package org.fiware.tmforum.accesspolicy;
 
 import io.micronaut.cache.AsyncCache;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micronaut.cache.CacheManager;
 import io.micronaut.cache.SyncCache;
 
@@ -48,8 +49,13 @@ final class TestCaches {
 	}
 
 	static CompositionCache compositionCache(CacheManager<?> cacheManager, Clock clock, Duration loadTimeout) {
+		return compositionCache(cacheManager, clock, loadTimeout, null);
+	}
+
+	static CompositionCache compositionCache(CacheManager<?> cacheManager, Clock clock, Duration loadTimeout,
+			MeterRegistry meterRegistry) {
 		return new CompositionCache(cacheManager, ContainmentFixture.policyCarriers(), clock,
-				AccessPolicyProperties.DEFAULT_DECISION_TTL, loadTimeout, loadTimeout);
+				AccessPolicyProperties.DEFAULT_DECISION_TTL, loadTimeout, loadTimeout, meterRegistry);
 	}
 
 	/** A clock a test moves by hand. */

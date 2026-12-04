@@ -148,8 +148,10 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	private Mono<AccessDecision> decide(ResolvedPolicies resolved, Object entity, String type, URI id,
 			Subject subject) {
-		if (resolved.isEmpty()) {
-			return Mono.just(AccessDecision.defaultDecision(properties.getDefaultDecision() == Decision.ALLOW));
+		boolean defaultAllows = properties.getDefaultDecision() == Decision.ALLOW;
+		// a container's policy may narrow but never widen the default: no container writer can expose an entity
+		if (resolved.isEmpty() || (resolved.containerHeldOnly() && !defaultAllows)) {
+			return Mono.just(AccessDecision.defaultDecision(defaultAllows));
 		}
 		ValidationRequest.Resource resource;
 		try {

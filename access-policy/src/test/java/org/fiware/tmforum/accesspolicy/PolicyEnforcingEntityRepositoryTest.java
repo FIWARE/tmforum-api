@@ -58,7 +58,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -304,6 +303,28 @@ class PolicyEnforcingEntityRepositoryTest {
 		expect(getAsConsumer(), permitted);
 	}
 
+	static Stream<Arguments> containerHeldOnly() {
+		return Stream.of(
+				Arguments.of(Decision.DENY, true, false),
+				Arguments.of(Decision.ALLOW, true, true),
+				Arguments.of(Decision.ALLOW, false, false));
+	}
+
+	// a container's writer never asked the entity, so its policy may hide the entity but never expose it
+	@ParameterizedTest(name = "default {0}, permitted {1} -> present {2}")
+	@MethodSource("containerHeldOnly")
+	void containerHeldPoliciesOnlyNarrowTheDefault(Decision defaultDecision, boolean permitted, boolean present) {
+		properties.setDefaultDecision(defaultDecision);
+		resolves(new ResolvedPolicies(Map.of(FIRST_UID, FIRST_POLICY), List.of()).asContainerHeldOnly());
+		decides(FIRST_UID, permitted);
+
+		expect(getAsConsumer(), present);
+
+		if (defaultDecision == Decision.DENY) {
+			verifyNoInteractions(decisionCache);
+		}
+	}
+
 	static Stream<Arguments> unreadableOnly() {
 		// the default decision is set against the expectation, so treating unreadable-only as "no policy" fails
 		return Stream.of(
@@ -529,8 +550,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	}
 
 	/**
-	 * Root and child policies, the PDP's verdict on the child's policy (on the root's own body in a uid collision),
-	 * fail-open, and whether the root is admitted.
+	 * Root and child policies, the PDP's verdict on the child's policy, fail-open, and whether the root is admitted.
 	 */
 	static Stream<Arguments> compositions() {
 		List<Object> nothing = List.of();
@@ -545,9 +565,7 @@ class PolicyEnforcingEntityRepositoryTest {
 				Arguments.of(Named.of("own permit, permitted child", own), inherited, true, false, true),
 				Arguments.of(Named.of("uid collision, fail-closed", shared), colliding, true, false, false),
 				// an inherited copy can come from any container writer, so fail-open does not lift the collision
-				Arguments.of(Named.of("uid collision, fail-open", shared), colliding, true, true, false),
-				Arguments.of(Named.of("uid collision, fail-open, own body denies", shared), colliding, false, true,
-						false));
+				Arguments.of(Named.of("uid collision, fail-open", shared), colliding, true, true, false));
 	}
 
 	@ParameterizedTest(name = "{0}, child permitted {2}, fail-open {3} -> present {4}")
@@ -569,9 +587,6 @@ class PolicyEnforcingEntityRepositoryTest {
 				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS);
 		decides(ROOT_UID, true);
 		decides(CHILD_UID, childPermitted);
-		when(decisionCache.decide(eq(SHARED_UID), argThat(policy -> String.valueOf(policy).contains(SHARED_BODY)), anyString(),
-				anyString(), any(), any()))
-				.thenReturn(Mono.just(AccessDecision.policy(childPermitted, "verdict", SHARED_UID)));
 
 		Mono<PolicyResolverTest.Node> result = asSubject(CONSUMER,
 				() -> repository.get(NODE_ROOT, PolicyResolverTest.Node.class));
@@ -582,10 +597,8 @@ class PolicyEnforcingEntityRepositoryTest {
 			StepVerifier.create(result).verifyComplete();
 		}
 		verify(delegate).get(NODE_CHILD, PolicyResolverTest.Node.class);
-		// a collision is unreadable on its own, and the inherited body is never asked about, so it cannot replace the
-		// root's own
-		verify(decisionCache, never()).decide(eq(SHARED_UID), argThat(policy -> String.valueOf(policy).contains(COLLIDING_BODY)),
-				any(), any(), any(), any());
+		// a collision is unreadable on its own and fails closed first, so no body under that uid is asked about
+		verify(decisionCache, never()).decide(eq(SHARED_UID), any(), any(), any(), any(), any());
 	}
 
 	static Stream<Arguments> resourceTypes() {

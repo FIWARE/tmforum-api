@@ -268,21 +268,20 @@ class PolicyResolverTest {
 		return Stream.of(
 				Arguments.of("root and child", node(ROOT, List.of(policy(SHARED_UID, BODY)), A),
 						List.of(node(A, List.of(policy(SHARED_UID, OTHER_BODY)))),
-						POLICY_LOCATION + ", " + composed(A, POLICY_LOCATION), Set.of(SHARED_UID)),
+						POLICY_LOCATION + ", " + composed(A, POLICY_LOCATION)),
 				Arguments.of("two siblings", node(ROOT, A, B),
 						List.of(node(A, List.of(policy(SHARED_UID, BODY))),
 								node(B, List.of(policy(SHARED_UID, OTHER_BODY)))),
-						composed(A, POLICY_LOCATION) + ", " + composed(B, POLICY_LOCATION), Set.of()));
+						composed(A, POLICY_LOCATION) + ", " + composed(B, POLICY_LOCATION)));
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("collisions")
-	void aUidCollisionAcrossEntitiesDeniesEvenUnderFailOpenKeepsOnlyTheRootsBodyAndIsLogged(String name, Node root,
-			List<Node> stored, String locations, Set<String> kept) {
+	void aUidCollisionAcrossEntitiesDeniesEvenUnderFailOpenAndIsLogged(String name, Node root, List<Node> stored,
+			String locations) {
 		ResolvedPolicies resolved = resolve(root, stored);
 
-		assertEquals(kept, resolved.policies().keySet());
-		assertFalse(resolved.policies().toString().contains(OTHER_BODY), resolved.policies().toString());
+		assertEquals(Map.of(), resolved.policies());
 		assertEquals(List.of(new UnreadablePolicy(locations, SHARED_UID, ScopedPolicyResolution.CONFLICTING_UID,
 						true)),
 				resolved.unreadable());

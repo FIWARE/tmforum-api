@@ -4,6 +4,9 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micronaut.cache.AsyncCache;
 import io.micronaut.cache.CacheManager;
 import org.junit.jupiter.api.Test;
@@ -17,6 +20,7 @@ import reactor.core.publisher.Sinks;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -29,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static org.fiware.tmforum.accesspolicy.CompositionCache.CONTAINER_INDEX_KEY;
@@ -595,6 +600,47 @@ class CompositionCacheIndexTest {
 		assertEquals(read.value(), start(timed, read, Mono.just(read.value())).join());
 		assertEquals(2, loads.get());
 		assertEquals(read.value(), store.get(read.key()));
+	}
+
+	/** The index load, the timeout it runs under, and the cause the failure counter is tagged with, if any. */
+	static Stream<Arguments> indexFailures() {
+		Function<CompositionCache, Mono<Object>> failing = target -> Mono.error(new IllegalStateException(LOAD_FAILURE));
+		Function<CompositionCache, Mono<Object>> hung = target -> Sinks.one().asMono();
+		// a write overlapping the scan makes it fail once; the retry succeeds and denies nothing
+		AtomicBoolean written = new AtomicBoolean();
+		Function<CompositionCache, Mono<Object>> superseded = target -> Mono.defer(() -> {
+			if (written.getAndSet(true)) {
+				return Mono.just(OTHER_INDEX);
+			}
+			return target.evict(CATEGORY_ID).then(Mono.error(new IllegalStateException(LOAD_FAILURE)));
+		});
+		return Stream.of(
+				Arguments.of("failed", failing, CompositionCache.LOAD_TIMEOUT, CompositionCache.CAUSE_FAILED),
+				Arguments.of("timed out", hung, SHORT_LOAD_TIMEOUT, CompositionCache.CAUSE_TIMEOUT),
+				Arguments.of("superseded", superseded, CompositionCache.LOAD_TIMEOUT, null));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("indexFailures")
+	void aFailedIndexLoadIsCounted(String name, Function<CompositionCache, Mono<Object>> load, Duration timeout,
+			String cause) {
+		MeterRegistry registry = new SimpleMeterRegistry();
+		CompositionCache counted = TestCaches.compositionCache(cacheManager, clock, timeout, registry);
+
+		try {
+			start(counted, INDEX_READ, load.apply(counted)).join();
+		} catch (CompletionException expected) {
+			// the counter, not the caller's error, is under test
+		}
+
+		Collection<Counter> counters = registry.find(CompositionCache.INDEX_FAILURES_METRIC).counters();
+		if (cause == null) {
+			assertEquals(List.of(), List.copyOf(counters), "A superseded load is retried, so it denies nothing.");
+		} else {
+			assertEquals(1.0, registry.get(CompositionCache.INDEX_FAILURES_METRIC)
+					.tag(CompositionCache.CAUSE_TAG, cause).counter().count());
+			assertEquals(1, counters.size(), counters.toString());
+		}
 	}
 
 	@Test
