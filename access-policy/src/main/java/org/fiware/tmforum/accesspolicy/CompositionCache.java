@@ -18,8 +18,10 @@ import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -45,7 +47,8 @@ public class CompositionCache implements EntityChangeListener {
 	static final Duration INDEX_FAILURE_RETRY_INTERVAL = Duration.ofSeconds(5);
 	static final String INDEX_RECENTLY_FAILED = "the container index failed to load less than "
 			+ INDEX_FAILURE_RETRY_INTERVAL + " ago";
-	// ends a read in flight that never terminates (a hung storage or cache call), so its key does not stay wedged
+	// ends a read in flight that never terminates (a hung storage or cache call), so its key does not stay wedged; a
+	// timed-out index read counts as a failed load, so a hung broker is retried like a failing one
 	static final Duration LOAD_TIMEOUT = Duration.ofSeconds(60);
 	private static final String NO_CACHE_CONFIGURED = "No cache configured for name: ";
 
@@ -87,8 +90,11 @@ public class CompositionCache implements EntityChangeListener {
 	 */
 	public Mono<CompositionNode> node(ComposedReference reference, Mono<CompositionNode> load) {
 		String id = reference.id();
-		return singleFlight(id, entry -> cached(id, CompositionNode.class)
-				.switchIfEmpty(Mono.defer(() -> load.flatMap(node -> guardedPut(entry, id, node).thenReturn(node)))));
+		// a timed-out node read is retried by the next read, like a failed one
+		return singleFlight(id, entry -> cached(id, CompositionNode.class).switchIfEmpty(Mono.defer(
+						() -> load.flatMap(node -> guardedPut(entry, id, node).thenReturn(node)))),
+				entry -> {
+				});
 	}
 
 	/**
@@ -99,7 +105,8 @@ public class CompositionCache implements EntityChangeListener {
 	 */
 	public Mono<ContainerIndex> index(Mono<ContainerIndex> load) {
 		return cachedStamp().flatMap(stamp -> localMatching(stamp).map(Mono::just)
-				.orElseGet(() -> singleFlight(CONTAINER_INDEX_KEY, entry -> readIndex(entry, load))));
+				.orElseGet(() -> singleFlight(CONTAINER_INDEX_KEY, entry -> readIndex(entry, load),
+						this::rememberFailure)));
 	}
 
 	/**
@@ -159,7 +166,9 @@ public class CompositionCache implements EntityChangeListener {
 	// index first, then the stamp naming it, so a stamp never names an index that was not written
 	private Mono<Void> storeIndex(InFlight<ContainerIndex> entry, ContainerIndex index) {
 		return guardedPut(entry, CONTAINER_INDEX_KEY, index)
-				.flatMap(stored -> stored ? guardedPut(entry, CONTAINER_INDEX_STAMP_KEY, index.stamp()) : Mono.just(false))
+				.flatMap(stored -> stored
+						? guardedPut(entry, CONTAINER_INDEX_STAMP_KEY, index.stamp())
+						: Mono.just(false))
 				.doOnNext(stampStored -> {
 					if (adopt(entry, index, stampStored)) {
 						indexFailedAt.set(null);
@@ -235,10 +244,12 @@ public class CompositionCache implements EntityChangeListener {
 	/**
 	 * Joins the read of {@code key} in flight, or starts one running {@code sequence}. The entry stays until the
 	 * sequence, its store included, has terminated, so no later read loads while a result is on its way into the cache.
-	 * A sequence still running after {@link #LOAD_TIMEOUT} errors, so its callers fail closed and the next read loads.
+	 * A sequence still running after {@link #LOAD_TIMEOUT} errors, so its callers fail closed, {@code onTimeout} runs
+	 * and the next read loads.
 	 */
 	@SuppressWarnings("unchecked")
-	private <V> Mono<V> singleFlight(String key, Function<InFlight<V>, Mono<V>> sequence) {
+	private <V> Mono<V> singleFlight(String key, Function<InFlight<V>, Mono<V>> sequence,
+			Consumer<InFlight<V>> onTimeout) {
 		return Mono.defer(() -> {
 			InFlight<V> entry = (InFlight<V>) inFlight.get(key);
 			if (entry == null) {
@@ -246,7 +257,12 @@ public class CompositionCache implements EntityChangeListener {
 				entry = (InFlight<V>) inFlight.putIfAbsent(key, created);
 				if (entry == null) {
 					entry = created;
-					created.start(Mono.defer(() -> sequence.apply(created)), () -> inFlight.remove(key, created));
+					created.start(Mono.defer(() -> sequence.apply(created))
+							.timeout(loadTimeout)
+							.doOnError(TimeoutException.class, error -> {
+								log.warn("Reading {} took longer than {}, its callers fail closed", key, loadTimeout);
+								onTimeout.accept(created);
+							}), () -> inFlight.remove(key, created));
 				}
 			}
 			return entry.result.asMono();
@@ -296,7 +312,7 @@ public class CompositionCache implements EntityChangeListener {
 				.then();
 	}
 
-	/** The stamp entry as read: its value, or {@code failed} when the cache could not be read, unlike a missing entry. */
+	/** The stamp entry as read: its value, or {@code failed} when the cache could not be read (not a missing entry). */
 	private record StampRead(Optional<String> value, boolean failed) {
 
 		private static final StampRead FAILED = new StampRead(Optional.empty(), true);
@@ -325,11 +341,19 @@ public class CompositionCache implements EntityChangeListener {
 			return !stale && generation.get() == startGeneration;
 		}
 
-		// runs to the end whoever cancels, so a caller that has its page does not cancel the load for the others
+		// runs to the end whoever cancels, so a caller that has its page does not cancel the load for the others; done
+		// runs before the callers hear the result, so a read they start next never joins this finished entry
 		private void start(Mono<V> sequence, Runnable done) {
-			sequence.timeout(loadTimeout)
-					.doFinally(signal -> done.run())
-					.subscribe(result::tryEmitValue, result::tryEmitError, result::tryEmitEmpty);
+			sequence.materialize().subscribe(signal -> {
+				done.run();
+				if (signal.isOnNext()) {
+					result.tryEmitValue(signal.get());
+				} else if (signal.isOnError()) {
+					result.tryEmitError(signal.getThrowable());
+				} else {
+					result.tryEmitEmpty();
+				}
+			});
 		}
 	}
 }

@@ -44,8 +44,12 @@ final class TestCaches {
 	}
 
 	static CompositionCache compositionCache(CacheManager<?> cacheManager, Clock clock) {
+		return compositionCache(cacheManager, clock, CompositionCache.LOAD_TIMEOUT);
+	}
+
+	static CompositionCache compositionCache(CacheManager<?> cacheManager, Clock clock, Duration loadTimeout) {
 		return new CompositionCache(cacheManager, ContainmentFixture.policyCarriers(), clock,
-				AccessPolicyProperties.DEFAULT_DECISION_TTL);
+				AccessPolicyProperties.DEFAULT_DECISION_TTL, loadTimeout);
 	}
 
 	/** A clock a test moves by hand. */

@@ -19,6 +19,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
@@ -29,6 +30,7 @@ import static org.fiware.tmforum.accesspolicy.CompositionCache.CONTAINER_INDEX_K
 import static org.fiware.tmforum.accesspolicy.CompositionCache.CONTAINER_INDEX_STAMP_KEY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -67,6 +69,7 @@ class CompositionCacheIndexTest {
 	private static final Duration TICK = Duration.ofMillis(1);
 	private static final Duration WITHIN_INTERVAL = CompositionCache.INDEX_FAILURE_RETRY_INTERVAL.minus(TICK);
 	private static final Duration LOCAL_INDEX_TTL = AccessPolicyProperties.DEFAULT_DECISION_TTL;
+	private static final Duration SHORT_LOAD_TIMEOUT = Duration.ofMillis(50);
 
 	private static final CachedRead INDEX_READ = new CachedRead("index", CONTAINER_INDEX_KEY, INDEX, OTHER_INDEX,
 			(cache, load) -> cache.index(load.cast(ContainerIndex.class)).cast(Object.class));
@@ -96,7 +99,11 @@ class CompositionCacheIndexTest {
 	}
 
 	private CompletableFuture<Object> start(CachedRead read, Mono<Object> load) {
-		return read.read().apply(cache, Mono.defer(() -> {
+		return start(cache, read, load);
+	}
+
+	private CompletableFuture<Object> start(CompositionCache target, CachedRead read, Mono<Object> load) {
+		return read.read().apply(target, Mono.defer(() -> {
 			loads.incrementAndGet();
 			return load;
 		})).toFuture();
@@ -389,6 +396,24 @@ class CompositionCacheIndexTest {
 	}
 
 	@Test
+	void anIndexThatWasNotStoredGetsNoStampAndIsServedUntilTheTtl() {
+		doReturn(CompletableFuture.failedFuture(new IllegalStateException(CACHE_DOWN)))
+				.when(asyncCache).put(eq(CONTAINER_INDEX_KEY), any());
+
+		assertEquals(INDEX, start(INDEX_READ, Mono.just(INDEX)).join());
+		verify(asyncCache, never()).put(eq(CONTAINER_INDEX_STAMP_KEY), any());
+		assertTrue(store.isEmpty(), store.toString());
+
+		clock.advance(LOCAL_INDEX_TTL.minus(TICK));
+		assertEquals(INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
+		assertEquals(1, loads.get(), "The missing stamp is this process's unwritten one, not an invalidation.");
+
+		clock.advance(TICK);
+		assertEquals(OTHER_INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
+		assertEquals(2, loads.get());
+	}
+
+	@Test
 	void aFailedStampReadKeepsTheLocalCopyUntilAContainerWriteOrTheTtl() {
 		start(INDEX_READ, Mono.just(INDEX)).join();
 		doReturn(CompletableFuture.failedFuture(new IllegalStateException(CACHE_DOWN)))
@@ -490,6 +515,34 @@ class CompositionCacheIndexTest {
 			assertFailsWith(CompositionCache.INDEX_RECENTLY_FAILED, next);
 			assertEquals(1, loads.get());
 		}
+	}
+
+	static Stream<Arguments> hungLoads() {
+		return Stream.of(Arguments.of(INDEX_READ, true), Arguments.of(NODE_READ, false));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("hungLoads")
+	void aHungLoadTimesOutAndFreesItsKey(CachedRead read, boolean retriedAfterTheInterval) {
+		CompositionCache timed = TestCaches.compositionCache(cacheManager, clock, SHORT_LOAD_TIMEOUT);
+		Sinks.One<Object> never = Sinks.one();
+		List<CompletableFuture<Object>> callers = Stream.generate(() -> start(timed, read, never.asMono()))
+				.limit(CALLERS)
+				.toList();
+
+		callers.forEach(caller -> assertInstanceOf(TimeoutException.class,
+				assertThrows(CompletionException.class, caller::join).getCause()));
+		assertEquals(1, loads.get());
+		assertTrue(store.isEmpty(), store.toString());
+
+		if (retriedAfterTheInterval) {
+			assertFailsWith(CompositionCache.INDEX_RECENTLY_FAILED, start(timed, read, Mono.just(read.value())));
+			assertEquals(1, loads.get(), "A timed-out index load is retried like a failed one.");
+			clock.advance(CompositionCache.INDEX_FAILURE_RETRY_INTERVAL);
+		}
+		assertEquals(read.value(), start(timed, read, Mono.just(read.value())).join());
+		assertEquals(2, loads.get());
+		assertEquals(read.value(), store.get(read.key()));
 	}
 
 	@Test
