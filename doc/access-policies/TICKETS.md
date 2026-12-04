@@ -778,7 +778,7 @@ scorpio, always present on postgresql.
   the child are followed forwards (`composedOf`); links held by the container come from the
   container index, an unfiltered scan of every catalog and category cached in
   `policy-compositions` (`containedTypes`, `containedLinks`, `max-container-scan`; see
-  [ARCHITECTURE.md § Where a provider writes a policy](./ARCHITECTURE.md#where-a-provider-writes-a-policy)).
+  [ARCHITECTURE.md § How inherited policies are found](./ARCHITECTURE.md#how-inherited-policies-are-found)).
 * An offering's own policy is combined with its catalog's, never overridden.
 * Catalog and category policies are composed in by the API, like AP-11 composed policies, and decided
   against the entity being read as `resource`. The PDP request still has no `resource.catalog` or

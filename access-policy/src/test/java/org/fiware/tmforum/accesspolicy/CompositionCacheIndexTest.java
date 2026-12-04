@@ -288,8 +288,8 @@ class CompositionCacheIndexTest {
 				"evict", CompositionCache::evict,
 				"entityChanged", (cache, id) -> cache.entityChanged(URI.create(id)));
 		Map<String, Set<Object>> remaining = Map.of(
-				CATALOG_ID, Set.of(),
-				CATEGORY_ID, Set.of(),
+				CATALOG_ID, Set.of(OFFERING_ID, OTHER_OFFERING_ID),
+				CATEGORY_ID, Set.of(OFFERING_ID, OTHER_OFFERING_ID),
 				OFFERING_ID, Set.of(OTHER_OFFERING_ID, CONTAINER_INDEX_KEY, CONTAINER_INDEX_STAMP_KEY),
 				ORDER_ID, everything);
 		return ways.entrySet().stream().flatMap(way -> remaining.entrySet().stream()

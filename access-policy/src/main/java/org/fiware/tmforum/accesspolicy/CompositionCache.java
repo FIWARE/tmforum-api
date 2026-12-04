@@ -115,32 +115,36 @@ public class CompositionCache implements EntityChangeListener {
 	}
 
 	/**
-	 * Drops what a write to {@code id} can make stale: everything for a container (its links change other entities'
-	 * compositions), {@code id}'s node for another governed id, nothing for an ungoverned one. Completes once the cache
-	 * has, and empty instead of erroring when it cannot.
+	 * Drops what a write to {@code id} can make stale: {@code id}'s node, plus the index for a container (its links
+	 * change other entities' containers, which only the index holds), nothing for an ungoverned id. Completes once the
+	 * cache has, and empty instead of erroring when it cannot.
 	 */
 	public Mono<Void> evict(String id) {
 		return Mono.defer(() -> {
 			if (policyCarriers.isContainerId(id)) {
 				generation.incrementAndGet();
-				inFlight.forEach((key, entry) -> {
-					entry.stale = true;
-					inFlight.remove(key, entry);
-				});
+				markStale(CONTAINER_INDEX_KEY);
+				markStale(id);
 				localIndex.set(null);
 				indexFailedAt.set(null);
-				return invalidating(id, cache::invalidateAll);
+				return Flux.just(id, CONTAINER_INDEX_KEY, CONTAINER_INDEX_STAMP_KEY)
+						.concatMap(key -> invalidating(key, () -> cache.invalidate(key)))
+						.then();
 			}
 			if (!policyCarriers.isGovernedId(id)) {
 				return Mono.empty();
 			}
-			InFlight<?> entry = inFlight.get(id);
-			if (entry != null) {
-				entry.stale = true;
-				inFlight.remove(id, entry);
-			}
+			markStale(id);
 			return invalidating(id, () -> cache.invalidate(id));
 		});
+	}
+
+	private void markStale(String key) {
+		InFlight<?> entry = inFlight.get(key);
+		if (entry != null) {
+			entry.stale = true;
+			inFlight.remove(key, entry);
+		}
 	}
 
 	@Override

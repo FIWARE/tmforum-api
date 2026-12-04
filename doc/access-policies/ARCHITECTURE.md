@@ -244,16 +244,18 @@ listed references. The root's own carried policies and the PDP `resource` still 
 entity. A `get` uses `resolve`, since its entity was read by id.
 
 **Who may write a container.** A link held by the container needs no consent from the entity it
-names: `ReferenceValidationService` only checks that the target exists, and this feature decides
-reads, not writes. So whoever may create or update a catalog or category decides, through its
-`accessPolicy`, over every offering and category it lists. It can hide them from everyone (a
-denying policy, or a reused `odrl:uid` with another body, which is `CONFLICTING_UID`), and under
-`default-decision: deny` it can expose an offering that carries no policy of its own, since an
-inherited permitting policy replaces the default. Every catalog or category write also makes every
-process rebuild the index, and more than `max-container-scan` containers fail every contained entity
-closed. With `access-policy.enabled`, restrict catalog and category writes to parties trusted over
-every offering they may list. Whether a container-side link should count only when the container
-and the contained entity share an owner is [open question 7](#open-questions).
+names: `ReferenceValidationService` only checks that the target exists, and the API adds no
+ownership check. Who may write a catalog or category, and so list another party's entities, is left
+to the policies the PDP evaluates; the API does not decide it (owner's decision, AP-14). What such a
+write can do follows from the evaluation: through its `accessPolicy` a container decides over every
+offering and category it lists. A denying policy hides them; a reused `odrl:uid` with another body
+(`CONFLICTING_UID`) makes them unreadable, which hides them under `fail-open: false` and permits them
+under `fail-open: true`, the offering's own policy included; under `default-decision: deny` a
+permitting policy exposes an offering that carries no policy of its own, since an inherited policy
+replaces the default. Every catalog or category write also makes every process rebuild the index,
+and more than `max-container-scan` containers make the index unreadable, which denies every
+contained entity, or permits it under `fail-open: true`. A deployment that enables `fail-open` or
+`default-decision: deny` should therefore restrict catalog and category writes accordingly.
 
 
 ## Components
@@ -272,8 +274,10 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
   Subject.java                         record Subject(String identity, Map<String,Object> claims, Instant expiresAt,
                                               String credentialFingerprint, String token); ANONYMOUS
   SubjectResolutionFilter.java         @Filter(MATCH_ALL_PATTERN), HttpServerFilter, Ordered
-  PolicyCarrier.java                   SPI: carriedType() + carriedPolicies(entity); default composedOf(entity),
-                                              containedTypes(), containedLinks(entity), resolve(entity, scope)
+  PolicyCarrier.java                   SPI: carriedType(), entityTypes() (the NGSI-LD type segments of its ids;
+                                              eviction ignores any other id), id(entity), hasOwnType(entity, id),
+                                              carriedPolicies(entity); default composedOf(entity), containedTypes(),
+                                              containedLinks(entity), resolve(entity, scope)
   PolicyCarriers.java                  registry of the carrier beans; isGoverned(type) short-circuits ungoverned
                                               types, resolve(entity, scope) never throws
   PolicyScope.java                     enum CATALOG | CONTRACT_NEGOTIATION, the dspace:scope values evaluated here
@@ -627,7 +631,7 @@ one's decision.
 * The index sits under one key, `CONTAINER_INDEX_KEY`, next to a tiny `CONTAINER_INDEX_STAMP_KEY`
   holding its `stamp` (a UUID drawn per load). A process keeps a local copy of the index and reads
   only the stamp per decision; a matching stamp serves the local copy, anything else (no copy, other
-  stamp, no stamp after another process's `invalidateAll`) reads or loads the index entry. A store
+  stamp, no stamp after another process's container write) reads or loads the index entry. A store
   writes the index, then the stamp. Concurrent rebuilds can interleave the two `put`s, so a reader
   that finds an index whose `stamp` differs from the stamp entry (or no stamp) rewrites the stamp.
 * **Single-flight.** One in-flight read per key (the index key or a node id). The in-flight map is
@@ -638,9 +642,10 @@ one's decision.
 * **Eviction.** `evict(id)` is reached from both write paths: `entityChanged` (the API writes; both
   `EntityEventPublisher`s notify every `EntityChangeListener` after a create, update or delete) and
   the decorator's `create`/`update`/`deleteDomainEntity` (direct writers). A catalog or category id
-  runs `invalidateAll`, dropping the index, every node and the local copy, since such a write
-  changes the containers of entities it does not name. Any other governed id evicts `<id>` only; an
-  id of an ungoverned type nothing, since no node of it is cached.
+  drops `<id>`, the index, its stamp and the local copy: such a write changes the containers of
+  entities it does not name, but only the index holds containment, since a node holds its own
+  entity's policies and forward links only. Any other governed id evicts `<id>` only; an id of an
+  ungoverned type nothing, since no node of it is cached.
 * **Stale stores.** A catalog or category evict bumps a global generation and marks every in-flight
   load stale; any other governed evict marks only that id's in-flight load. A load stores only if
   it is not stale and the generation is unchanged, and checks again after the `put` (invalidating
@@ -660,12 +665,13 @@ reads its root's stored node, one `get` per listed governed entity not yet cache
 category root waits for the index instead, which seeded its node). Only Orion-LD needs that read
 (`MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY`), but Scorpio and PostgreSQL pay it too: one NGSI-LD adapter
 serves both brokers and cannot tell which one answers, and guessing wrong would fail open. With
-`total-count: exact` a cold list can read up to `max-scan` such nodes, and since a catalog or
-category write drops every node, the first list after one pays it again in every process. Counted in
+`total-count: exact` a cold list can read up to `max-scan` such nodes. A catalog or category write
+keeps them, since it drops only the index and the written container's node. Counted in
 `ContainerQueryCountTest` for a page of 100 offerings in 3 categories of 1 catalog, with the storage
 answering asynchronously: cold, 2 index `findEntities`, 4 container `get`s and 100 root `get`s on top
 of the page itself, and one read of `CONTAINER_INDEX_KEY`; warm, 0 storage calls, one stamp read per
-decision and no index read; after a category update through the decorator, 2 + 4 + 100 again, once.
+decision and no index read; after a category update through the decorator, 2 + 4 once, and no root
+`get`.
 While the index cannot load, a process makes at most one attempt per `INDEX_FAILURE_RETRY_INTERVAL`.
 A deployment with many containers and frequent container writes should lower `max-container-scan`,
 so it fails closed visibly instead of rebuilding constantly.
@@ -682,7 +688,7 @@ so it fails closed visibly instead of rebuilding constantly.
 | `overfetch-factor` | `4` | each storage window is the remaining work × this, so a collection where most entities are hidden needs fewer round trips; higher values read more entities per request (still bounded by `max-scan`) |
 | `max-window` | `1000` | the largest page one storage call asks for. Orion-LD and Scorpio reject a `limit` above 1000, so keep it at or below that on a broker; PostgreSQL has no cap and can take more. Never applied below the client's `limit` |
 | `mode` | `enforce` | `observe` asks the PDP as `enforce` does for reads by id; for a list, only over the one page it returns (see [Scan budget and load bound](#scan-budget-and-load-bound-enforce-mode)), logs each would-be drop at `INFO` and filters nothing — how to measure a policy's impact before it bites |
-| `max-container-scan` | `10000` | the most catalogs and categories the container index may scan. More fail the index load, and every offering and category in a container then fails closed (`404`); the `ERROR` log names this property. Lower it where many containers meet frequent container writes |
+| `max-container-scan` | `10000` | the most catalogs and categories the container index may scan. More fail the index load, and every offering and category in a container then fails closed (`404`); the `ERROR` log names this property. Lower it where many containers meet frequent container writes. Raising it? Raise `micronaut.caches.policy-compositions.maximumSize` (in-memory profiles) above the number of catalogs plus categories, with room for the other governed entities |
 | `total-count` | `exact` | What an enforced list of a governed type reports as its total. `exact`: the permitted count, so `X-Total-Count`, `last` and `206` are correct. To get it, **every page reads and decides the whole match set, up to `max-scan` entities**, so list latency grows with the collection, not with `limit`, and a PDP outage while counting fails the request with `503` (unless `fail-open` is set) even when the page was already full. It reports no total, as `omit` does, when the storage reports none, reports more than `max-scan`, or the collection grows past `max-scan` while it is counted. `omit`: no `X-Total-Count`, no `last`, always `200`, and each page reads only what it needs. Choose it when list latency matters more than a total. `upstream`: the storage's unfiltered total, which leaks the size of the hidden set, so an enabled deployment logs a `WARN` at startup. A page at or past the total answers `206` under `exact` and `upstream`, and `200` under `omit`. See *`X-Total-Count`* above. |
 
 With `enabled: true` on an NGSI-LD broker, `general.countHeader` must be set, and the broker must
@@ -843,10 +849,7 @@ Following the project's conventions ([AGENTS.md](../../AGENTS.md)):
 6. **Sorting.** `orderBy` is applied by the broker over the unfiltered set. Filtering afterwards
    preserves relative order, so a sorted filtered page is still correctly sorted — but this should be
    asserted in a test rather than assumed.
-7. **Who may list an entity in a container.** A catalog or category passes its policy to whatever it
-   lists, and the contained entity's owner has no say
-   ([Who may write a container](#how-inherited-policies-are-found)). Today that is an operational
-   requirement: container writes are restricted to trusted parties. Counting a container-side link
-   only when the container and the contained entity share an owning `relatedParty` (or when the child
-   holds the link too) would remove it, at the price of ignoring links a provider wrote from one side
-   only.
+7. **Who may list an entity in a container.** *Settled for AP-14:* a catalog or category passes its
+   policy to whatever it lists, and the API adds no ownership check
+   ([Who may write a container](#how-inherited-policies-are-found)). Who may write a container is not
+   defined yet; it is up to the policies, evaluated by the PDP.

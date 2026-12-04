@@ -15,7 +15,7 @@ public interface PolicyCarrier<T> {
 
 	/**
 	 * The NGSI-LD type segments of the governed type's ids, so an id alone tells whether a write can change a cached
-	 * composition.
+	 * composition. Must include every subclass's segment: a write to an id of an unlisted segment evicts nothing.
 	 */
 	Set<String> entityTypes();
 

@@ -73,8 +73,10 @@ reads. Add no new schema.
   those inherit. There is no upward rule, so a catalog is visible unless its own policy prevents it.
   A link counts from either side (`category`/`productOffering`, `parentId`/`subCategory`,
   `Catalog.category`), since a child only its container points at must not escape the container's
-  policy; the price is that every catalog or category write invalidates the composition cache
-  ([UC-3](./USE_CASES.md#uc-3--a-private-catalog-for-a-named-partner)).
+  policy; the price is that every catalog or category write rebuilds the container index
+  ([UC-3](./USE_CASES.md#uc-3--a-private-catalog-for-a-named-partner)). The API adds no ownership
+  check on a container-side link: who may write a catalog or category is up to the policies the
+  PDP evaluates.
 * [AP-01](./AP-01_FINDINGS.md) confirmed that all three carriers keep the policy on every storage.
   The pair on the offering term is an extension, so the term has to name a `@schemaLocation` that
   admits it. The DSP path already uses such a schema, so this adds no new one.

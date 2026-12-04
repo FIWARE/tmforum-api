@@ -91,13 +91,7 @@ public class ProductOfferingPolicyCarrier implements PolicyCarrier<ProductOfferi
 			composed.add(new ComposedReference(Objects.toString(specification.getId(), null),
 					ProductSpecification.class));
 		}
-		List<CategoryRef> categories = entity.getCategory();
-		if (categories != null) {
-			categories.stream()
-					.filter(Objects::nonNull)
-					.map(category -> new ComposedReference(Objects.toString(category.getId(), null), Category.class))
-					.forEach(composed::add);
-		}
+		composed.addAll(OwnAccessPolicyCarrier.links(entity.getCategory(), CategoryRef::getId, Category.class));
 		return composed;
 	}
 }

@@ -192,7 +192,7 @@ class ContainerQueryCountTest {
 	}
 
 	@Test
-	void aCategoryUpdateCostsOneRebuildAndOneReadOfEachOffering() {
+	void aCategoryUpdateCostsOneRebuildOnly() {
 		listPage();
 		Object category = store.get(categoryId("category-0"));
 		asConsumer(() -> repository.updateDomainEntity(ContainmentFixture.idOf(category), category))
@@ -200,8 +200,8 @@ class ContainerQueryCountTest {
 		forget();
 
 		listPage();
-		// the update drops every cached node, the offerings' included
-		assertContainerCost(SCANS_PER_TYPE, CONTAINER_GETS + ROOT_GETS, 1);
+		// the update drops the index and the category's node; the offerings' nodes hold no containment and stay
+		assertContainerCost(SCANS_PER_TYPE, CONTAINER_GETS, 1);
 
 		forget();
 		listPage();

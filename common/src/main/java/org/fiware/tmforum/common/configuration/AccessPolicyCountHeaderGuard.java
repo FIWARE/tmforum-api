@@ -15,9 +15,10 @@ import org.fiware.tmforum.common.CommonConstants;
 @Requires(notEnv = CommonConstants.POSTGRESQL_ENVIRONMENT)
 public class AccessPolicyCountHeaderGuard {
 
-	static final String NO_COUNT_HEADER = "general.countHeader must be set while "
-			+ AccessPolicyProperties.ENABLED_PROPERTY + " is true (Orion-LD and Scorpio: NGSILD-Results-Count, also "
-			+ "GENERAL_COUNTHEADER): the catalog and category container index needs the broker's total count";
+	static final String NO_COUNT_HEADER = "general.countHeader is unset or blank, but "
+			+ AccessPolicyProperties.ENABLED_PROPERTY + " is true: the catalog and category container index needs "
+			+ "the broker's total count. Set general.countHeader (environment variable GENERAL_COUNT_HEADER) to the "
+			+ "header your broker sends, NGSILD-Results-Count for Orion-LD and Scorpio.";
 
 	public AccessPolicyCountHeaderGuard(GeneralProperties generalProperties) {
 		String countHeader = generalProperties.getCountHeader();
