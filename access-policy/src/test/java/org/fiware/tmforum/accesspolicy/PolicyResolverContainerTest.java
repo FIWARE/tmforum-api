@@ -45,6 +45,8 @@ import static org.mockito.ArgumentMatchers.intThat;
 import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
@@ -73,6 +75,7 @@ class PolicyResolverContainerTest {
 	private static final String PARENT_UID = "urn:policy:parent";
 	private static final String CATALOG_UID = "urn:policy:catalog";
 	private static final String OTHER_CATALOG_UID = "urn:policy:other-catalog";
+	private static final String OTHER_CATEGORY_UID = "urn:policy:other-category";
 	private static final String SHARED_UID = "urn:policy:shared";
 	private static final String BODY = "body-one";
 	private static final String OTHER_BODY = "body-two";
@@ -86,6 +89,7 @@ class PolicyResolverContainerTest {
 	private AccessPolicyProperties properties;
 	private AsyncCache<?> asyncCache;
 	private EntityRepository delegate;
+	private CompositionCache compositionCache;
 	private PolicyResolver resolver;
 	private Logger logger;
 	private ListAppender<ILoggingEvent> appender;
@@ -107,8 +111,8 @@ class PolicyResolverContainerTest {
 		properties.setMaxWindow(WINDOW);
 		CacheManager<Object> cacheManager = TestCaches.mapBacked(CompositionCache.CACHE_NAME, cached);
 		asyncCache = cacheManager.getCache(CompositionCache.CACHE_NAME).async();
-		resolver = new PolicyResolver(delegate, ContainmentFixture.policyCarriers(),
-				TestCaches.compositionCache(cacheManager, clock), properties);
+		compositionCache = TestCaches.compositionCache(cacheManager, clock);
+		resolver = new PolicyResolver(delegate, ContainmentFixture.policyCarriers(), compositionCache, properties);
 		logger = (Logger) LoggerFactory.getLogger(PolicyResolver.class);
 		appender = new ListAppender<>();
 		appender.start();
@@ -128,6 +132,17 @@ class PolicyResolverContainerTest {
 
 	private ResolvedPolicies resolve(Object root) {
 		return resolver.resolve(root, URI.create(ContainmentFixture.idOf(root)), PolicyScope.CATALOG).block();
+	}
+
+	private ResolvedPolicies resolveListed(Object root) {
+		return resolver.resolveListed(root, URI.create(ContainmentFixture.idOf(root)), PolicyScope.CATALOG).block();
+	}
+
+	private long gets(String id) {
+		return mockingDetails(delegate).getInvocations().stream()
+				.filter(invocation -> invocation.getMethod().getName().equals("get")
+						&& URI.create(id).equals(invocation.getArguments()[0]))
+				.count();
 	}
 
 	private static Set<String> uids(ResolvedPolicies resolved) {
@@ -188,15 +203,28 @@ class PolicyResolverContainerTest {
 	@MethodSource("linkSides")
 	void anOfferingInheritsItsCategoriesAndCatalog(String name, Offering root, List<Object> containers) {
 		stored(containers.toArray());
+		// Orion-LD lists a container without its lists of two or more elements, so only a read by id holds them
+		pages = (type, page) -> Mono.just(new PagedResult<>(page.items().stream().map(PolicyResolverContainerTest::unlinked)
+				.toList(), page.offset(), page.limit(), page.totalCount()));
 
 		ResolvedPolicies resolved = resolve(root);
 
 		assertEquals(Set.of(CHILD_UID, PARENT_UID, CATALOG_UID), uids(resolved));
 		assertEquals(List.of(), resolved.unreadable());
+		// read once, by the scan, which caches the node the walk needs
 		for (String container : List.of(CHILD, PARENT, CATALOG)) {
 			verify(delegate, times(1)).get(eq(URI.create(container)), any());
 		}
-		verify(delegate, never()).get(eq(URI.create(OTHER_CATEGORY)), any());
+		verify(delegate, times(1)).get(eq(URI.create(OTHER_CATEGORY)), any());
+	}
+
+	private static Object unlinked(Object container) {
+		return switch (container) {
+			case Category category -> new Category(category.id(), category.policies(), category.parent(), List.of(),
+					List.of());
+			case Catalog catalog -> new Catalog(catalog.id(), catalog.policies(), List.of());
+			default -> container;
+		};
 	}
 
 	@Test
@@ -398,6 +426,44 @@ class PolicyResolverContainerTest {
 	}
 
 	@Test
+	void aFailingContainerReadIsUnreadableNotCachedAndRetriedAfterTheInterval() {
+		stored(category(CHILD, CHILD_UID, null, List.of(OFFERING), List.of()), catalog(CATALOG, CATALOG_UID, CHILD));
+		doReturn(Mono.error(new IllegalStateException(PAGE_FAILURE))).when(delegate).get(eq(URI.create(CATALOG)), any());
+
+		ResolvedPolicies failed = resolve(offering(List.of()));
+
+		assertTrue(containersUnreadable(failed), failed.unreadable().toString());
+		assertEquals(Set.of(), uids(failed));
+		assertFalse(cached.containsKey(CompositionCache.CONTAINER_INDEX_KEY));
+		assertFalse(cached.containsKey(CompositionCache.CONTAINER_INDEX_STAMP_KEY));
+		clearInvocations(delegate);
+		assertTrue(containersUnreadable(resolve(offering(List.of()))), "Within the interval the failure stands.");
+		verify(delegate, never()).findEntities(any(), any(), any(Class.class), any(), any(), any());
+
+		doAnswer(invocation -> Mono.just(store.get(CATALOG))).when(delegate).get(eq(URI.create(CATALOG)), any());
+		clock.advance(CompositionCache.INDEX_FAILURE_RETRY_INTERVAL);
+		ResolvedPolicies retried = resolve(offering(List.of()));
+
+		assertEquals(List.of(), retried.unreadable());
+		assertEquals(Set.of(CHILD_UID, CATALOG_UID), uids(retried));
+	}
+
+	@Test
+	void aContainerGoneBetweenScanAndReadAddsNoLink() {
+		stored(category(CHILD, CHILD_UID, null, List.of(OFFERING), List.of()), catalog(CATALOG, CATALOG_UID, CHILD));
+		// still listed by the scan, deleted before its read by id
+		doReturn(Mono.empty()).when(delegate).get(eq(URI.create(CATALOG)), any());
+
+		ResolvedPolicies resolved = resolve(offering(List.of()));
+
+		assertEquals(List.of(), resolved.unreadable());
+		assertEquals(Set.of(CHILD_UID), uids(resolved));
+		ContainerIndex index = (ContainerIndex) cached.get(CompositionCache.CONTAINER_INDEX_KEY);
+		assertEquals(List.of(), index.containersOf(CHILD));
+		assertFalse(cached.containsKey(CATALOG));
+	}
+
+	@Test
 	void anIndexThatCompletesEmptyFailsClosed() {
 		CompositionCache emptyIndex = mock(CompositionCache.class);
 		when(emptyIndex.index(any())).thenReturn(Mono.empty());
@@ -411,5 +477,59 @@ class PolicyResolverContainerTest {
 						unreadable.reason().startsWith(PolicyResolver.CONTAINERS_UNREADABLE)
 								&& unreadable.reason().contains(PolicyResolver.NO_INDEX)),
 				resolved.unreadable().toString());
+	}
+
+	// Orion-LD lists the offering without its two categories (MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY)
+	private void storeOfferingInTwoCategories() {
+		stored(offering(List.of(), CHILD, OTHER_CATEGORY), category(CHILD, CHILD_UID, null, List.of(), List.of()),
+				category(OTHER_CATEGORY, OTHER_CATEGORY_UID, null, List.of(), List.of()),
+				catalog(CATALOG, CATALOG_UID, CHILD));
+	}
+
+	@Test
+	void aListedRootStrippedOfItsCategoriesInheritsThemFromItsStoredNode() {
+		storeOfferingInTwoCategories();
+
+		assertEquals(Set.of(), uids(resolve(offering(List.of()))), "A read by id trusts the entity it read.");
+		ResolvedPolicies resolved = resolveListed(offering(List.of()));
+
+		assertEquals(Set.of(CHILD_UID, OTHER_CATEGORY_UID, CATALOG_UID), uids(resolved));
+		assertEquals(List.of(), resolved.unreadable());
+	}
+
+	@Test
+	void aListedRootsStoredNodeIsCachedAndEvictedWithIt() {
+		storeOfferingInTwoCategories();
+		resolveListed(offering(List.of()));
+		resolveListed(offering(List.of()));
+		assertEquals(1, gets(OFFERING), "The second decision finds the root's node in the cache.");
+
+		compositionCache.evict(OFFERING).block();
+		resolveListed(offering(List.of()));
+		assertEquals(2, gets(OFFERING), "A write of the root drops its node.");
+	}
+
+	@Test
+	void aListedRootWhoseReadFailsIsUnreadable() {
+		storeOfferingInTwoCategories();
+		doReturn(Mono.error(new IllegalStateException(PAGE_FAILURE))).when(delegate).get(eq(URI.create(OFFERING)),
+				any());
+
+		ResolvedPolicies resolved = resolveListed(offering(List.of(), CHILD));
+
+		assertEquals(Set.of(CHILD_UID, CATALOG_UID), uids(resolved), "The listed links are still followed.");
+		assertEquals(List.of(PolicyResolver.COMPOSED_LOCATION.formatted(OFFERING, PolicyResolver.STORED_COMPOSITION)),
+				resolved.unreadable().stream().map(UnreadablePolicy::location).toList());
+		assertFalse(cached.containsKey(OFFERING));
+	}
+
+	@Test
+	void aListedRootDeletedSinceTheListKeepsItsListedLinks() {
+		stored(category(CHILD, CHILD_UID, null, List.of(), List.of()), catalog(CATALOG, CATALOG_UID, CHILD));
+
+		ResolvedPolicies resolved = resolveListed(offering(List.of(), CHILD));
+
+		assertEquals(Set.of(CHILD_UID, CATALOG_UID), uids(resolved));
+		assertEquals(List.of(), resolved.unreadable());
 	}
 }

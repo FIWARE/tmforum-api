@@ -15,6 +15,7 @@ import static org.fiware.tmforum.storage.contract.KnownDeviation.ANCHORED_REGEX_
 import static org.fiware.tmforum.storage.contract.KnownDeviation.EMPTIED_EXTENSION_LIST_READS_BACK_EXPANDED;
 import static org.fiware.tmforum.storage.contract.KnownDeviation.EMPTIED_LIST_BREAKS_READS;
 import static org.fiware.tmforum.storage.contract.KnownDeviation.EXTENSION_OVERRIDES_DECLARED_PROPERTY;
+import static org.fiware.tmforum.storage.contract.KnownDeviation.MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY;
 import static org.fiware.tmforum.storage.contract.KnownDeviation.MULTI_ELEMENT_LIST_NEVER_MATCHES;
 import static org.fiware.tmforum.storage.contract.KnownDeviation.NUMBER_AND_BOOLEAN_FILTER_FAILS;
 import static org.fiware.tmforum.storage.contract.KnownDeviation.REFERENCE_LIST_UPDATE_MERGES;
@@ -34,7 +35,8 @@ class StorageContractDeviationsTest {
 	private static final Set<KnownDeviation> NGSI_LD = EnumSet.of(EXTENSION_OVERRIDES_DECLARED_PROPERTY,
 			SORT_IS_IGNORED, REGEX_HOLDING_QUERY_SYNTAX_IS_REJECTED);
 	private static final Set<KnownDeviation> ORION_LD_REPLACE = union(NGSI_LD,
-			EnumSet.of(SEVERAL_IDS_WITH_SEVERAL_TYPES_FAIL, MULTI_ELEMENT_LIST_NEVER_MATCHES));
+			EnumSet.of(SEVERAL_IDS_WITH_SEVERAL_TYPES_FAIL, MULTI_ELEMENT_LIST_NEVER_MATCHES,
+					MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY));
 	private static final Set<KnownDeviation> ORION_LD_APPEND = union(ORION_LD_REPLACE,
 			EnumSet.of(EMPTIED_LIST_BREAKS_READS, REFERENCE_LIST_UPDATE_MERGES,
 					EMPTIED_EXTENSION_LIST_READS_BACK_EXPANDED));

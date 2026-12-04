@@ -54,6 +54,14 @@ public enum KnownDeviation {
     MULTI_ELEMENT_LIST_NEVER_MATCHES,
 
     /**
+     * A list of two or more elements is missing from the entities {@code findEntities} returns, while {@code get}
+     * reads it intact: the mapping stores such a list as one attribute instance per element (datasetIds), which the
+     * broker leaves out of a query's entities. So {@code GET} on a list endpoint shows such an entity without the
+     * list. Observed on Orion-LD 1.9.0; Scorpio 5.0.3 and PostgreSQL 18 return it. Pending acceptance (ticket 0).
+     */
+    MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY,
+
+    /**
      * A regex anchored with {@code ^} or {@code $} matches nothing, while an unanchored one matches (the contract's
      * {@code REGEX_UNANCHORED} case). Observed on
      * Scorpio 5.0.3, quoted and unquoted. The not-equals idiom still works where {@code optimizeRegexNotEquals}

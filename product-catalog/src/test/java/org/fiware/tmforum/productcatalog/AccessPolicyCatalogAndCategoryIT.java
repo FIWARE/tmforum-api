@@ -215,7 +215,7 @@ public class AccessPolicyCatalogAndCategoryIT extends AbstractApiIT implements T
 	/** A policy-less category below {@code parent}. */
 	private String createSubCategory(String parent) throws Exception {
 		ObjectNode body = JsonNodeFactory.instance.objectNode().put(NAME, INHERITING_NAME);
-		body.putObject(PARENT_ID).put(ID, parent);
+		body.put(PARENT_ID, parent);
 		return post(CATEGORY_PATH, body);
 	}
 

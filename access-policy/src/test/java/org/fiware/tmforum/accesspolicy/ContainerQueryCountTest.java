@@ -55,8 +55,10 @@ class ContainerQueryCountTest {
 
 	private static final int OFFERINGS = 100;
 	private static final int CATEGORIES = 3;
-	// every category and the catalog, each read once
+	// every category and the catalog, read once by the index build, which caches their nodes for the walk
 	private static final int CONTAINER_GETS = CATEGORIES + 1;
+	// every listed offering, read once for its stored composition (a list may drop its categories), then cached
+	private static final int ROOT_GETS = OFFERINGS;
 	// both container types are below max-window, so one page each
 	private static final int SCANS_PER_TYPE = 1;
 	private static final int COLD_RUNS = 10;
@@ -172,10 +174,10 @@ class ContainerQueryCountTest {
 	}
 
 	@RepeatedTest(COLD_RUNS)
-	void aColdPageScansEachContainerTypeOnceAndGetsEachContainerOnce() {
+	void aColdPageScansEachContainerTypeOnceAndGetsEachContainerAndOfferingOnce() {
 		listPage();
 
-		assertContainerCost(SCANS_PER_TYPE, CONTAINER_GETS, 1);
+		assertContainerCost(SCANS_PER_TYPE, CONTAINER_GETS + ROOT_GETS, 1);
 	}
 
 	@Test
@@ -190,7 +192,7 @@ class ContainerQueryCountTest {
 	}
 
 	@Test
-	void aCategoryUpdateCostsOneRebuild() {
+	void aCategoryUpdateCostsOneRebuildAndOneReadOfEachOffering() {
 		listPage();
 		Object category = store.get(categoryId("category-0"));
 		asConsumer(() -> repository.updateDomainEntity(ContainmentFixture.idOf(category), category))
@@ -198,7 +200,8 @@ class ContainerQueryCountTest {
 		forget();
 
 		listPage();
-		assertContainerCost(SCANS_PER_TYPE, CONTAINER_GETS, 1);
+		// the update drops every cached node, the offerings' included
+		assertContainerCost(SCANS_PER_TYPE, CONTAINER_GETS + ROOT_GETS, 1);
 
 		forget();
 		listPage();

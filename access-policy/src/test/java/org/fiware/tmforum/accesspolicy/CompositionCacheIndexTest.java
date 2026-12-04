@@ -72,7 +72,8 @@ class CompositionCacheIndexTest {
 	private static final Duration SHORT_LOAD_TIMEOUT = Duration.ofMillis(50);
 
 	private static final CachedRead INDEX_READ = new CachedRead("index", CONTAINER_INDEX_KEY, INDEX, OTHER_INDEX,
-			(cache, load) -> cache.index(load.cast(ContainerIndex.class)).cast(Object.class));
+			(cache, load) -> cache.index(load.cast(ContainerIndex.class).map(CompositionCacheIndexTest::scanned))
+					.cast(Object.class));
 	private static final CachedRead NODE_READ = new CachedRead("node", OFFERING_ID, NODE, OTHER_NODE,
 			(cache, load) -> cache.node(REFERENCE, load.cast(CompositionNode.class)).cast(Object.class));
 
@@ -96,6 +97,10 @@ class CompositionCacheIndexTest {
 	private static ContainerIndex index(String stamp) {
 		return new ContainerIndex(stamp,
 				Map.of(OFFERING_ID, List.of(new CompositionNode.Reference(CATEGORY_ID, Object.class.getName()))));
+	}
+
+	private static CompositionCache.ScannedIndex scanned(ContainerIndex index) {
+		return new CompositionCache.ScannedIndex(index, Map.of());
 	}
 
 	private CompletableFuture<Object> start(CachedRead read, Mono<Object> load) {
@@ -442,6 +447,27 @@ class CompositionCacheIndexTest {
 		assertTrue(store.isEmpty(), store.toString());
 		store.put(CONTAINER_INDEX_STAMP_KEY, INDEX.stamp());
 		assertEquals(OTHER_INDEX, start(INDEX_READ, Mono.just(OTHER_INDEX)).join());
+	}
+
+	static Stream<Arguments> seedingWrites() {
+		return Stream.of(Arguments.of("no write", null, true), Arguments.of("a catalog write", CATALOG_ID, false));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("seedingWrites")
+	void anIndexLoadSeedsItsContainersNodesUnlessAContainerWriteOverlaps(String name, String writtenId,
+			boolean stored) {
+		Sinks.One<CompositionCache.ScannedIndex> load = Sinks.one();
+		CompletableFuture<ContainerIndex> caller = cache.index(load.asMono()).toFuture();
+		if (writtenId != null) {
+			evict(writtenId);
+		}
+		load.tryEmitValue(new CompositionCache.ScannedIndex(INDEX, Map.of(CATEGORY_ID, NODE)));
+
+		assertEquals(INDEX, caller.join());
+		assertEquals(stored
+				? Map.of(CATEGORY_ID, NODE, CONTAINER_INDEX_KEY, INDEX, CONTAINER_INDEX_STAMP_KEY, INDEX.stamp())
+				: Map.of(), store);
 	}
 
 	static Stream<Arguments> strayStamps() {
