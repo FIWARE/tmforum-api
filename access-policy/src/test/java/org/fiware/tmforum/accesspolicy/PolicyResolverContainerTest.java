@@ -249,13 +249,15 @@ class PolicyResolverContainerTest {
 	}
 
 	@Test
-	void aUidCollisionBetweenOfferingAndCatalogFailsClosed() {
+	void aUidCollisionBetweenOfferingAndCatalogFailsClosedButKeepsTheOfferingsOwnPolicy() {
 		stored(new Category(CHILD, List.of(), null, List.of(OFFERING), List.of()),
 				new Catalog(CATALOG, List.of(policy(SHARED_UID, OTHER_BODY)), List.of(CHILD)));
 
 		ResolvedPolicies resolved = resolve(offering(List.of(policy(SHARED_UID, BODY))));
 
-		assertEquals(Map.of(), resolved.policies());
+		// under fail-open the conflict permits, so the offering's own restriction must still reach the PDP
+		assertEquals(Set.of(SHARED_UID), resolved.policies().keySet());
+		assertFalse(resolved.policies().toString().contains(OTHER_BODY), resolved.policies().toString());
 		assertEquals(1, resolved.unreadable().size(), resolved.unreadable().toString());
 		assertEquals(ScopedPolicyResolution.CONFLICTING_UID, resolved.unreadable().getFirst().reason());
 		assertEquals(SHARED_UID, resolved.unreadable().getFirst().policyUid());

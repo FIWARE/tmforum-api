@@ -68,6 +68,8 @@ class CompositionCacheIndexTest {
 	private static final Duration VERIFY_TIMEOUT = Duration.ofSeconds(5);
 	private static final Duration TICK = Duration.ofMillis(1);
 	private static final Duration WITHIN_INTERVAL = CompositionCache.INDEX_FAILURE_RETRY_INTERVAL.minus(TICK);
+	private static final String RECENTLY_FAILED = CompositionCache.INDEX_RECENTLY_FAILED
+			.formatted(CompositionCache.INDEX_FAILURE_RETRY_INTERVAL);
 	private static final Duration LOCAL_INDEX_TTL = AccessPolicyProperties.DEFAULT_DECISION_TTL;
 	private static final Duration SHORT_LOAD_TIMEOUT = Duration.ofMillis(50);
 
@@ -205,16 +207,20 @@ class CompositionCacheIndexTest {
 	}
 
 	static Stream<Arguments> overlappingWrites() {
-		return Stream.of(
+		return Stream.concat(Stream.of(
 				Arguments.of(INDEX_READ, CATALOG_ID),
-				Arguments.of(INDEX_READ, CATEGORY_ID),
+				Arguments.of(INDEX_READ, CATEGORY_ID)), nodeOverlappingWrites());
+	}
+
+	static Stream<Arguments> nodeOverlappingWrites() {
+		return Stream.of(
 				Arguments.of(NODE_READ, OFFERING_ID),
 				Arguments.of(NODE_READ, CATALOG_ID));
 	}
 
 	@ParameterizedTest(name = "{0} load, write to {1}")
-	@MethodSource("overlappingWrites")
-	void aLoadOverlappingAWriteIsReturnedButNotStored(CachedRead read, String writtenId) {
+	@MethodSource("nodeOverlappingWrites")
+	void aNodeLoadOverlappingAWriteIsReturnedButNotStored(CachedRead read, String writtenId) {
 		Sinks.One<Object> load = Sinks.one();
 		CompletableFuture<Object> caller = start(read, load.asMono());
 
@@ -438,10 +444,10 @@ class CompositionCacheIndexTest {
 
 	@Test
 	void aSkippedStoreWritesNoIndexStampOrLocalCopy() {
-		Sinks.One<Object> load = Sinks.one();
-		CompletableFuture<Object> caller = start(INDEX_READ, load.asMono());
+		CompletableFuture<Boolean> put = holdPut(CONTAINER_INDEX_KEY);
+		CompletableFuture<Object> caller = start(INDEX_READ, Mono.just(INDEX));
 		evict(CATALOG_ID);
-		load.tryEmitValue(INDEX);
+		put.complete(true);
 		caller.join();
 
 		assertTrue(store.isEmpty(), store.toString());
@@ -457,12 +463,14 @@ class CompositionCacheIndexTest {
 	@MethodSource("seedingWrites")
 	void anIndexLoadSeedsItsContainersNodesUnlessAContainerWriteOverlaps(String name, String writtenId,
 			boolean stored) {
-		Sinks.One<CompositionCache.ScannedIndex> load = Sinks.one();
-		CompletableFuture<ContainerIndex> caller = cache.index(load.asMono()).toFuture();
+		// a write during the store: one during the scan cancels it (see aContainerWriteCancelsTheScan...)
+		CompletableFuture<Boolean> seed = holdPut(CATEGORY_ID);
+		CompletableFuture<ContainerIndex> caller = cache.index(
+				Mono.just(new CompositionCache.ScannedIndex(INDEX, Map.of(CATEGORY_ID, NODE)))).toFuture();
 		if (writtenId != null) {
 			evict(writtenId);
 		}
-		load.tryEmitValue(new CompositionCache.ScannedIndex(INDEX, Map.of(CATEGORY_ID, NODE)));
+		seed.complete(true);
 
 		assertEquals(INDEX, caller.join());
 		assertEquals(stored
@@ -509,7 +517,7 @@ class CompositionCacheIndexTest {
 		failIndexLoad();
 
 		clock.advance(WITHIN_INTERVAL);
-		assertFailsWith(CompositionCache.INDEX_RECENTLY_FAILED, start(INDEX_READ, Mono.just(INDEX)));
+		assertFailsWith(RECENTLY_FAILED, start(INDEX_READ, Mono.just(INDEX)));
 		assertEquals(1, loads.get(), "No load starts within the interval.");
 		assertTrue(store.isEmpty(), store.toString());
 
@@ -538,7 +546,7 @@ class CompositionCacheIndexTest {
 			assertEquals(INDEX, next.join());
 			assertEquals(2, loads.get());
 		} else {
-			assertFailsWith(CompositionCache.INDEX_RECENTLY_FAILED, next);
+			assertFailsWith(RECENTLY_FAILED, next);
 			assertEquals(1, loads.get());
 		}
 	}
@@ -562,7 +570,7 @@ class CompositionCacheIndexTest {
 		assertTrue(store.isEmpty(), store.toString());
 
 		if (retriedAfterTheInterval) {
-			assertFailsWith(CompositionCache.INDEX_RECENTLY_FAILED, start(timed, read, Mono.just(read.value())));
+			assertFailsWith(RECENTLY_FAILED, start(timed, read, Mono.just(read.value())));
 			assertEquals(1, loads.get(), "A timed-out index load is retried like a failed one.");
 			clock.advance(CompositionCache.INDEX_FAILURE_RETRY_INTERVAL);
 		}
@@ -580,16 +588,93 @@ class CompositionCacheIndexTest {
 		assertEquals(1, loads.get());
 	}
 
+	@ParameterizedTest
+	@MethodSource("containerIds")
+	void aContainerWriteCancelsTheScanAndItsCallersJoinTheNextOne(String writtenId) {
+		Sinks.One<Object> first = Sinks.one();
+		AtomicBoolean cancelled = new AtomicBoolean();
+		Mono<Object> load = Mono.defer(() -> loads.get() == 1
+				? first.asMono().doOnCancel(() -> cancelled.set(true))
+				: Mono.just(OTHER_INDEX));
+		List<CompletableFuture<Object>> callers = Stream.generate(() -> start(INDEX_READ, load)).limit(CALLERS)
+				.toList();
+
+		evict(writtenId);
+
+		assertTrue(cancelled.get(), "A scan the write made useless does not run beside the next one.");
+		callers.forEach(caller -> assertEquals(OTHER_INDEX, caller.join()));
+		assertEquals(2, loads.get());
+		assertEquals(OTHER_INDEX, store.get(CONTAINER_INDEX_KEY));
+	}
+
+	static Stream<String> containerIds() {
+		return Stream.of(CATALOG_ID, CATEGORY_ID);
+	}
+
 	@Test
-	void aFailureOverlappingAWriteIsNotRemembered() {
-		Sinks.One<Object> load = Sinks.one();
-		CompletableFuture<Object> caller = start(INDEX_READ, load.asMono());
+	void aCallerRetriesASupersededScanOnlyOnce() {
+		Sinks.One<Object> never = Sinks.one();
+		CompletableFuture<Object> caller = start(INDEX_READ, never.asMono());
 
 		evict(CATALOG_ID);
-		load.tryEmitError(new IllegalStateException(LOAD_FAILURE));
-
-		assertFailsWith(LOAD_FAILURE, caller);
-		assertEquals(INDEX, start(INDEX_READ, Mono.just(INDEX)).join());
 		assertEquals(2, loads.get());
+		evict(CATEGORY_ID);
+
+		assertFailsWith(CompositionCache.INDEX_LOAD_SUPERSEDED, caller);
+		assertEquals(2, loads.get());
+	}
+
+	@Test
+	void aScanAContainerWriteMadeFailIsRetried() {
+		// the write lands while the scan pages, which then fails on the changed count
+		Mono<Object> load = Mono.defer(() -> {
+			if (loads.get() > 1) {
+				return Mono.just(OTHER_INDEX);
+			}
+			evict(CATEGORY_ID);
+			return Mono.error(new IllegalStateException(LOAD_FAILURE));
+		});
+
+		assertEquals(OTHER_INDEX, start(INDEX_READ, load).join());
+		assertEquals(2, loads.get());
+	}
+
+	static Stream<Arguments> failureStreaks() {
+		return Stream.of(
+				Arguments.of(1, CompositionCache.INDEX_FAILURE_RETRY_INTERVAL),
+				Arguments.of(2, CompositionCache.INDEX_FAILURE_RETRY_INTERVAL.multipliedBy(2)),
+				Arguments.of(3, CompositionCache.INDEX_FAILURE_RETRY_INTERVAL.multipliedBy(4)),
+				Arguments.of(5, CompositionCache.INDEX_FAILURE_MAX_RETRY_INTERVAL),
+				Arguments.of(6, CompositionCache.INDEX_FAILURE_MAX_RETRY_INTERVAL));
+	}
+
+	@ParameterizedTest(name = "{0} failures in a row wait {1}")
+	@MethodSource("failureStreaks")
+	void eachFurtherFailureDoublesTheWaitUpToTheMaximum(int failures, Duration wait) {
+		failIndexLoad();
+		for (int failure = 2; failure <= failures; failure++) {
+			clock.advance(CompositionCache.INDEX_FAILURE_MAX_RETRY_INTERVAL);
+			failIndexLoad();
+		}
+
+		clock.advance(wait.minus(TICK));
+		assertFailsWith(CompositionCache.INDEX_RECENTLY_FAILED.formatted(wait), start(INDEX_READ, Mono.just(INDEX)));
+		clock.advance(TICK);
+		assertEquals(INDEX, start(INDEX_READ, Mono.just(INDEX)).join());
+	}
+
+	@Test
+	void aSuccessfulLoadEndsTheFailureStreak() {
+		failIndexLoad();
+		clock.advance(CompositionCache.INDEX_FAILURE_RETRY_INTERVAL);
+		start(INDEX_READ, Mono.just(INDEX)).join();
+		store.clear();
+
+		failIndexLoad();
+
+		clock.advance(WITHIN_INTERVAL);
+		assertFailsWith(RECENTLY_FAILED, start(INDEX_READ, Mono.just(INDEX)));
+		clock.advance(TICK);
+		assertEquals(INDEX, start(INDEX_READ, Mono.just(INDEX)).join());
 	}
 }

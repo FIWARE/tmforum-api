@@ -48,14 +48,17 @@ public class PolicyResolver {
 	static final String RESOLUTION_FAILED = "composition walk failed: ";
 	static final String NO_INDEX = "the container index completed empty";
 	// uid and locations only, never the policy body
-	static final String UID_COLLISION = "Different policies share odrl:uid {} at {}; the entity fails closed";
+	static final String UID_COLLISION = "Different policies share odrl:uid {} at {}; the entity is unreadable (denied, "
+			+ "or permitted under fail-open), and only its own body under that uid, if any, is still evaluated";
 	static final String MISSING_COMPOSED = "Entity {} is composed of {}, which does not exist; it adds no policy";
 	static final String INDEX_FAILED = "The container index cannot be loaded, so every entity a catalog or category "
-			+ "can list fails closed; retried after " + CompositionCache.INDEX_FAILURE_RETRY_INTERVAL.toSeconds()
-			+ " s or after the next catalog or category write: {}";
+			+ "can list resolves as unreadable (denied, or permitted under fail-open); retried after "
+			+ CompositionCache.INDEX_FAILURE_RETRY_INTERVAL.toSeconds() + " s, doubling with each further failure up to "
+			+ CompositionCache.INDEX_FAILURE_MAX_RETRY_INTERVAL.toSeconds()
+			+ " s, or after the next catalog or category write: {}";
 	static final String OVER_LIMIT = "there are more than %d catalogs and categories together; raise "
-			+ "access-policy.max-container-scan above that number (and the policy-compositions cache size with it), "
-			+ "or remove unused catalogs and categories";
+			+ "access-policy.max-container-scan above that number (and the policy-compositions cache size and "
+			+ "access-policy.index-load-timeout with it), or remove unused catalogs and categories";
 	static final String NO_COUNT = "the scan of %s reported no total count at offset %d; general.countHeader is "
 			+ "unset, or the broker does not send that header";
 	// a container write during the scan is the usual cause, and the next attempt succeeds
@@ -113,36 +116,49 @@ public class PolicyResolver {
 			return Mono.just(ResolvedPolicies.NONE);
 		}
 		return Mono.defer(() -> {
+			PolicyCarriers.View root = policyCarriers.view(entity);
 			// one index fetch per decision, a failed one included, however many of its nodes are contained
 			// an empty index would skip every container's policy, so it fails closed like a failed one
 			Walk walk = new Walk(id.toString(), compositionCache.index(Mono.defer(this::scanContainers))
 					.switchIfEmpty(Mono.error(() -> new IllegalStateException(NO_INDEX)))
-					.cache());
-			PolicyCarriers.View root = policyCarriers.view(entity);
+					.cache(), root.carried().size());
 			walk.carried.addAll(root.carried());
 			walk.unreadable.addAll(root.unreadable());
 			Mono<List<ComposedReference>> composedOf = listed
 					? storedComposition(walk, new ComposedReference(walk.rootId, entity.getClass()), root.composedOf())
 					: Mono.just(root.composedOf());
-			return composedOf.flatMap(references -> walk(walk, walk.rootId, references, COMPOSED_OF, 1))
-					.then(Mono.defer(() -> containers(walk, walk.rootId, entity.getClass(), 1)))
+			return composedOf.flatMap(references -> next(walk, walk.rootId, references, entity.getClass()))
+					.flatMap(level -> walk(walk, level, 1))
 					.then(Mono.fromSupplier(() -> union(walk, scope)));
 		}).onErrorResume(e -> Mono.just(ResolvedPolicies.unreadable(
 				new UnreadablePolicy(String.valueOf(id), null, RESOLUTION_FAILED + e))));
 	}
 
-	// sequential (concatMap), so the walk's plain collections are never touched concurrently
-	private Mono<Void> walk(Walk walk, String referringId, List<ComposedReference> references, String relation,
-			int depth) {
-		return Flux.fromIterable(references)
-				.concatMap(reference -> visit(walk, referringId, reference, relation, depth))
-				.then();
+	// breadth-first, so an entity is first reached, and marked visited, at its smallest depth: a long path to it cannot
+	// make it, or what it leads to, too deep; sequential (concatMap), so the walk's plain collections are never touched
+	// concurrently
+	private Mono<Void> walk(Walk walk, List<Step> level, int depth) {
+		if (level.isEmpty()) {
+			return Mono.empty();
+		}
+		List<Step> next = new ArrayList<>();
+		return Flux.fromIterable(level)
+				.concatMap(step -> visit(walk, step, depth).doOnNext(next::addAll))
+				.then(Mono.defer(() -> walk(walk, next, depth + 1)));
 	}
 
-	/** Visits the containers listing {@code id}, whose type alone tells whether any can; reads no entity. */
-	private Mono<Void> containers(Walk walk, String id, Class<?> type, int depth) {
+	/** The steps one level below {@code id}: its composition, then the containers listing it. */
+	private Mono<List<Step>> next(Walk walk, String id, List<ComposedReference> composedOf, Class<?> type) {
+		return containers(walk, id, type).map(containers -> Stream.concat(
+						composedOf.stream().map(reference -> new Step(id, reference, COMPOSED_OF)),
+						containers.stream().map(container -> new Step(id, container, CONTAINED_IN)))
+				.toList());
+	}
+
+	/** The containers listing {@code id}, whose type alone tells whether any can; reads no entity. */
+	private Mono<List<ComposedReference>> containers(Walk walk, String id, Class<?> type) {
 		if (!policyCarriers.isContained(type)) {
-			return Mono.empty();
+			return Mono.just(List.of());
 		}
 		return walk.index
 				.map(index -> index.containersOf(id).stream()
@@ -150,18 +166,19 @@ public class PolicyResolver {
 						.toList())
 				.onErrorResume(e -> {
 					walk.unreadable.add(new UnreadablePolicy(prefixed(id, CONTAINERS), null, CONTAINERS_UNREADABLE + e));
-					return Mono.empty();
-				})
-				.flatMap(found -> walk(walk, id, found, CONTAINED_IN, depth));
+					return Mono.just(List.of());
+				});
 	}
 
-	private Mono<Void> visit(Walk walk, String referringId, ComposedReference reference, String relation, int depth) {
+	/** Adds {@code step}'s policies; emits the steps below it, nothing when it adds no entity. */
+	private Mono<List<Step>> visit(Walk walk, Step step, int depth) {
+		ComposedReference reference = step.reference();
 		String id = reference.id();
 		// a diamond's shared entity, a cycle's way back or a link held by both sides adds nothing new
 		if (!policyCarriers.isGoverned(reference.type()) || walk.visited.contains(id)) {
 			return Mono.empty();
 		}
-		String location = COMPOSED_LOCATION.formatted(referringId, relation + id);
+		String location = COMPOSED_LOCATION.formatted(step.referringId(), step.relation() + id);
 		if (depth > MAX_COMPOSITION_DEPTH) {
 			walk.unreadable.add(new UnreadablePolicy(location, null, TOO_DEEP));
 			return Mono.empty();
@@ -177,7 +194,7 @@ public class PolicyResolver {
 				.flatMap(found -> {
 					// an empty read is a confirmed absence, and an absent entity carries no restriction
 					if (found.isEmpty()) {
-						log.warn(MISSING_COMPOSED, referringId, id);
+						log.warn(MISSING_COMPOSED, step.referringId(), id);
 						return Mono.empty();
 					}
 					CompositionNode node = found.get();
@@ -190,8 +207,7 @@ public class PolicyResolver {
 					List<ComposedReference> children = node.composedOf().stream()
 							.flatMap(child -> child.toComposed(policyCarriers).stream())
 							.toList();
-					return walk(walk, id, children, COMPOSED_OF, depth + 1)
-							.then(Mono.defer(() -> containers(walk, id, reference.type(), depth + 1)));
+					return next(walk, id, children, reference.type());
 				});
 	}
 
@@ -340,7 +356,7 @@ public class PolicyResolver {
 	}
 
 	private static ResolvedPolicies union(Walk walk, PolicyScope scope) {
-		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(walk.carried, scope);
+		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(walk.carried, walk.own, scope);
 		resolved.unreadable().stream()
 				.filter(unreadable -> ScopedPolicyResolution.CONFLICTING_UID.equals(unreadable.reason()))
 				.forEach(conflict -> log.error(UID_COLLISION, conflict.policyUid(), conflict.location()));
@@ -348,8 +364,8 @@ public class PolicyResolver {
 	}
 
 	/**
-	 * One resolution's state: carried policies root first, then depth-first, each node's composition before its
-	 * containers. {@code index} is fetched at most once.
+	 * One resolution's state: carried policies root first (the first {@code own}), then breadth-first, each node's
+	 * composition before its containers. {@code index} is fetched at most once.
 	 */
 	private static final class Walk {
 
@@ -358,12 +374,18 @@ public class PolicyResolver {
 		private final List<CarriedPolicy> carried = new ArrayList<>();
 		private final List<UnreadablePolicy> unreadable = new ArrayList<>();
 		private final Set<String> visited = new HashSet<>();
+		private final int own;
 
-		private Walk(String rootId, Mono<ContainerIndex> index) {
+		private Walk(String rootId, Mono<ContainerIndex> index, int own) {
 			this.rootId = rootId;
 			this.index = index;
+			this.own = own;
 			visited.add(rootId);
 		}
+	}
+
+	/** A link still to follow: {@code reference}, reached from {@code referringId} through {@code relation}. */
+	private record Step(String referringId, ComposedReference reference, String relation) {
 	}
 
 	/** A container type's first page and the total count every further page must repeat. */

@@ -32,9 +32,10 @@ import java.util.function.Supplier;
  * and the {@link ContainerIndex}, bounded by {@code decision-ttl}. Eager, so a deployment without the cache fails at
  * startup. Every cache failure is logged and treated as a miss, never as an error; a failed stamp read, or a missing
  * stamp this process failed to write, keeps the local index copy instead, for at most {@code decision-ttl} after it
- * was adopted. Concurrent misses of one key share one load. As an {@link EntityChangeListener} it evicts what a write
- * this process commits can make stale (see {@link #evict(String)}), and a load that overlaps such a write is not
- * stored; a write in another process is only seen through a shared Redis, else after the TTL.
+ * was adopted. Concurrent misses of one key share one load, so a process scans at most once at a time. As an
+ * {@link EntityChangeListener} it evicts what a write this process commits can make stale (see {@link #evict(String)}),
+ * and a load that overlaps such a write is not stored (an index scan is cancelled and its callers retry once); a write
+ * in another process is only seen through a shared Redis, else after the TTL.
  */
 @Slf4j
 @Context
@@ -45,12 +46,14 @@ public class CompositionCache implements EntityChangeListener {
 	// never an entity id, so neither collides with a node
 	static final String CONTAINER_INDEX_KEY = "#container-index";
 	static final String CONTAINER_INDEX_STAMP_KEY = "#container-index-stamp";
-	// bounds the scans a persistently failing index costs, and how long contained entities stay closed after recovery
+	// bounds the scans a persistently failing index costs, and how long contained entities stay closed after recovery;
+	// doubled after each further failure up to the maximum, so a broker too slow for the scan is not rescanned every 5 s
 	static final Duration INDEX_FAILURE_RETRY_INTERVAL = Duration.ofSeconds(5);
-	static final String INDEX_RECENTLY_FAILED = "the container index failed to load less than "
-			+ INDEX_FAILURE_RETRY_INTERVAL + " ago";
-	// ends a read in flight that never terminates (a hung storage or cache call), so its key does not stay wedged; a
-	// timed-out index read counts as a failed load, so a hung broker is retried like a failing one
+	static final Duration INDEX_FAILURE_MAX_RETRY_INTERVAL = Duration.ofSeconds(60);
+	static final String INDEX_RECENTLY_FAILED = "the container index failed to load less than %s ago";
+	static final String INDEX_LOAD_SUPERSEDED = "a catalog or category write superseded the container index load";
+	// ends a node read in flight that never terminates (a hung storage or cache call), so its key does not stay wedged;
+	// an index read has its own, configurable bound and counts as a failed load when it times out
 	static final Duration LOAD_TIMEOUT = Duration.ofSeconds(60);
 	private static final String NO_CACHE_CONFIGURED = "No cache configured for name: ";
 	// bounds the node puts that seed a freshly scanned index's containers
@@ -62,21 +65,23 @@ public class CompositionCache implements EntityChangeListener {
 	// bounds how long a copy is served while the stamp cannot be read, like the TTL bounds a cache entry
 	private final Duration localIndexTtl;
 	private final Duration loadTimeout;
+	private final Duration indexLoadTimeout;
 	// moved by a container write, which changes the containers of entities it does not name
 	private final AtomicLong generation = new AtomicLong();
 	private final ConcurrentHashMap<String, InFlight<?>> inFlight = new ConcurrentHashMap<>();
 	private final AtomicReference<LocalCopy> localIndex = new AtomicReference<>();
-	private final AtomicReference<Instant> indexFailedAt = new AtomicReference<>();
+	private final AtomicReference<IndexFailure> indexFailure = new AtomicReference<>();
 
 	/** Takes the guard first, so an invalid configuration fails on its message before this one. */
 	@Inject
 	public CompositionCache(AccessPolicyConfigurationGuard guard, AccessPolicyProperties properties,
 			CacheManager<?> cacheManager, PolicyCarriers policyCarriers) {
-		this(cacheManager, policyCarriers, Clock.systemUTC(), properties.getDecisionTtl(), LOAD_TIMEOUT);
+		this(cacheManager, policyCarriers, Clock.systemUTC(), properties.getDecisionTtl(), LOAD_TIMEOUT,
+				properties.getIndexLoadTimeout());
 	}
 
 	CompositionCache(CacheManager<?> cacheManager, PolicyCarriers policyCarriers, Clock clock,
-			Duration localIndexTtl, Duration loadTimeout) {
+			Duration localIndexTtl, Duration loadTimeout, Duration indexLoadTimeout) {
 		// Caffeine's dynamic cache manager would otherwise create an unconfigured cache silently
 		if (!cacheManager.getCacheNames().contains(CACHE_NAME)) {
 			throw new ConfigurationException(NO_CACHE_CONFIGURED + CACHE_NAME);
@@ -86,6 +91,7 @@ public class CompositionCache implements EntityChangeListener {
 		this.clock = clock;
 		this.localIndexTtl = localIndexTtl;
 		this.loadTimeout = loadTimeout;
+		this.indexLoadTimeout = indexLoadTimeout;
 	}
 
 	/**
@@ -97,7 +103,7 @@ public class CompositionCache implements EntityChangeListener {
 		// a timed-out node read is retried by the next read, like a failed one
 		return singleFlight(id, entry -> cached(id, CompositionNode.class).switchIfEmpty(Mono.defer(
 						() -> load.flatMap(node -> guardedPut(entry, id, node).thenReturn(node)))),
-				entry -> {
+				loadTimeout, entry -> {
 				});
 	}
 
@@ -105,13 +111,17 @@ public class CompositionCache implements EntityChangeListener {
 	 * The cached container index, else {@code load}'s, which is stored like a node after its containers' nodes, so a
 	 * caller holding the index finds them cached. A warm read costs one read of the small stamp entry; when that read
 	 * fails, the local copy is served while younger than {@code decision-ttl}. Within
-	 * {@link #INDEX_FAILURE_RETRY_INTERVAL} of a failed load no load starts: it errors unless another process stored an
-	 * index meanwhile.
+	 * the retry interval of a failed load no load starts: it errors unless another process stored an index meanwhile. A
+	 * caller whose scan a container write cancelled retries once, so a write during the scan does not fail it.
 	 */
 	public Mono<ContainerIndex> index(Mono<ScannedIndex> load) {
+		return indexOnce(load).onErrorResume(SupersededLoadException.class, superseded -> indexOnce(load));
+	}
+
+	private Mono<ContainerIndex> indexOnce(Mono<ScannedIndex> load) {
 		return cachedStamp().flatMap(stamp -> localMatching(stamp).map(Mono::just)
 				.orElseGet(() -> singleFlight(CONTAINER_INDEX_KEY, entry -> readIndex(entry, load),
-						this::rememberFailure)));
+						indexLoadTimeout, this::rememberFailure)));
 	}
 
 	/**
@@ -123,13 +133,18 @@ public class CompositionCache implements EntityChangeListener {
 		return Mono.defer(() -> {
 			if (policyCarriers.isContainerId(id)) {
 				generation.incrementAndGet();
-				markStale(CONTAINER_INDEX_KEY);
+				InFlight<?> scan = markStale(CONTAINER_INDEX_KEY);
 				markStale(id);
 				localIndex.set(null);
-				indexFailedAt.set(null);
+				indexFailure.set(null);
+				// the scan is cancelled only once the old index is gone, so its callers' retry cannot read that back
 				return Flux.just(id, CONTAINER_INDEX_KEY, CONTAINER_INDEX_STAMP_KEY)
 						.concatMap(key -> invalidating(key, () -> cache.invalidate(key)))
-						.then();
+						.then(Mono.fromRunnable(() -> {
+							if (scan != null) {
+								scan.superseded.tryEmitEmpty();
+							}
+						}));
 			}
 			if (!policyCarriers.isGovernedId(id)) {
 				return Mono.empty();
@@ -139,12 +154,14 @@ public class CompositionCache implements EntityChangeListener {
 		});
 	}
 
-	private void markStale(String key) {
+	/** Detaches {@code key}'s read in flight, if any, so its result is not stored and the next read loads anew. */
+	private InFlight<?> markStale(String key) {
 		InFlight<?> entry = inFlight.get(key);
 		if (entry != null) {
 			entry.stale = true;
 			inFlight.remove(key, entry);
 		}
+		return entry;
 	}
 
 	@Override
@@ -164,11 +181,19 @@ public class CompositionCache implements EntityChangeListener {
 	}
 
 	private Mono<ContainerIndex> loadIndex(InFlight<ContainerIndex> entry, Mono<ScannedIndex> load) {
-		Instant failedAt = indexFailedAt.get();
-		if (failedAt != null && clock.instant().isBefore(failedAt.plus(INDEX_FAILURE_RETRY_INTERVAL))) {
-			return Mono.error(new IllegalStateException(INDEX_RECENTLY_FAILED));
+		IndexFailure failure = indexFailure.get();
+		if (failure != null && clock.instant().isBefore(failure.at().plus(failure.retryInterval()))) {
+			return Mono.error(new IllegalStateException(INDEX_RECENTLY_FAILED.formatted(failure.retryInterval())));
 		}
-		return load.flatMap(scanned -> storeIndex(entry, scanned).thenReturn(scanned.index()))
+		// a scan a container write overlaps cannot be stored, so it stops rather than run beside the next one; once it has
+		// finished, the store goes on and only skips its puts
+		Mono<ScannedIndex> scan = Mono.firstWithSignal(load,
+				entry.superseded.asMono().then(Mono.<ScannedIndex>error(SupersededLoadException::new)));
+		// a scan failing because a container write changed what it pages through (COUNT_CHANGED, SHORT_PAGE) is retried
+		// like a cancelled one, since that write made its result useless anyway
+		return scan.flatMap(scanned -> storeIndex(entry, scanned).thenReturn(scanned.index()))
+				.onErrorMap(error -> !entry.current() && !(error instanceof SupersededLoadException),
+						error -> new SupersededLoadException())
 				.doOnError(error -> rememberFailure(entry));
 	}
 
@@ -184,7 +209,7 @@ public class CompositionCache implements EntityChangeListener {
 						: Mono.just(false))
 				.doOnNext(stampStored -> {
 					if (adopt(entry, index, stampStored)) {
-						indexFailedAt.set(null);
+						indexFailure.set(null);
 					}
 				})
 				.then();
@@ -224,9 +249,10 @@ public class CompositionCache implements EntityChangeListener {
 			return;
 		}
 		Instant now = clock.instant();
-		indexFailedAt.set(now);
+		IndexFailure failed = indexFailure.updateAndGet(previous -> new IndexFailure(now,
+				previous == null ? 1 : previous.consecutive() + 1));
 		if (!entry.current()) {
-			indexFailedAt.compareAndSet(now, null);
+			indexFailure.compareAndSet(failed, null);
 		}
 	}
 
@@ -257,11 +283,11 @@ public class CompositionCache implements EntityChangeListener {
 	/**
 	 * Joins the read of {@code key} in flight, or starts one running {@code sequence}. The entry stays until the
 	 * sequence, its store included, has terminated, so no later read loads while a result is on its way into the cache.
-	 * A sequence still running after {@link #LOAD_TIMEOUT} errors, so its callers fail closed, {@code onTimeout} runs
-	 * and the next read loads.
+	 * A sequence still running after {@code timeout} errors, so its callers get no value, {@code onTimeout} runs and
+	 * the next read loads.
 	 */
 	@SuppressWarnings("unchecked")
-	private <V> Mono<V> singleFlight(String key, Function<InFlight<V>, Mono<V>> sequence,
+	private <V> Mono<V> singleFlight(String key, Function<InFlight<V>, Mono<V>> sequence, Duration timeout,
 			Consumer<InFlight<V>> onTimeout) {
 		return Mono.defer(() -> {
 			InFlight<V> entry = (InFlight<V>) inFlight.get(key);
@@ -271,9 +297,10 @@ public class CompositionCache implements EntityChangeListener {
 				if (entry == null) {
 					entry = created;
 					created.start(Mono.defer(() -> sequence.apply(created))
-							.timeout(loadTimeout)
+							.timeout(timeout)
 							.doOnError(TimeoutException.class, error -> {
-								log.warn("Reading {} took longer than {}, its callers fail closed", key, loadTimeout);
+								log.warn("Reading {} took longer than {}; its callers resolve as unreadable (denied, or "
+										+ "permitted under fail-open)", key, timeout);
 								onTimeout.accept(created);
 							}), () -> inFlight.remove(key, created));
 				}
@@ -339,15 +366,40 @@ public class CompositionCache implements EntityChangeListener {
 		}
 	}
 
+	/** The last failed index load and how many failed in a row, which sets the wait before the next one. */
+	private record IndexFailure(Instant at, int consecutive) {
+
+		private Duration retryInterval() {
+			Duration interval = INDEX_FAILURE_RETRY_INTERVAL;
+			for (int failure = 1; failure < consecutive && interval.compareTo(INDEX_FAILURE_MAX_RETRY_INTERVAL) < 0;
+					failure++) {
+				interval = interval.multipliedBy(2);
+			}
+			return interval.compareTo(INDEX_FAILURE_MAX_RETRY_INTERVAL) < 0 ? interval : INDEX_FAILURE_MAX_RETRY_INTERVAL;
+		}
+	}
+
+	/** An index load a container write cancelled; its callers retry once. */
+	private static final class SupersededLoadException extends IllegalStateException {
+
+		private SupersededLoadException() {
+			super(INDEX_LOAD_SUPERSEDED);
+		}
+	}
+
 	/** The process-local index copy, when it was adopted, and whether the stamp entry was written to name it. */
 	private record LocalCopy(ContainerIndex index, Instant adoptedAt, boolean confirmed) {
 	}
 
-	/** One read in flight: the generation it started under, whether a write has made it stale, and its result. */
+	/**
+	 * One read in flight: the generation it started under, whether a write has made it stale (completing
+	 * {@code superseded}), and its result.
+	 */
 	private final class InFlight<V> {
 
 		private final long startGeneration;
 		private final Sinks.One<V> result = Sinks.one();
+		private final Sinks.Empty<Void> superseded = Sinks.empty();
 		private volatile boolean stale;
 
 		private InFlight(long startGeneration) {

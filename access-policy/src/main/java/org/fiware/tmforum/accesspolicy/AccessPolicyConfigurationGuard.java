@@ -24,7 +24,8 @@ import java.util.Set;
  * Fails the startup on a removed access-policy key, on a refill bound below 1, on a value that does not convert, since
  * Micronaut binds any unknown boolean string as {@code false} and the default would win silently, and on an enabled
  * feature without the token settings, without exactly one PDP endpoint, or with a PDP path or timeout every call would
- * fail on. Warns about an enabled {@code total-count: upstream}, which leaks the size of the hidden set.
+ * fail on, or an index load timeout every load would fail on. Warns about an enabled {@code total-count: upstream},
+ * which leaks the size of the hidden set.
  */
 @Slf4j
 @Context
@@ -40,6 +41,7 @@ public class AccessPolicyConfigurationGuard {
 	private static final String PDP_URL_KEY = AccessPolicyProperties.PREFIX + ".pdp.url";
 	private static final String PDP_PATH_KEY = AccessPolicyProperties.PREFIX + ".pdp.path";
 	private static final String PDP_TIMEOUT_KEY = AccessPolicyProperties.PREFIX + ".pdp.timeout";
+	private static final String INDEX_LOAD_TIMEOUT_KEY = AccessPolicyProperties.PREFIX + ".index-load-timeout";
 	private static final String TOTAL_COUNT_KEY = AccessPolicyProperties.PREFIX + ".total-count";
 	private static final String UPSTREAM_TOTAL_LOG = TOTAL_COUNT_KEY + " is upstream: every enforced list reports the "
 			+ "storage's unfiltered total and links to its last page, which tells any caller how many entities it "
@@ -63,6 +65,7 @@ public class AccessPolicyConfigurationGuard {
 			typedKey("max-concurrent-lists-per-subject", Integer.class),
 			typedKey("max-container-scan", Integer.class),
 			typedKey("decision-ttl", Duration.class),
+			Map.entry(INDEX_LOAD_TIMEOUT_KEY, Duration.class),
 			typedKey("fail-open", Boolean.class),
 			Map.entry(PDP_TIMEOUT_KEY, Duration.class),
 			typedKey("audit.enabled", Boolean.class));
@@ -105,7 +108,8 @@ public class AccessPolicyConfigurationGuard {
 			checkJwt(environment);
 			checkPdpEndpoint(environment);
 			checkPdpPath(environment);
-			checkPdpTimeout(environment);
+			checkPositive(environment, PDP_TIMEOUT_KEY);
+			checkPositive(environment, INDEX_LOAD_TIMEOUT_KEY);
 			warnUpstreamTotal(environment);
 		}
 	}
@@ -181,12 +185,12 @@ public class AccessPolicyConfigurationGuard {
 		});
 	}
 
-	// a non-positive timeout fails every call, which fail-open would turn into a silent permit-all
-	private static void checkPdpTimeout(Environment environment) {
-		environment.getProperty(PDP_TIMEOUT_KEY, String.class).ifPresent(raw -> {
+	// a non-positive timeout fails every call or index load, which fail-open would turn into a silent permit-all
+	private static void checkPositive(Environment environment, String key) {
+		environment.getProperty(key, String.class).ifPresent(raw -> {
 			Duration timeout = environment.getConversionService().convert(raw, Duration.class).orElseThrow();
 			if (timeout.isZero() || timeout.isNegative()) {
-				throw invalid(PDP_TIMEOUT_KEY, raw, "must be positive while enabled");
+				throw invalid(key, raw, "must be positive while enabled");
 			}
 		});
 	}

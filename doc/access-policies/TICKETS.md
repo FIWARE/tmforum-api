@@ -783,8 +783,9 @@ scorpio, always present on postgresql.
 * Catalog and category policies are composed in by the API, like AP-11 composed policies, and decided
   against the entity being read as `resource`. The PDP request still has no `resource.catalog` or
   `resource.category` field ([AP-09](#ap-09--bypass-owner-exemption-and-observe-mode)).
-* `EntityChangeListener`s hear about creates too, and every catalog or category write invalidates
-  the whole composition cache, so a new or changed container takes effect at once.
+* `EntityChangeListener`s hear about creates too, and every catalog or category write drops the
+  container index (and the written container's node), so a new or changed container takes effect at
+  once.
 
 **Acceptance criteria.**
 * A non-partner sees neither the preview catalog nor its categories nor its offerings, and gets `404`

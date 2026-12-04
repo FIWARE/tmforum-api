@@ -71,6 +71,9 @@ class AccessPolicyPropertiesTest {
 						AccessPolicyProperties::getMaxConcurrentListsPerSubject, 4),
 				Arguments.of("max-container-scan",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxContainerScan, 10000),
+				Arguments.of("index-load-timeout",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getIndexLoadTimeout,
+						Duration.ofSeconds(60)),
 				Arguments.of("decision-ttl",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDecisionTtl,
 						Duration.ofSeconds(60)),
@@ -143,6 +146,9 @@ class AccessPolicyPropertiesTest {
 						AccessPolicyProperties::getMaxConcurrentListsPerSubject, 2),
 				Arguments.of("max-container-scan", "50",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxContainerScan, 50),
+				Arguments.of("index-load-timeout", "3m",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getIndexLoadTimeout,
+						Duration.ofMinutes(3)),
 				Arguments.of("decision-ttl", "30s",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDecisionTtl,
 						Duration.ofSeconds(30)),
@@ -195,6 +201,7 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("total-count"), "approximate"), "total-count"),
 				Arguments.of(Map.of(key("decision-ttl"), "60"), "decision-ttl"),
 				Arguments.of(Map.of(key("pdp.timeout"), "2"), "pdp.timeout"),
+				Arguments.of(Map.of(key("index-load-timeout"), "60"), "index-load-timeout"),
 				Arguments.of(Map.of(key("decision-ttl"), 60), "decision-ttl"),
 				Arguments.of(Map.of(key("pdp.timeout"), 2), "pdp.timeout"),
 				Arguments.of(Map.of(key("fail-open"), 1), "fail-open"),
@@ -358,10 +365,14 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("zero timeout", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
 						key("pdp.timeout"), "0s")), key("pdp.timeout")),
 				Arguments.of("negative timeout", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
-						key("pdp.timeout"), "PT-1S")), key("pdp.timeout")));
+						key("pdp.timeout"), "PT-1S")), key("pdp.timeout")),
+				Arguments.of("zero index load timeout", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
+						key("index-load-timeout"), "0s")), key("index-load-timeout")),
+				Arguments.of("negative index load timeout", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
+						key("index-load-timeout"), "PT-1S")), key("index-load-timeout")));
 	}
 
-	@DisplayName("An enabled access control needs exactly one absolute http(s) PDP endpoint, a path and a positive timeout.")
+	@DisplayName("An enabled access control needs exactly one absolute http(s) PDP endpoint, a path and positive timeouts.")
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("invalidPdpEndpoints")
 	void invalidPdpEndpointFailsStartup(String name, Map<String, Object> configuration, String rejectedKey) {

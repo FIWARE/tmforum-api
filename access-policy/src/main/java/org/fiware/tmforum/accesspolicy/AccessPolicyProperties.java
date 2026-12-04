@@ -25,6 +25,7 @@ public class AccessPolicyProperties {
 	public static final int DEFAULT_MAX_CONCURRENT_LISTS = 32;
 	public static final int DEFAULT_MAX_CONCURRENT_LISTS_PER_SUBJECT = 4;
 	public static final int DEFAULT_MAX_CONTAINER_SCAN = 10000;
+	public static final Duration DEFAULT_INDEX_LOAD_TIMEOUT = Duration.ofSeconds(60);
 	public static final Duration DEFAULT_DECISION_TTL = Duration.ofSeconds(60);
 	public static final String DEFAULT_PDP_PATH = "/validate";
 	public static final Duration DEFAULT_PDP_TIMEOUT = Duration.ofSeconds(2);
@@ -86,6 +87,12 @@ public class AccessPolicyProperties {
 	 * contained entity fails closed.
 	 */
 	private int maxContainerScan = DEFAULT_MAX_CONTAINER_SCAN;
+
+	/**
+	 * How long one load of the container index may take, its scan and one read by id per container included. Past it
+	 * the load fails like a failed scan, so raise it with {@code max-container-scan} or on a slow broker.
+	 */
+	private Duration indexLoadTimeout = DEFAULT_INDEX_LOAD_TIMEOUT;
 
 	/**
 	 * How long a PDP decision is cached. A unit is mandatory.

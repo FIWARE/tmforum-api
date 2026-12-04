@@ -58,6 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -527,7 +528,10 @@ class PolicyEnforcingEntityRepositoryTest {
 		verifyNoInteractions(decisionCache);
 	}
 
-	/** Root and child policies, the child policy's verdict, fail-open, and whether the root is admitted. */
+	/**
+	 * Root and child policies, the PDP's verdict on the child's policy (on the root's own body in a uid collision),
+	 * fail-open, and whether the root is admitted.
+	 */
 	static Stream<Arguments> compositions() {
 		List<Object> nothing = List.of();
 		List<Object> own = List.of(PolicyResolverTest.policy(ROOT_UID));
@@ -540,7 +544,9 @@ class PolicyEnforcingEntityRepositoryTest {
 				Arguments.of(Named.of("own permit, restricted child", own), inherited, false, false, false),
 				Arguments.of(Named.of("own permit, permitted child", own), inherited, true, false, true),
 				Arguments.of(Named.of("uid collision, fail-closed", shared), colliding, true, false, false),
-				Arguments.of(Named.of("uid collision, fail-open", shared), colliding, true, true, true));
+				Arguments.of(Named.of("uid collision, fail-open", shared), colliding, true, true, true),
+				Arguments.of(Named.of("uid collision, fail-open, own body denies", shared), colliding, false, true,
+						false));
 	}
 
 	@ParameterizedTest(name = "{0}, child permitted {2}, fail-open {3} -> present {4}")
@@ -562,6 +568,9 @@ class PolicyEnforcingEntityRepositoryTest {
 				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS);
 		decides(ROOT_UID, true);
 		decides(CHILD_UID, childPermitted);
+		when(decisionCache.decide(eq(SHARED_UID), argThat(policy -> String.valueOf(policy).contains(SHARED_BODY)), anyString(),
+				anyString(), any(), any()))
+				.thenReturn(Mono.just(AccessDecision.policy(childPermitted, "verdict", SHARED_UID)));
 
 		Mono<PolicyResolverTest.Node> result = asSubject(CONSUMER,
 				() -> repository.get(NODE_ROOT, PolicyResolverTest.Node.class));
@@ -572,8 +581,10 @@ class PolicyEnforcingEntityRepositoryTest {
 			StepVerifier.create(result).verifyComplete();
 		}
 		verify(delegate).get(NODE_CHILD, PolicyResolverTest.Node.class);
-		// a collision fails closed or open on its own, without asking the PDP about either body
-		verify(decisionCache, never()).decide(eq(SHARED_UID), any(), any(), any(), any(), any());
+		// a collision is unreadable on its own, and the inherited body is never asked about, so it cannot replace the
+		// root's own
+		verify(decisionCache, never()).decide(eq(SHARED_UID), argThat(policy -> String.valueOf(policy).contains(COLLIDING_BODY)),
+				any(), any(), any(), any());
 	}
 
 	static Stream<Arguments> resourceTypes() {

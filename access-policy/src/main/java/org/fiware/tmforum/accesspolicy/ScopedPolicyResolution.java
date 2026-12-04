@@ -9,6 +9,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -103,7 +104,18 @@ final class ScopedPolicyResolution {
 
 	/** Validates every carried policy, collapses equal uids, fails conflicting ones, then narrows to {@code scope}. */
 	static ResolvedPolicies resolve(List<CarriedPolicy> carried, PolicyScope scope) {
-		List<Reading> readings = carried.stream().map(ScopedPolicyResolution::read).toList();
+		return resolve(carried, carried.size(), scope);
+	}
+
+	/**
+	 * {@link #resolve(List, PolicyScope)} for an entity whose own policies are the first {@code own} of {@code carried},
+	 * the rest inherited: a conflicting uid still fails, but an inherited copy never removes the entity's own body.
+	 */
+	static ResolvedPolicies resolve(List<CarriedPolicy> carried, int own, PolicyScope scope) {
+		List<Reading> readings = new ArrayList<>();
+		for (int i = 0; i < carried.size(); i++) {
+			readings.add(read(carried.get(i), i < own));
+		}
 		Map<String, List<Reading>> byUid = new HashMap<>();
 		readings.stream().filter(reading -> reading.uid() != null)
 				.forEach(reading -> byUid.computeIfAbsent(reading.uid(), uid -> new ArrayList<>()).add(reading));
@@ -127,6 +139,9 @@ final class ScopedPolicyResolution {
 				String locations = sharing.stream().map(Reading::location)
 						.collect(Collectors.joining(LOCATION_SEPARATOR));
 				unreadable.add(new UnreadablePolicy(locations, reading.uid(), CONFLICTING_UID));
+				// else a container could strip the entity's own restriction by reusing its uid, under fail-open
+				ownBody(sharing).map(owned -> narrow(owned, scope)).ifPresent(narrowed ->
+						policies.put(reading.uid(), narrowed));
 			} else if (failed != null) {
 				unreadable.add(failed.unreadable());
 			} else {
@@ -139,9 +154,19 @@ final class ScopedPolicyResolution {
 		return new ResolvedPolicies(policies, unreadable);
 	}
 
-	private static Reading read(CarriedPolicy carried) {
+	/** The entity's own reading in a conflicting group, when it holds exactly one readable body. */
+	private static Optional<Reading> ownBody(List<Reading> sharing) {
+		List<Reading> owned = sharing.stream().filter(Reading::own).toList();
+		if (owned.isEmpty() || owned.size() == sharing.size() || owned.stream().anyMatch(shared -> shared.reason() != null)
+				|| owned.stream().map(Reading::canonical).distinct().count() > 1) {
+			return Optional.empty();
+		}
+		return Optional.of(owned.getFirst());
+	}
+
+	private static Reading read(CarriedPolicy carried, boolean own) {
 		if (carried == null) {
-			return new Reading(UNKNOWN_LOCATION, null, null, null, NULL_CARRIED_POLICY);
+			return new Reading(UNKNOWN_LOCATION, null, null, null, NULL_CARRIED_POLICY, own);
 		}
 		String uid = null;
 		try {
@@ -153,11 +178,11 @@ final class ScopedPolicyResolution {
 			if (uid == null) {
 				throw new Unreadable(NO_UID);
 			}
-			return new Reading(carried.location(), policy, uid, rules(policy, bindings), null);
+			return new Reading(carried.location(), policy, uid, rules(policy, bindings), null, own);
 		} catch (Unreadable e) {
-			return new Reading(carried.location(), carried.value(), uid, null, e.getMessage());
+			return new Reading(carried.location(), carried.value(), uid, null, e.getMessage(), own);
 		} catch (RuntimeException e) {
-			return new Reading(carried.location(), carried.value(), uid, null, UNEXPECTED + e);
+			return new Reading(carried.location(), carried.value(), uid, null, UNEXPECTED + e, own);
 		}
 	}
 
@@ -356,8 +381,12 @@ final class ScopedPolicyResolution {
 		return ruled ? Collections.unmodifiableMap(narrowed) : null;
 	}
 
-	/** One carried policy after validation; {@code reason} is set when it is unreadable. */
-	private record Reading(String location, Object raw, String uid, Map<String, RuleKey> rules, String reason) {
+	/**
+	 * One carried policy after validation; {@code reason} is set when it is unreadable, {@code own} when the entity
+	 * carries it itself.
+	 */
+	private record Reading(String location, Object raw, String uid, Map<String, RuleKey> rules, String reason,
+			boolean own) {
 
 		UnreadablePolicy unreadable() {
 			return new UnreadablePolicy(location, uid, reason);

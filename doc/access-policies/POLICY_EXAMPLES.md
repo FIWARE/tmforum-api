@@ -167,11 +167,10 @@ This is byte-for-byte the shape the DSP path already uses
 top-level `accessPolicy` extension; TMF620 gives `Catalog` no characteristic array, so the catalog
 names a `@schemaLocation` whose schema admits an object `accessPolicy`. Nothing is registered at the
 PDP. Assignee-based rather than constraint-based, because the audience is enumerated rather than
-described:
+described. The body of `POST /catalog` (or of a `PATCH` on an existing catalog):
 
 ```json
 {
-  "id": "urn:ngsi-ld:catalog:partner-preview",
   "name": "Partner Preview",
   "@schemaLocation": "https://mp-operation.org/schemas/entity-access-policy.json",
   "category": [ { "id": "urn:ngsi-ld:category:preview" } ],
@@ -205,7 +204,8 @@ each time with the entity being read as `resource`. So it names no `odrl:target`
 to admit. An offering or category is in the catalog through any link, held by either side
 (`ProductOffering.category` or `Category.productOffering`, `Category.parentId` or the parent's
 `subCategory`, `Catalog.category`): an offering listed only in a category's `productOffering`
-inherits the policy too. A `Category` carries its policy the same way.
+inherits the policy too. A `Category` carries its policy the same way. Keep category trees under 8
+levels including the catalog; anything deeper is denied (permitted under `fail-open: true`).
 
 ## A visibility policy on a service specification
 

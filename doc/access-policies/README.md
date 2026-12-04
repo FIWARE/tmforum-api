@@ -86,7 +86,9 @@ with `403` before anything is written.
   header: without it the startup fails, or, if the broker ignores the header, every offering and
   category in a catalog answers `404`. See
   [ARCHITECTURE.md § Defaults and failure modes](./ARCHITECTURE.md#defaults-and-failure-modes).
-* **Catalog and category writes governed by your policies.** A catalog or category passes its
-  `accessPolicy` to every entity it lists, whoever owns that entity, and the API adds no ownership
-  check: who may write a container is up to the policies the PDP evaluates. See
+* **Restrict who may write catalogs and categories.** A catalog or category passes its
+  `accessPolicy` to every entity it lists, whoever owns that entity, and this project does not
+  authorize writes: neither the API nor its PDP calls check who may `POST` or `PATCH` a `/catalog`
+  or `/category`. Restrict those operations to trusted providers at the gateway or identity layer in
+  front of the API. See
   [ARCHITECTURE.md § How inherited policies are found](./ARCHITECTURE.md#how-inherited-policies-are-found).
