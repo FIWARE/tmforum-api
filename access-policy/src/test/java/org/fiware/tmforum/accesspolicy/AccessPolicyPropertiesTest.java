@@ -70,7 +70,7 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("max-concurrent-lists-per-subject", (Function<AccessPolicyProperties, Object>)
 						AccessPolicyProperties::getMaxConcurrentListsPerSubject, 4),
 				Arguments.of("max-container-scan",
-						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxContainerScan, 10000),
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxContainerScan, 5000),
 				Arguments.of("index-load-timeout",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getIndexLoadTimeout,
 						Duration.ofSeconds(60)),

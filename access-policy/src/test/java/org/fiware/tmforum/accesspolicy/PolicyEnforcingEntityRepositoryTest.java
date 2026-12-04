@@ -544,7 +544,8 @@ class PolicyEnforcingEntityRepositoryTest {
 				Arguments.of(Named.of("own permit, restricted child", own), inherited, false, false, false),
 				Arguments.of(Named.of("own permit, permitted child", own), inherited, true, false, true),
 				Arguments.of(Named.of("uid collision, fail-closed", shared), colliding, true, false, false),
-				Arguments.of(Named.of("uid collision, fail-open", shared), colliding, true, true, true),
+				// an inherited copy can come from any container writer, so fail-open does not lift the collision
+				Arguments.of(Named.of("uid collision, fail-open", shared), colliding, true, true, false),
 				Arguments.of(Named.of("uid collision, fail-open, own body denies", shared), colliding, false, true,
 						false));
 	}

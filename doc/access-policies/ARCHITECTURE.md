@@ -8,6 +8,7 @@
 - [Why at the storage port](#why-at-the-storage-port)
 - [The decision model](#the-decision-model)
 - [Where a provider writes a policy](#where-a-provider-writes-a-policy)
+- [How inherited policies are found](#how-inherited-policies-are-found)
 - [Components](#components)
 - [Identity: who is calling](#identity-who-is-calling)
 - [The PDP contract](#the-pdp-contract)
@@ -231,8 +232,8 @@ since the scan adds no link.
   than it, a changed count (a container created or deleted mid-scan) or a null count fails the load;
   the `ERROR` log names the type and both numbers, and for a null count `general.countHeader`.
 * **A failed load** caches nothing; every node that needed the index records an `UnreadablePolicy`,
-  so contained entities are denied (permitted under `fail-open: true`). A load fails, too, once it
-  runs longer than `access-policy.index-load-timeout` (60 s). The failure is remembered
+  so contained entities are denied, also under `fail-open: true`, since container writers can cause
+  it. A load fails, too, once it runs longer than `access-policy.index-load-timeout` (60 s). The failure is remembered
   process-locally for `INDEX_FAILURE_RETRY_INTERVAL` (5 s), doubled with each further failure in a
   row up to `INDEX_FAILURE_MAX_RETRY_INTERVAL` (60 s), so a broker too slow for the scan is not
   rescanned every 5 s: within it no load starts (an index another process stored is still served). A
@@ -249,8 +250,11 @@ lists while being `404` by id. List decisions therefore go through `PolicyResolv
 which follows the listed entity's references and those of the root's stored node, read through
 `CompositionCache.node` like a composed node (cached under the root's id, evicted by its writes). A
 failing read is an unreadable at `<id>#storedComposition`; a root deleted since the list keeps its
-listed references. The root's own carried policies and the PDP `resource` still come from the listed
-entity. A `get` uses `resolve`, since its entity was read by id.
+listed references. The stored node's policies count as the root's own, next to the listed entity's,
+so a policy in a dropped property list (two `productOfferingTerm`s) is not lost either; equal copies
+collapse. The PDP `resource` still comes from the listed entity. A storage whose
+`listsCompleteEntities()` is true (PostgreSQL) skips the read. A `get` uses `resolve`, since its
+entity was read by id.
 
 **Who may write a container.** A link held by the container needs no consent from the entity it
 names: `ReferenceValidationService` only checks that the target exists, and the API adds no
@@ -260,14 +264,16 @@ a write. Restrict catalog and category writes in front of the API (gateway, iden
 was decided for [AP-14](./TICKETS.md#ap-14--catalog-and-category-policies). What such a write can do
 follows from the evaluation: through its `accessPolicy` a container decides over every offering and
 category it lists. A denying policy hides them. A reused `odrl:uid` with another body
-(`CONFLICTING_UID`) makes them unreadable, which hides them under `fail-open: false` and permits them
-under `fail-open: true`; an entity's own body under that uid is still evaluated, so the collision
-cannot strip the entity's own restriction. Under `default-decision: deny` a permitting policy
-exposes an offering that carries no policy of its own, since an inherited policy replaces the
-default. Every catalog or category write also makes every process rebuild the index, and more than
-`max-container-scan` containers make the index unreadable, which denies every contained entity, or
-permits it under `fail-open: true`. Every deployment should therefore restrict catalog and category
-writes at the gateway.
+(`CONFLICTING_UID`) makes them unreadable, which hides them; an entity's own body under that uid is
+still evaluated. Under `default-decision: deny` a permitting policy exposes an offering that carries
+no policy of its own, since an inherited policy replaces the default. Every catalog or category
+write also makes every process rebuild the index, and more than `max-container-scan` containers, or
+container writes faster than a scan, make the index unreadable, which denies every contained entity.
+Because container writers can cause them, these unreadables are fail-closed: a failed or over-limit
+index, a uid collision that involves an inherited copy, and a depth overrun through a container deny
+even under `fail-open: true` (`UnreadablePolicy.failClosed`), so `fail-open` never lets a container
+write lift a restriction. Every deployment should therefore restrict catalog and category writes at
+the gateway.
 
 
 ## Components
@@ -668,17 +674,20 @@ one's decision.
 **Cost.** A cold index costs `max(1, ceil(catalogs / max-window)) + max(1, ceil(categories / max-window))`
 `findEntities` calls per process and TTL, whatever the page size, the decision concurrency (concurrent
 misses share one load) or the write traffic on other types. A rebuild also reads every container
-once by id (`catalogs + categories` `get`s, at most `max-container-scan`, 16 in flight) and writes as
-many node entries; the walk then reads no container itself. Seeding puts every container's node
-into the cache, so its `maximumSize` (10000 in the in-memory profiles) should exceed the container
-count. At the default limit of 10000, a rebuild is 625 rounds of 16 `get`s, which fits the default
-`index-load-timeout` (60 s) while a `get` takes under about 90 ms; raise the timeout with the limit
-or on a slower broker. A list decision also
+once by id (`catalogs + categories` `get`s, at most `max-container-scan`,
+`PolicyResolver.CONTAINER_READ_CONCURRENCY` in flight) and writes as many node entries; the walk then
+reads no container itself. Seeding puts every container's node into the cache, so its `maximumSize`
+(10000 in the in-memory profiles, twice the default `max-container-scan`) should stay well above the
+container count. At the default limit of 5000 and 16 `get`s in flight, a rebuild is about 313 rounds,
+which fits the default `index-load-timeout` (60 s) while a `get` takes under about 190 ms; raise the
+timeout with the limit or on a slower broker. A list decision on an NGSI-LD broker also
 reads its root's stored node, one `get` per listed governed entity not yet cached (a catalog or
-category root waits for the index instead, which seeded its node). Only Orion-LD needs that read
-(`MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY`), but Scorpio and PostgreSQL pay it too: one NGSI-LD adapter
-serves both brokers and cannot tell which one answers, and guessing wrong would fail open. With
-`total-count: exact` a cold list can read up to `max-scan` such nodes. A catalog or category write
+category root waits for the index instead, which seeded its node), and counts that node's policies as
+the root's own. Only Orion-LD needs that read (`MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY`), but Scorpio
+pays it too: one NGSI-LD adapter serves both brokers and cannot tell which one answers, and guessing
+wrong would fail open. PostgreSQL skips it, because its adapter lists complete entities
+(`EntityReadRepository.listsCompleteEntities()`). With `total-count: exact` a cold list can read up to
+`max-scan` such nodes. A catalog or category write
 keeps them, since it drops only the index and the written container's node. Counted in
 `ContainerQueryCountTest` for a page of 100 offerings in 3 categories of 1 catalog, with the storage
 answering asynchronously: cold, 2 index `findEntities`, 4 container `get`s and 100 root `get`s on top
@@ -687,28 +696,30 @@ decision and no index read; after a category update through the decorator, 2 + 4
 `get`.
 While the index cannot load, a process makes at most one attempt per retry interval (5 s, doubling
 with each further failure up to 60 s).
-A deployment with many containers and frequent container writes should lower `max-container-scan`,
-so it fails closed visibly instead of rebuilding constantly.
+A deployment with many containers and frequent container writes can lower `max-container-scan` to
+stop constant rebuilds: past the limit every contained offering and category is denied, also under
+`fail-open: true` (see [Defaults and failure modes](#defaults-and-failure-modes)).
 ## Defaults and failure modes
 
 | Setting | Default | Why |
 |---|---|---|
 | `enabled` | `false` | the feature is opt-in and its beans do not exist when off |
 | `default-decision` | `allow` | an entity no policy governs behaves as it does today; a deployment with no policies makes zero PDP calls |
-| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, both permit |
+| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, both permit, except the unreadables a catalog or category write can cause (see the failure-mode table) |
 | `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls, including the count `total-count: exact` computes on every page. A page that cannot be filled within it answers `400` instead of a short page, so raise it if clients page deep into large governed collections |
 | `max-concurrent-lists` | `32` | bounds the decided lists in flight across all requests, so list work is at most about this × `max-scan`. One more answers `503` instead of queueing in `enforce`; `observe` returns its page undecided |
 | `max-concurrent-lists-per-subject` | `4` | bounds the decided lists in flight per identity, anonymous callers per client address, so one caller cannot take every slot of `max-concurrent-lists` |
 | `overfetch-factor` | `4` | each storage window is the remaining work × this, so a collection where most entities are hidden needs fewer round trips; higher values read more entities per request (still bounded by `max-scan`) |
 | `max-window` | `1000` | the largest page one storage call asks for. Orion-LD and Scorpio reject a `limit` above 1000, so keep it at or below that on a broker; PostgreSQL has no cap and can take more. Never applied below the client's `limit` |
 | `mode` | `enforce` | `observe` asks the PDP as `enforce` does for reads by id; for a list, only over the one page it returns (see [Scan budget and load bound](#scan-budget-and-load-bound-enforce-mode)), logs each would-be drop at `INFO` and filters nothing — how to measure a policy's impact before it bites |
-| `max-container-scan` | `10000` | the most catalogs and categories the container index may scan. More fail the index load, and every offering and category in a container then fails closed (`404`); the `ERROR` log names this property. Lower it where many containers meet frequent container writes. Raising it? Raise `micronaut.caches.policy-compositions.maximumSize` (in-memory profiles) above the number of catalogs plus categories, with room for the other governed entities, and `index-load-timeout` with it |
-| `index-load-timeout` | `60s` | how long one container index load may take, its scan and one `get` per container included. A slower load fails like a failed scan, so every offering and category in a container is denied (permitted with `fail-open: true`) until a load succeeds. The default fits 10000 containers at about 90 ms per `get` (16 in flight); raise it with `max-container-scan` or on a slow broker. Must be positive |
+| `max-container-scan` | `5000` | the most catalogs and categories the container index may scan. More fail the index load, and every offering and category in a container is then denied (`404`), also under `fail-open: true`; the `ERROR` log names this property. Lower it where many containers meet frequent container writes. Raising it? Raise `micronaut.caches.policy-compositions.maximumSize` (in-memory profiles) above the number of catalogs plus categories, with room for the other governed entities, and `index-load-timeout` with it |
+| `index-load-timeout` | `60s` | how long one container index load may take, its scan and one `get` per container included. A slower load fails like a failed scan, so every offering and category in a container is denied (also under `fail-open: true`) until a load succeeds; the `ERROR` log names this property. The default fits 5000 containers at about 190 ms per `get` (`CONTAINER_READ_CONCURRENCY`, 16, in flight); raise it with `max-container-scan` or on a slow broker. Must be positive |
 | `total-count` | `exact` | What an enforced list of a governed type reports as its total. `exact`: the permitted count, so `X-Total-Count`, `last` and `206` are correct. To get it, **every page reads and decides the whole match set, up to `max-scan` entities**, so list latency grows with the collection, not with `limit`, and a PDP outage while counting fails the request with `503` (unless `fail-open` is set) even when the page was already full. It reports no total, as `omit` does, when the storage reports none, reports more than `max-scan`, or the collection grows past `max-scan` while it is counted. `omit`: no `X-Total-Count`, no `last`, always `200`, and each page reads only what it needs. Choose it when list latency matters more than a total. `upstream`: the storage's unfiltered total, which leaks the size of the hidden set, so an enabled deployment logs a `WARN` at startup. A page at or past the total answers `206` under `exact` and `upstream`, and `200` under `omit`. See *`X-Total-Count`* above. |
 
 With `enabled: true` on an NGSI-LD broker, `general.countHeader` must be set, and the broker must
 send that header: the container index checks every scan against the reported `totalCount`, and
-without it the index never loads, so every offering and category in a container would answer `404`.
+without it the index never loads, so every offering and category in a container would answer `404`
+(also under `fail-open: true`).
 `AccessPolicyCountHeaderGuard` (in `common`) fails the startup when the property is unset or blank.
 A broker that ignores the header is caught at read time by the index's null-count check. The
 PostgreSQL adapter always reports a total and needs nothing.
@@ -731,11 +742,13 @@ Failure modes that are not settings:
 | a governed entity cannot be rendered for the PDP (no `PolicyResourceView` for its type, or the view or mapper throws) | **deny**, whatever `fail-open` is; the PDP is not called | `ENTITY_UNRENDERABLE` |
 | a list page cannot be filled within `max-scan` storage entities and the match set continues | `400`, `ErrorDetails` asks the caller to narrow the filter or use a smaller offset or limit and does not name the budget; `WARN` log names path, offset, limit, budget | — |
 | more than `max-concurrent-lists`, or `max-concurrent-lists-per-subject` for one identity (or one anonymous client address), decided lists in flight | `503` with `Retry-After`; `WARN` log names the cap to raise | — |
-| the catalog/category container index cannot be loaded: more than `max-container-scan` catalogs and categories, a scan whose pages disagree with the broker's total count (also caused by a catalog or category created or deleted during the scan), or a storage error | every offering and category that a catalog or category could list is denied, or permitted with `fail-open: true`; catalogs themselves are unaffected. The `ERROR` log starts with *The container index cannot be loaded*, names the cause and what to change. A load running longer than `index-load-timeout` fails too. The load is retried after 5 s, doubling with each further failure up to 60 s, or at once after a catalog or category write | `UNREADABLE_POLICY` |
-| an offering or category sits more than `MAX_COMPOSITION_DEPTH` (8) hops below a catalog along its shortest path, counting each parent category and the catalog | the levels past the limit add an unreadable policy, so the entity is denied (permitted with `fail-open: true`) | `UNREADABLE_POLICY` |
+| the catalog/category container index cannot be loaded: more than `max-container-scan` catalogs and categories, a scan whose pages disagree with the broker's total count (also caused by a catalog or category created or deleted during the scan), or a storage error | every offering and category that a catalog or category could list is **denied**, whatever `fail-open` is; catalogs themselves are unaffected. The `ERROR` log starts with *The container index cannot be loaded*, names the cause and what to change. A load running longer than `index-load-timeout` fails too, with an `ERROR` of the same start that names that property. The load is retried after 5 s, doubling with each further failure up to 60 s, or at once after a catalog or category write | `UNREADABLE_POLICY` |
+| an offering or category sits more than `MAX_COMPOSITION_DEPTH` (8) hops below a catalog along its shortest path: an offering may sit at most 7 category levels below its catalog (8 links, counting the one to the catalog) | the levels past the limit add an unreadable policy, so the entity is **denied**, whatever `fail-open` is | `UNREADABLE_POLICY` |
+| different policies share an `odrl:uid`, and at least one of them is inherited | the entity is **denied**, whatever `fail-open` is; its own body under that uid is still evaluated. A collision among the entity's own policies is denied, or permitted with `fail-open: true` | `UNREADABLE_POLICY` |
 
-An unrenderable entity is a code defect, not an operator's policy, so `fail-open` does not apply to
-it; its own source keeps the audit from reporting a broken policy when the policy is fine.
+An unrenderable entity is a code defect, and the container-derived unreadables above are open to
+anyone who can write a catalog or category, not an operator's policy, so `fail-open` does not apply to
+them. An unrenderable entity's own source keeps the audit from reporting a broken policy when the policy is fine.
 
 Composed reads: a composed entity the delegate reports **missing** carries no restriction and adds
 nothing (one `WARN` naming the referring id and the reference). One it **cannot read** (a delegate
@@ -774,7 +787,7 @@ access-policy:
   max-scan: 2000                # storage entities one list request may read; a page needing more answers 400
   overfetch-factor: 4           # window = remaining work × this, so sparse collections need fewer round trips
   max-window: 1000              # largest storage page; Orion-LD and Scorpio reject a limit above 1000, PostgreSQL has no cap
-  max-container-scan: 10000     # catalogs + categories the container index may scan; more fails closed
+  max-container-scan: 5000      # catalogs + categories the container index may scan; more denies contained entities
   index-load-timeout: 60s       # one container index load; raise it with max-container-scan
   max-concurrent-lists: 32      # decided lists in flight process-wide; one more answers 503
   max-concurrent-lists-per-subject: 4  # decided lists in flight per identity, anonymous counting as one

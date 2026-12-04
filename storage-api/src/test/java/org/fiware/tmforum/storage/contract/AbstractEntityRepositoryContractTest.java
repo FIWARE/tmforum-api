@@ -44,6 +44,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -412,6 +413,8 @@ public abstract class AbstractEntityRepositoryContractTest<T, O> {
         assertEquals(1, page.items().size(), "The id filter lists the created entity only.");
         Map<String, List<?>> listed = references.references(page.items().getFirst());
         if (knownDeviations().contains(KnownDeviation.MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY)) {
+            assertFalse(repository().listsCompleteEntities(),
+                    "An adapter that drops lists from listed entities must not claim to list complete ones.");
             Map<String, List<?>> shortLists = new HashMap<>(written);
             shortLists.values().removeIf(list -> list.size() > 1);
             assertSameReferences(shortLists, listed,

@@ -81,6 +81,7 @@ class PolicyResolverContainerTest {
 	private static final String OTHER_BODY = "body-two";
 	private static final String PAGE_FAILURE = "broker down";
 	private static final String MAX_CONTAINER_SCAN = "access-policy.max-container-scan";
+	private static final String LEVEL_PREFIX = "level-";
 
 	private final Map<String, Object> store = new LinkedHashMap<>();
 	private final Map<Object, Object> cached = new HashMap<>();
@@ -165,7 +166,9 @@ class PolicyResolverContainerTest {
 
 	private static boolean containersUnreadable(ResolvedPolicies resolved) {
 		return resolved.unreadable().stream()
-				.anyMatch(unreadable -> unreadable.reason().startsWith(PolicyResolver.CONTAINERS_UNREADABLE));
+				// container writers can fail the index, so its failure must deny under fail-open too
+				.anyMatch(unreadable -> unreadable.reason().startsWith(PolicyResolver.CONTAINERS_UNREADABLE)
+						&& unreadable.failClosed());
 	}
 
 	private static Offering offering(List<Object> policies, String... categories) {
@@ -533,5 +536,43 @@ class PolicyResolverContainerTest {
 
 		assertEquals(Set.of(CHILD_UID, CATALOG_UID), uids(resolved));
 		assertEquals(List.of(), resolved.unreadable());
+	}
+
+	@Test
+	void aCategoryChainPastTheDepthLimitDeniesEvenUnderFailOpen() {
+		int levels = PolicyResolver.MAX_COMPOSITION_DEPTH + 1;
+		for (int level = 1; level <= levels; level++) {
+			String parent = level == levels ? null : categoryId(LEVEL_PREFIX + (level + 1));
+			stored(category(categoryId(LEVEL_PREFIX + level), PARENT_UID + level, parent, List.of(), List.of()));
+		}
+
+		ResolvedPolicies resolved = resolve(offering(List.of(), categoryId(LEVEL_PREFIX + 1)));
+
+		assertEquals(PolicyResolver.MAX_COMPOSITION_DEPTH, uids(resolved).size(), uids(resolved).toString());
+		assertEquals(List.of(true), resolved.unreadable().stream()
+				.filter(unreadable -> PolicyResolver.TOO_DEEP.equals(unreadable.reason()))
+				.map(UnreadablePolicy::failClosed).toList(), resolved.unreadable().toString());
+	}
+
+	@Test
+	void aListedRootsStoredPoliciesCountAsItsOwn() {
+		// Orion-LD lists the offering without a property list of two or more elements, its policy among them
+		stored(offering(List.of(policy(OFFERING_UID))));
+
+		ResolvedPolicies resolved = resolveListed(offering(List.of()));
+
+		assertEquals(Set.of(OFFERING_UID), uids(resolved));
+		assertEquals(List.of(), resolved.unreadable());
+	}
+
+	@Test
+	void aStorageListingCompleteEntitiesSkipsTheListedRootsStoredNode() {
+		storeOfferingInTwoCategories();
+		when(delegate.listsCompleteEntities()).thenReturn(true);
+
+		ResolvedPolicies resolved = resolveListed(offering(List.of(), CHILD, OTHER_CATEGORY));
+
+		assertEquals(Set.of(CHILD_UID, OTHER_CATEGORY_UID, CATALOG_UID), uids(resolved));
+		assertEquals(0, gets(OFFERING), "The listed entity is already complete.");
 	}
 }

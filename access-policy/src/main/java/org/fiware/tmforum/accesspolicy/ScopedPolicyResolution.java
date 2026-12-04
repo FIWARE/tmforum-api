@@ -138,7 +138,10 @@ final class ScopedPolicyResolution {
 			if (sharing.stream().map(Reading::canonical).distinct().count() > 1) {
 				String locations = sharing.stream().map(Reading::location)
 						.collect(Collectors.joining(LOCATION_SEPARATOR));
-				unreadable.add(new UnreadablePolicy(locations, reading.uid(), CONFLICTING_UID));
+				// an inherited copy may come from any container writer, who must not be able to lift a restriction
+				// through fail-open
+				unreadable.add(new UnreadablePolicy(locations, reading.uid(), CONFLICTING_UID,
+						!sharing.stream().allMatch(Reading::own)));
 				// else a container could strip the entity's own restriction by reusing its uid, under fail-open
 				ownBody(sharing).map(owned -> narrow(owned, scope)).ifPresent(narrowed ->
 						policies.put(reading.uid(), narrowed));

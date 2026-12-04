@@ -32,6 +32,31 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ScopedPolicyResolutionTest {
 
+	private static final String COLLIDING_UID = "urn:policy:colliding";
+	private static final String FIRST_LOCATION = "first";
+	private static final String SECOND_LOCATION = "second";
+
+	/** How many of two colliding copies are the entity's own, and whether the collision ignores fail-open. */
+	static Stream<Arguments> collidingOwnership() {
+		return Stream.of(
+				Arguments.of("both own", 2, false),
+				Arguments.of("own and inherited", 1, true),
+				Arguments.of("both inherited", 0, true));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("collidingOwnership")
+	void aUidCollisionWithAnInheritedCopyDeniesEvenUnderFailOpen(String name, int own, boolean failClosed) {
+		List<CarriedPolicy> carried = List.of(
+				new CarriedPolicy(FIRST_LOCATION, PolicyResolverTest.policy(COLLIDING_UID, "one")),
+				new CarriedPolicy(SECOND_LOCATION, PolicyResolverTest.policy(COLLIDING_UID, "two")));
+
+		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(carried, own, CATALOG);
+
+		assertEquals(List.of(failClosed), resolved.unreadable().stream().map(UnreadablePolicy::failClosed).toList());
+		assertEquals(!failClosed, resolved.unreadable().getFirst().decision(true).permitted());
+	}
+
 	private static final String UID = "https://mp-operation.org/policy/offering/k8s-eu/access";
 	private static final String OTHER_UID = "https://mp-operation.org/policy/offering/k8s-eu/contract";
 	private static final String LOCATION = "productOfferingTerm[0].accessPolicy";

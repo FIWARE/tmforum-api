@@ -28,14 +28,9 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * The {@value #CACHE_NAME} cache of {@link PolicyResolver}'s walk: one {@link CompositionNode} per composed entity id
- * and the {@link ContainerIndex}, bounded by {@code decision-ttl}. Eager, so a deployment without the cache fails at
- * startup. Every cache failure is logged and treated as a miss, never as an error; a failed stamp read, or a missing
- * stamp this process failed to write, keeps the local index copy instead, for at most {@code decision-ttl} after it
- * was adopted. Concurrent misses of one key share one load, so a process scans at most once at a time. As an
- * {@link EntityChangeListener} it evicts what a write this process commits can make stale (see {@link #evict(String)}),
- * and a load that overlaps such a write is not stored (an index scan is cancelled and its callers retry once); a write
- * in another process is only seen through a shared Redis, else after the TTL.
+ * The {@value #CACHE_NAME} cache of {@link PolicyResolver}'s walk: one {@link CompositionNode} per entity id plus the
+ * {@link ContainerIndex}, with single-flight loads that a write this process commits keeps from storing stale values.
+ * A cache failure is a miss, never an error; ARCHITECTURE.md § Caching describes the index's stamp and local copy.
  */
 @Slf4j
 @Context
@@ -51,13 +46,18 @@ public class CompositionCache implements EntityChangeListener {
 	static final Duration INDEX_FAILURE_RETRY_INTERVAL = Duration.ofSeconds(5);
 	static final Duration INDEX_FAILURE_MAX_RETRY_INTERVAL = Duration.ofSeconds(60);
 	static final String INDEX_RECENTLY_FAILED = "the container index failed to load less than %s ago";
+	// the index's own timeout, logged like a failed load, since it is one
+	static final String INDEX_TIMED_OUT = "The container index cannot be loaded: its load took longer than {} "
+			+ "(access-policy.index-load-timeout), so every entity a catalog or category can list resolves as unreadable "
+			+ "(denied, also under fail-open). Raise access-policy.index-load-timeout, or lower "
+			+ "access-policy.max-container-scan, or check the broker's latency";
+	private static final String NODE_TIMED_OUT = "Reading {} took longer than {}; its callers resolve as unreadable "
+			+ "(denied, or permitted under fail-open)";
 	static final String INDEX_LOAD_SUPERSEDED = "a catalog or category write superseded the container index load";
 	// ends a node read in flight that never terminates (a hung storage or cache call), so its key does not stay wedged;
 	// an index read has its own, configurable bound and counts as a failed load when it times out
 	static final Duration LOAD_TIMEOUT = Duration.ofSeconds(60);
 	private static final String NO_CACHE_CONFIGURED = "No cache configured for name: ";
-	// bounds the node puts that seed a freshly scanned index's containers
-	private static final int SEED_CONCURRENCY = 16;
 
 	private final AsyncCache<?> cache;
 	private final PolicyCarriers policyCarriers;
@@ -103,16 +103,12 @@ public class CompositionCache implements EntityChangeListener {
 		// a timed-out node read is retried by the next read, like a failed one
 		return singleFlight(id, entry -> cached(id, CompositionNode.class).switchIfEmpty(Mono.defer(
 						() -> load.flatMap(node -> guardedPut(entry, id, node).thenReturn(node)))),
-				loadTimeout, entry -> {
-				});
+				loadTimeout, entry -> log.warn(NODE_TIMED_OUT, id, loadTimeout));
 	}
 
 	/**
-	 * The cached container index, else {@code load}'s, which is stored like a node after its containers' nodes, so a
-	 * caller holding the index finds them cached. A warm read costs one read of the small stamp entry; when that read
-	 * fails, the local copy is served while younger than {@code decision-ttl}. Within
-	 * the retry interval of a failed load no load starts: it errors unless another process stored an index meanwhile. A
-	 * caller whose scan a container write cancelled retries once, so a write during the scan does not fail it.
+	 * The cached container index, else {@code load}'s, stored after its containers' nodes. Errors, without loading,
+	 * within the retry interval of a failed load; a load a container write cancels is retried once.
 	 */
 	public Mono<ContainerIndex> index(Mono<ScannedIndex> load) {
 		return indexOnce(load).onErrorResume(SupersededLoadException.class, superseded -> indexOnce(load));
@@ -121,7 +117,10 @@ public class CompositionCache implements EntityChangeListener {
 	private Mono<ContainerIndex> indexOnce(Mono<ScannedIndex> load) {
 		return cachedStamp().flatMap(stamp -> localMatching(stamp).map(Mono::just)
 				.orElseGet(() -> singleFlight(CONTAINER_INDEX_KEY, entry -> readIndex(entry, load),
-						indexLoadTimeout, this::rememberFailure)));
+						indexLoadTimeout, entry -> {
+							log.error(INDEX_TIMED_OUT, indexLoadTimeout);
+							rememberFailure(entry);
+						})));
 	}
 
 	/**
@@ -202,7 +201,8 @@ public class CompositionCache implements EntityChangeListener {
 	private Mono<Void> storeIndex(InFlight<ContainerIndex> entry, ScannedIndex scanned) {
 		ContainerIndex index = scanned.index();
 		return Flux.fromIterable(scanned.containers().entrySet())
-				.flatMap(container -> guardedPut(entry, container.getKey(), container.getValue()), SEED_CONCURRENCY)
+				.flatMap(container -> guardedPut(entry, container.getKey(), container.getValue()),
+						PolicyResolver.CONTAINER_READ_CONCURRENCY)
 				.then(guardedPut(entry, CONTAINER_INDEX_KEY, index))
 				.flatMap(stored -> stored
 						? guardedPut(entry, CONTAINER_INDEX_STAMP_KEY, index.stamp())
@@ -283,8 +283,8 @@ public class CompositionCache implements EntityChangeListener {
 	/**
 	 * Joins the read of {@code key} in flight, or starts one running {@code sequence}. The entry stays until the
 	 * sequence, its store included, has terminated, so no later read loads while a result is on its way into the cache.
-	 * A sequence still running after {@code timeout} errors, so its callers get no value, {@code onTimeout} runs and
-	 * the next read loads.
+	 * A sequence still running after {@code timeout} errors, so its callers get no value, {@code onTimeout} runs (and
+	 * logs) and the next read loads.
 	 */
 	@SuppressWarnings("unchecked")
 	private <V> Mono<V> singleFlight(String key, Function<InFlight<V>, Mono<V>> sequence, Duration timeout,
@@ -298,11 +298,8 @@ public class CompositionCache implements EntityChangeListener {
 					entry = created;
 					created.start(Mono.defer(() -> sequence.apply(created))
 							.timeout(timeout)
-							.doOnError(TimeoutException.class, error -> {
-								log.warn("Reading {} took longer than {}; its callers resolve as unreadable (denied, or "
-										+ "permitted under fail-open)", key, timeout);
-								onTimeout.accept(created);
-							}), () -> inFlight.remove(key, created));
+							.doOnError(TimeoutException.class, error -> onTimeout.accept(created)),
+							() -> inFlight.remove(key, created));
 				}
 			}
 			return entry.result.asMono();

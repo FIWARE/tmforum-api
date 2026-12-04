@@ -117,6 +117,12 @@ public class PostgresEntityRepository implements EntityRepository {
                         String.format("Was not able to read %s.", id), failure));
     }
 
+    // a listed row is the same JSON document get reads
+    @Override
+    public boolean listsCompleteEntities() {
+        return true;
+    }
+
     @Override
     public <T> Mono<PagedResult<T>> findEntities(Integer offset, Integer limit, Class<T> entityClass,
                                                  EntityQuery query, String ids, String types) {

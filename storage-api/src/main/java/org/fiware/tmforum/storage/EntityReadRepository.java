@@ -40,6 +40,14 @@ public interface EntityReadRepository {
                                           EntityQuery query, String ids, String types);
 
     /**
+     * True when every entity {@code findEntities*} returns is as complete as {@code get} reads it. False by default,
+     * because Orion-LD leaves a list of two or more elements out of a query's entities.
+     */
+    default boolean listsCompleteEntities() {
+        return false;
+    }
+
+    /**
      * Entities of {@code entityType} matching {@code query}; the full overload without ids.
      */
     default <T> Mono<PagedResult<T>> findEntities(Integer offset, Integer limit, String entityType,

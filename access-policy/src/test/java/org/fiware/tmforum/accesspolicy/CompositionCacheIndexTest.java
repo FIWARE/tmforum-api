@@ -1,11 +1,16 @@
 package org.fiware.tmforum.accesspolicy;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micronaut.cache.AsyncCache;
 import io.micronaut.cache.CacheManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.slf4j.LoggerFactory;
 import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
@@ -551,21 +556,34 @@ class CompositionCacheIndexTest {
 		}
 	}
 
+	/** The read, whether it is retried only after the failure interval, and the level and text of its timeout log. */
 	static Stream<Arguments> hungLoads() {
-		return Stream.of(Arguments.of(INDEX_READ, true), Arguments.of(NODE_READ, false));
+		return Stream.of(Arguments.of(INDEX_READ, true, Level.ERROR, "access-policy.index-load-timeout"),
+				Arguments.of(NODE_READ, false, Level.WARN, "took longer than"));
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("hungLoads")
-	void aHungLoadTimesOutAndFreesItsKey(CachedRead read, boolean retriedAfterTheInterval) {
+	void aHungLoadTimesOutAndFreesItsKey(CachedRead read, boolean retriedAfterTheInterval, Level logLevel,
+			String logText) {
 		CompositionCache timed = TestCaches.compositionCache(cacheManager, clock, SHORT_LOAD_TIMEOUT);
 		Sinks.One<Object> never = Sinks.one();
-		List<CompletableFuture<Object>> callers = Stream.generate(() -> start(timed, read, never.asMono()))
-				.limit(CALLERS)
-				.toList();
-
-		callers.forEach(caller -> assertInstanceOf(TimeoutException.class,
-				assertThrows(CompletionException.class, caller::join).getCause()));
+		Logger logger = (Logger) LoggerFactory.getLogger(CompositionCache.class);
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		logger.addAppender(appender);
+		List<CompletableFuture<Object>> callers;
+		try {
+			callers = Stream.generate(() -> start(timed, read, never.asMono())).limit(CALLERS).toList();
+			callers.forEach(caller -> assertInstanceOf(TimeoutException.class,
+					assertThrows(CompletionException.class, caller::join).getCause()));
+		} finally {
+			logger.detachAppender(appender);
+		}
+		// one log per timed-out load, naming what to change
+		assertEquals(List.of(logLevel), appender.list.stream().map(ILoggingEvent::getLevel).toList());
+		assertTrue(appender.list.getFirst().getFormattedMessage().contains(logText),
+				appender.list.getFirst().getFormattedMessage());
 		assertEquals(1, loads.get());
 		assertTrue(store.isEmpty(), store.toString());
 

@@ -277,13 +277,14 @@ class PolicyResolverTest {
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("collisions")
-	void aUidCollisionAcrossEntitiesFailsClosedKeepsOnlyTheRootsBodyAndIsLogged(String name, Node root,
+	void aUidCollisionAcrossEntitiesDeniesEvenUnderFailOpenKeepsOnlyTheRootsBodyAndIsLogged(String name, Node root,
 			List<Node> stored, String locations, Set<String> kept) {
 		ResolvedPolicies resolved = resolve(root, stored);
 
 		assertEquals(kept, resolved.policies().keySet());
 		assertFalse(resolved.policies().toString().contains(OTHER_BODY), resolved.policies().toString());
-		assertEquals(List.of(new UnreadablePolicy(locations, SHARED_UID, ScopedPolicyResolution.CONFLICTING_UID)),
+		assertEquals(List.of(new UnreadablePolicy(locations, SHARED_UID, ScopedPolicyResolution.CONFLICTING_UID,
+						true)),
 				resolved.unreadable());
 		List<String> errors = logged(Level.ERROR);
 		assertEquals(1, errors.size(), errors.toString());

@@ -84,7 +84,7 @@ with `403` before anything is written.
 * **On Orion-LD or Scorpio, the broker's result count.** Every module ships
   `general.countHeader: NGSILD-Results-Count`. Keep it set, and make sure your broker returns that
   header: without it the startup fails, or, if the broker ignores the header, every offering and
-  category in a catalog answers `404`. See
+  category in a catalog answers `404`, also under `fail-open: true`. See
   [ARCHITECTURE.md § Defaults and failure modes](./ARCHITECTURE.md#defaults-and-failure-modes).
 * **Restrict who may write catalogs and categories.** A catalog or category passes its
   `accessPolicy` to every entity it lists, whoever owns that entity, and this project does not

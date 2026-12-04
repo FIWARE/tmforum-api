@@ -204,8 +204,9 @@ each time with the entity being read as `resource`. So it names no `odrl:target`
 to admit. An offering or category is in the catalog through any link, held by either side
 (`ProductOffering.category` or `Category.productOffering`, `Category.parentId` or the parent's
 `subCategory`, `Catalog.category`): an offering listed only in a category's `productOffering`
-inherits the policy too. A `Category` carries its policy the same way. Keep category trees under 8
-levels including the catalog; anything deeper is denied (permitted under `fail-open: true`).
+inherits the policy too. A `Category` carries its policy the same way. An offering may sit at
+most 7 category levels below its catalog (8 links, counting the one to the catalog); anything deeper
+is denied, also under `fail-open: true`.
 
 ## A visibility policy on a service specification
 

@@ -24,7 +24,7 @@ public class AccessPolicyProperties {
 	public static final int DEFAULT_MAX_WINDOW = 1000;
 	public static final int DEFAULT_MAX_CONCURRENT_LISTS = 32;
 	public static final int DEFAULT_MAX_CONCURRENT_LISTS_PER_SUBJECT = 4;
-	public static final int DEFAULT_MAX_CONTAINER_SCAN = 10000;
+	public static final int DEFAULT_MAX_CONTAINER_SCAN = 5000;
 	public static final Duration DEFAULT_INDEX_LOAD_TIMEOUT = Duration.ofSeconds(60);
 	public static final Duration DEFAULT_DECISION_TTL = Duration.ofSeconds(60);
 	public static final String DEFAULT_PDP_PATH = "/validate";

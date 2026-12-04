@@ -49,10 +49,11 @@ public class PolicyResolver {
 	static final String NO_INDEX = "the container index completed empty";
 	// uid and locations only, never the policy body
 	static final String UID_COLLISION = "Different policies share odrl:uid {} at {}; the entity is unreadable (denied, "
-			+ "or permitted under fail-open), and only its own body under that uid, if any, is still evaluated";
+			+ "and permitted under fail-open only when every copy is its own), and only its own body under that uid, if "
+			+ "any, is still evaluated";
 	static final String MISSING_COMPOSED = "Entity {} is composed of {}, which does not exist; it adds no policy";
 	static final String INDEX_FAILED = "The container index cannot be loaded, so every entity a catalog or category "
-			+ "can list resolves as unreadable (denied, or permitted under fail-open); retried after "
+			+ "can list resolves as unreadable (denied, also under fail-open); retried after "
 			+ CompositionCache.INDEX_FAILURE_RETRY_INTERVAL.toSeconds() + " s, doubling with each further failure up to "
 			+ CompositionCache.INDEX_FAILURE_MAX_RETRY_INTERVAL.toSeconds()
 			+ " s, or after the next catalog or category write: {}";
@@ -73,7 +74,7 @@ public class PolicyResolver {
 	static final String NO_CONTAINER_ID = "a scanned %s has no usable id: %s";
 	private static final int FIRST_OFFSET = 0;
 	// bounds the reads by id that follow a scan; the scan itself stays one page at a time
-	private static final int CONTAINER_READ_CONCURRENCY = 16;
+	static final int CONTAINER_READ_CONCURRENCY = 16;
 	private static final String TYPE_SEPARATOR = ",";
 
 	private final EntityRepository delegate;
@@ -104,8 +105,8 @@ public class PolicyResolver {
 
 	/**
 	 * {@link #resolve} for an entity a list returned, which may lack a relationship list of two or more elements
-	 * ({@code KnownDeviation.MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY}): the root's composition also comes from its stored
-	 * node, cached like a composed one, so a dropped list cannot hide a composed entity's policy.
+	 * ({@code KnownDeviation.MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY}): the root's policies and composition also come
+	 * from its stored node, cached like a composed one, unless the storage lists complete entities.
 	 */
 	public Mono<ResolvedPolicies> resolveListed(Object entity, URI id, PolicyScope scope) {
 		return resolve(entity, id, scope, true);
@@ -124,8 +125,9 @@ public class PolicyResolver {
 					.cache(), root.carried().size());
 			walk.carried.addAll(root.carried());
 			walk.unreadable.addAll(root.unreadable());
-			Mono<List<ComposedReference>> composedOf = listed
-					? storedComposition(walk, new ComposedReference(walk.rootId, entity.getClass()), root.composedOf())
+			// a storage that lists complete entities lists nothing the stored node would add
+			Mono<List<ComposedReference>> composedOf = listed && !delegate.listsCompleteEntities()
+					? stored(walk, new ComposedReference(walk.rootId, entity.getClass()), root.composedOf())
 					: Mono.just(root.composedOf());
 			return composedOf.flatMap(references -> next(walk, walk.rootId, references, entity.getClass()))
 					.flatMap(level -> walk(walk, level, 1))
@@ -165,7 +167,9 @@ public class PolicyResolver {
 						.flatMap(container -> container.toComposed(policyCarriers).stream())
 						.toList())
 				.onErrorResume(e -> {
-					walk.unreadable.add(new UnreadablePolicy(prefixed(id, CONTAINERS), null, CONTAINERS_UNREADABLE + e));
+					// container writers can fail the index, so fail-open must not turn that into a permit
+					walk.unreadable.add(new UnreadablePolicy(prefixed(id, CONTAINERS), null, CONTAINERS_UNREADABLE + e,
+							true));
 					return Mono.just(List.of());
 				});
 	}
@@ -180,7 +184,9 @@ public class PolicyResolver {
 		}
 		String location = COMPOSED_LOCATION.formatted(step.referringId(), step.relation() + id);
 		if (depth > MAX_COMPOSITION_DEPTH) {
-			walk.unreadable.add(new UnreadablePolicy(location, null, TOO_DEEP));
+			// a container writer can deepen a category tree, so that depth denies even under fail-open
+			walk.unreadable.add(new UnreadablePolicy(location, null, TOO_DEEP,
+					CONTAINED_IN.equals(step.relation()) || policyCarriers.isContainerId(id)));
 			return Mono.empty();
 		}
 		walk.visited.add(id);
@@ -202,7 +208,8 @@ public class PolicyResolver {
 							: new CarriedPolicy(prefixed(id, carried.location()), carried.value()))
 							.forEach(walk.carried::add);
 					node.unreadable().stream().map(unreadable -> new UnreadablePolicy(
-									prefixed(id, unreadable.location()), unreadable.policyUid(), unreadable.reason()))
+									prefixed(id, unreadable.location()), unreadable.policyUid(), unreadable.reason(),
+									unreadable.failClosed()))
 							.forEach(walk.unreadable::add);
 					List<ComposedReference> children = node.composedOf().stream()
 							.flatMap(child -> child.toComposed(policyCarriers).stream())
@@ -225,15 +232,21 @@ public class PolicyResolver {
 	}
 
 	/**
-	 * The listed root's references followed by its stored node's; a duplicate is skipped by the walk. A root deleted
+	 * The listed root's references followed by its stored node's; the stored node's policies count as the root's own,
+	 * so a property list the list dropped cannot hide the root's own policy either. Duplicates collapse. A root deleted
 	 * since the list keeps the listed ones, and an unreadable node is recorded as unreadable.
 	 */
-	private Mono<List<ComposedReference>> storedComposition(Walk walk, ComposedReference root,
-			List<ComposedReference> listed) {
+	private Mono<List<ComposedReference>> stored(Walk walk, ComposedReference root, List<ComposedReference> listed) {
 		return node(walk, root)
-				.map(node -> Stream.concat(listed.stream(), node.composedOf().stream()
-								.flatMap(child -> child.toComposed(policyCarriers).stream()))
-						.toList())
+				.map(node -> {
+					// nothing but the root's own policies is in the walk yet, so these still precede every inherited one
+					walk.carried.addAll(node.carried());
+					walk.own += node.carried().size();
+					walk.unreadable.addAll(node.unreadable());
+					return Stream.concat(listed.stream(), node.composedOf().stream()
+									.flatMap(child -> child.toComposed(policyCarriers).stream()))
+							.toList();
+				})
 				.defaultIfEmpty(listed)
 				.onErrorResume(e -> {
 					walk.unreadable.add(new UnreadablePolicy(prefixed(root.id(), STORED_COMPOSITION), null,
@@ -374,7 +387,7 @@ public class PolicyResolver {
 		private final List<CarriedPolicy> carried = new ArrayList<>();
 		private final List<UnreadablePolicy> unreadable = new ArrayList<>();
 		private final Set<String> visited = new HashSet<>();
-		private final int own;
+		private int own;
 
 		private Walk(String rootId, Mono<ContainerIndex> index, int own) {
 			this.rootId = rootId;
