@@ -8,17 +8,19 @@ import java.net.URI;
  */
 public class ContractPolicyDeniedException extends RuntimeException {
 
-	private static final String POLICY_MESSAGE = "%s may not be contracted: contract policy %s denies it.";
+	private static final String POLICY_MESSAGE = "%s may not be contracted: contract policy %s denies it. "
+			+ "Present a credential that this policy accepts, or ask the offering's provider which one it requires.";
 	// a policy the server refuses to evaluate: no credential satisfies it, only its provider can fix it
 	private static final String UNREADABLE_POLICY_MESSAGE =
-			"%s may not be contracted: its contract policy %s cannot be evaluated. Contact its provider.";
+			"%s may not be contracted: its contract policy %s cannot be evaluated. Contact the offering's provider.";
 	// e.g. a policy without odrl:uid: still the provider's to fix, never "no policy"
 	private static final String UNREADABLE_NO_UID_MESSAGE =
-			"%s may not be contracted: one of its policies cannot be evaluated. Contact its provider.";
+			"%s may not be contracted: one of its policies cannot be evaluated. Contact the offering's provider.";
 	// a server defect, not the caller's
 	private static final String UNRENDERABLE_MESSAGE = "%s may not be contracted: the order or quote could not be "
 			+ "checked against its contract policy. Contact the operator of this API.";
-	private static final String NO_POLICY_MESSAGE = "%s may not be contracted: no contract policy permits it.";
+	private static final String NO_POLICY_MESSAGE = "%s may not be contracted: no contract policy permits it. "
+			+ "Contact the offering's provider.";
 
 	private final URI entityId;
 	private final String policyUid;

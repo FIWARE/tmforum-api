@@ -103,6 +103,12 @@ public class PolicyCarriers {
 		return typeSegment(id).filter(governedEntityTypes::contains).isPresent();
 	}
 
+	/** True when {@code id}'s NGSI-LD type segment is one a carrier of {@code type} stores it under. */
+	public boolean isIdOf(Class<?> type, String id) {
+		return typeSegment(id).filter(segment -> carriersByType.get(type).stream()
+				.anyMatch(carrier -> carrier.entityTypes().contains(segment))).isPresent();
+	}
+
 	/**
 	 * The entities container {@code entity} lists; empty when no single carrier governs it. Entries without id or type
 	 * are dropped, a failing or null walk throws, so a scan reading it fails rather than miss a link.

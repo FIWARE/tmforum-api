@@ -67,12 +67,9 @@ public class ContractPolicyCheck {
 	}
 
 	/**
-	 * The check of a write of {@code tmfResource}, the VO being written as {@code resourceType} {@code resourceId}; it
-	 * completes empty when every contract policy of the ids it is applied to permits that resource. It errors with
-	 * {@link ContractPolicyDeniedException} at the first denial, or {@link PolicyDecisionPointUnavailableException} for a
-	 * PDP without verdict in {@code enforce}. An id that is not stored is skipped, and for an ungoverned
-	 * {@code entityClass} nothing is checked. Must be called on the request thread, which it reads the subject from;
-	 * without a request it decides as {@link Subject#ANONYMOUS}, so a lost request context never permits more.
+	 * Completes empty when every id's contract policies permit the write, else errors with
+	 * {@link ContractPolicyDeniedException} or {@link PolicyDecisionPointUnavailableException}. Ids not stored as
+	 * {@code entityClass} are skipped. Call on the request thread: without a request it decides as anonymous.
 	 */
 	public <T> Function<Collection<URI>, Mono<Void>> contractCheckFor(Class<T> entityClass, String resourceType,
 			URI resourceId, Object tmfResource) {
@@ -89,8 +86,14 @@ public class ContractPolicyCheck {
 		Supplier<ValidationRequest.Resource> resource = new RenderOnce(() -> new ValidationRequest.Resource(
 				resourceType, resourceId.toString(), renderer.renderTmf(tmfResource)));
 		return ids -> Mono.defer(() -> {
+			// an id of another type is never stored as entityClass, and reading it could fail rather than come back empty
 			Set<URI> distinct = ids.stream().filter(Objects::nonNull)
+					.filter(id -> policyCarriers.isIdOf(entityClass, id.toString()))
 					.collect(Collectors.toCollection(LinkedHashSet::new));
+			if (distinct.size() > properties.getMaxContractOfferings()) {
+				return Mono.error(new ContractOfferingLimitExceededException(distinct.size(),
+						properties.getMaxContractOfferings()));
+			}
 			// sequential, so the first denial ends the check before another PDP call
 			return Flux.fromIterable(distinct)
 					.concatMap(id -> delegate.get(id, entityClass)

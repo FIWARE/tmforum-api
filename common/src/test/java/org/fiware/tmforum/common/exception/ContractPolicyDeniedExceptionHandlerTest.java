@@ -21,8 +21,8 @@ class ContractPolicyDeniedExceptionHandlerTest {
 	private static final URI OFFERING_ID = URI.create("urn:ngsi-ld:product-offering:42");
 	private static final String POLICY_UID = "https://example.org/policy/contract";
 	private static final String NO_POLICY_UID = "none";
-	private static final String NO_POLICY_PERMITS = "no contract policy permits it";
-	private static final String CANNOT_BE_EVALUATED = "cannot be evaluated. Contact its provider";
+	private static final String NO_POLICY_PERMITS = "no contract policy permits it. Contact the offering's provider";
+	private static final String CANNOT_BE_EVALUATED = "cannot be evaluated. Contact the offering's provider";
 	private static final String ONE_CANNOT_BE_EVALUATED = "one of its policies " + CANNOT_BE_EVALUATED;
 	private static final String CONTACT_OPERATOR = "Contact the operator of this API";
 
@@ -31,7 +31,7 @@ class ContractPolicyDeniedExceptionHandlerTest {
 	private static Stream<Arguments> denials() {
 		return Stream.of(
 				Arguments.of(new ContractPolicyDeniedException(OFFERING_ID, POLICY_UID, AccessDecision.Source.POLICY),
-						"contract policy " + POLICY_UID + " denies it"),
+						"contract policy " + POLICY_UID + " denies it. Present a credential"),
 				Arguments.of(new ContractPolicyDeniedException(OFFERING_ID, POLICY_UID,
 						AccessDecision.Source.UNREADABLE_POLICY), POLICY_UID + " " + CANNOT_BE_EVALUATED),
 				Arguments.of(new ContractPolicyDeniedException(OFFERING_ID, null,

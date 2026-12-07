@@ -5,6 +5,7 @@ import io.micronaut.context.exceptions.ConfigurationException;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -249,6 +250,25 @@ class PolicyCarriersTest {
 		} else {
 			assertTrue(listed.unusableReason().startsWith(idCase.expectedReason()), listed.unusableReason());
 		}
+	}
+
+	@ParameterizedTest(name = "{1} of {0}: {2}")
+	@MethodSource("idsOfTypes")
+	void isIdOfMatchesTheTypeSegmentOfTheClassesCarrier(Class<?> type, String id, boolean expected) {
+		PolicyCarriers carriers = new PolicyCarriers(List.of(new FixedCarrier<>(Governed.class),
+				new FixedCarrier<>(Visible.class)));
+
+		assertEquals(expected, carriers.isIdOf(type, id));
+	}
+
+	private static Stream<Arguments> idsOfTypes() {
+		return Stream.of(
+				Arguments.of(Governed.class, "urn:ngsi-ld:Governed:1", true),
+				Arguments.of(GovernedChild.class, "urn:ngsi-ld:Governed:1", true),
+				Arguments.of(Governed.class, "urn:ngsi-ld:Visible:1", false),
+				Arguments.of(Governed.class, "1234", false),
+				Arguments.of(Governed.class, null, false),
+				Arguments.of(Ungoverned.class, "urn:ngsi-ld:Ungoverned:1", false));
 	}
 
 	@Test

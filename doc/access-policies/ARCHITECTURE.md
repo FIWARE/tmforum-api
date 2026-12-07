@@ -623,7 +623,10 @@ without a request, it decides as the anonymous subject, so a lost request contex
   (`productOrderItem[].productOffering`, `quoteItem[].productOffering`) or inline on the product
   (`…[].product.productOffering`). Nested `productOrderItem`s and `quoteItem`s are walked. An unknown
   offering referenced directly is still the `400` of reference validation, answered before any PDP
-  call; an unknown inline offering is not reference-checked and is skipped, as before.
+  call; an unknown inline offering is not reference-checked and is skipped, as before. An inline id
+  that is not a `product-offering` URN is skipped without a storage read. More than
+  `max-contract-offerings` distinct offerings answer `400` before any read, so a body full of
+  fabricated ids cannot cost one storage read each.
   An item that reaches an offering only through another reference (`itemPrice[].productOfferingPrice`,
   `quoteItem`, `productOfferingQualificationItem`, `product.productSpecification`, an existing
   `product.id`) and names no `productOffering` is not checked.
@@ -631,16 +634,18 @@ without a request, it decides as the anonymous subject, so a lost request contex
   offering without contract policies (only under `default-decision: deny`) and an order or quote
   that cannot be rendered answer `403`. The message names the offering and tells the consumer what
   to do next:
-  * a denying policy: `<offering> may not be contracted: contract policy <uid> denies it.`
+  * a denying policy: `<offering> may not be contracted: contract policy <uid> denies it. Present a
+    credential that this policy accepts, or ask the offering's provider which one it requires.`
   * a policy the server refuses to evaluate (not subject-only, or unreadable):
-    `<offering> may not be contracted: its contract policy <uid> cannot be evaluated. Contact its
-    provider.` No credential satisfies it; only the provider can fix the policy. A policy without a
-    readable uid: `<offering> may not be contracted: one of its policies cannot be evaluated. Contact
-    its provider.`
+    `<offering> may not be contracted: its contract policy <uid> cannot be evaluated. Contact the
+    offering's provider.` No credential satisfies it; only the provider can fix the policy. A policy
+    without a readable uid: `<offering> may not be contracted: one of its policies cannot be
+    evaluated. Contact the offering's provider.`
   * an order or quote that cannot be rendered, a code defect logged at WARN: `<offering> may not be
     contracted: the order or quote could not be checked against its contract policy. Contact the
     operator of this API.`
-  * the default deny: `<offering> may not be contracted: no contract policy permits it.`
+  * the default deny: `<offering> may not be contracted: no contract policy permits it. Contact the
+    offering's provider.` No caller can contract it until its provider adds a contract policy.
 
   The message never carries claims, the token, the PDP reason or the rendered order. A PDP without
   verdict in `enforce`, unless `fail-open`, is `503`.
@@ -794,7 +799,7 @@ stop constant rebuilds: past the limit every contained offering and category is 
 |---|---|---|
 | `enabled` | `false` | the feature is opt-in and its beans do not exist when off |
 | `default-decision` | `allow` | an entity no policy governs behaves as it does today; a deployment with no policies makes zero PDP calls |
-| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. A `POST` or `PATCH` of `/productOrder` or `/quote` whose contract check gets no verdict answers `503` the same way, and writes nothing. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, both permit, except the unreadables a catalog or category write can cause (see the failure-mode table) |
+| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. A `POST` or `PATCH` of `/productOrder` or `/quote` whose contract check gets no verdict answers `503` the same way, and writes nothing. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, a PDP call without a verdict and an unreadable policy permit, on reads, lists and order or quote writes alike, with two exceptions. The unreadables a catalog or category write can cause still deny (see the failure-mode table). A contract policy that is not subject-only always refuses the order or quote ([Writes: ordering and quoting](#writes-ordering-and-quoting)) |
 | `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls, including the count `total-count: exact` computes on every page, and on an NGSI-LD broker the uncached stored-node reads (one `get` each) of a list. A page that cannot be filled within it answers `400` instead of a short page, so raise it if clients page deep into large governed collections |
 | `max-concurrent-lists` | `32` | bounds the decided lists in flight across all requests, so list work is at most about this × `max-scan`. One more answers `503` instead of queueing in `enforce`; `observe` returns its page undecided |
 | `max-concurrent-lists-per-subject` | `4` | bounds the decided lists in flight per identity, anonymous callers per client address, so one caller cannot take every slot of `max-concurrent-lists` |
@@ -802,6 +807,7 @@ stop constant rebuilds: past the limit every contained offering and category is 
 | `max-window` | `1000` | the largest page one storage call asks for. Orion-LD and Scorpio reject a `limit` above 1000, so keep it at or below that on a broker; PostgreSQL has no cap and can take more. Never applied below the client's `limit` |
 | `mode` | `enforce` | `observe` asks the PDP as `enforce` does for reads by id and for the contract check of an order or quote. For a list it asks only over the one page it returns (see [Scan budget and load bound](#scan-budget-and-load-bound-enforce-mode)). It logs each would-be drop or refused write at `INFO`, and filters and refuses nothing. Use it to measure a policy's impact before it bites |
 | `max-container-scan` | `5000` | the most catalogs and categories the container index may scan. More fail the index load, and every offering and category in a container is then denied (`404`), also under `fail-open: true`; the `ERROR` log names this property. Lower it where many containers meet frequent container writes. Raising it? Raise `micronaut.caches.policy-compositions.maximumSize` (in-memory profiles) above the number of catalogs plus categories, with room for the other governed entities, and `index-load-timeout` with it |
+| `max-contract-offerings` | `100` | the most distinct product offerings one `POST` or `PATCH` of `/productOrder` or `/quote` may reference; each costs a storage read and possibly a PDP call. More answer `400` before anything is read, in `observe` too. Must be positive |
 | `index-load-timeout` | `60s` | how long one container index load may take, its scan and one `get` per container included. A slower load fails like a failed scan, so every offering and category in a container is denied (also under `fail-open: true`) until a load succeeds; the `ERROR` log names this property. The default fits 5000 containers at about 190 ms per `get` (`CONTAINER_READ_CONCURRENCY`, 16, in flight); raise it with `max-container-scan` or on a slow broker. Must be positive |
 | `total-count` | `exact` | What an enforced list of a governed type reports as its total. `exact`: the permitted count, so `X-Total-Count`, `last` and `206` are correct. To get it, **every page reads and decides the whole match set, up to `max-scan` entities**, so list latency grows with the collection, not with `limit`, and a PDP outage while counting fails the request with `503` (unless `fail-open` is set) even when the page was already full. It reports no total, as `omit` does, when the storage reports none, reports more than `max-scan`, or the collection grows past `max-scan` while it is counted. `omit`: no `X-Total-Count`, no `last`, always `200`, and each page reads only what it needs. Choose it when list latency matters more than a total. `upstream`: the storage's unfiltered total, which leaks the size of the hidden set, so an enabled deployment logs a `WARN` at startup. A page at or past the total answers `206` under `exact` and `upstream`, and `200` under `omit`. See *`X-Total-Count`* above. |
 
@@ -831,6 +837,7 @@ Failure modes that are not settings:
 |---|---|---|
 | the PDP is unreachable, times out or answers garbage | deny, or permit with `fail-open: true`; an enforced list, or an order or quote write, ends at the first such deny with `503` and `Retry-After`, the `WARN` log names the policy and the failure | `PDP_FAILURE` |
 | a carried policy cannot be read | deny, or permit with `fail-open: true` | `UNREADABLE_POLICY` |
+| a `contract.negotiation` policy that is not provably subject-only (it reads `odrl:target`, a `tmf:*` operand, an item field, an unknown operand, or names an untrusted remote context), checked on an order or quote write | **deny**, whatever `fail-open` is; the PDP is not called; a `WARN` names the policy uid and the offering | `UNREADABLE_POLICY` |
 | a governed entity cannot be rendered for the PDP (no `PolicyResourceView` for its type, or the view or mapper throws) | **deny**, whatever `fail-open` is; the PDP is not called | `ENTITY_UNRENDERABLE` |
 | a list page cannot be filled within `max-scan` storage entities and the match set continues | `400`, `ErrorDetails` asks the caller to narrow the filter or use a smaller offset or limit and does not name the budget; `WARN` log names path, offset, limit, budget | — |
 | more than `max-concurrent-lists`, or `max-concurrent-lists-per-subject` for one identity (or one anonymous client address), decided lists in flight | `503` with `Retry-After`; `WARN` log names the cap to raise | — |
@@ -881,6 +888,7 @@ access-policy:
   max-window: 1000              # largest storage page; Orion-LD and Scorpio reject a limit above 1000, PostgreSQL has no cap
   max-container-scan: 5000      # catalogs + categories the container index may scan; more denies contained entities
   index-load-timeout: 60s       # one container index load; raise it with max-container-scan
+  max-contract-offerings: 100   # distinct offerings one order or quote write may reference; more answer 400
   max-concurrent-lists: 32      # decided lists in flight process-wide; one more answers 503
   max-concurrent-lists-per-subject: 4  # decided lists in flight per identity, anonymous counting as one
   decision-ttl: 60s             # a unit is mandatory, a unit-less value is silently dropped

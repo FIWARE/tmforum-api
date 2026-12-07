@@ -73,6 +73,8 @@ class ContractPolicyCheckTest {
 	private static final Offering OTHER_OFFERING = new Offering(OTHER_OFFERING_ID.toString());
 	private static final JsonMapper JSON_MAPPER = JsonMapper.createDefault();
 	private static final String PDP_REASON = "verdict";
+	private static final String OFFERING_ID_PREFIX = "urn:ngsi-ld:product-offering:";
+	private static final int OFFERING_LIMIT = 2;
 
 	record Offering(String id) {
 	}
@@ -124,6 +126,8 @@ class ContractPolicyCheckTest {
 		renderer = spy(new PolicyResourceRenderer(JSON_MAPPER, views));
 		check = newCheck(decisionCache);
 		when(policyCarriers.isGoverned(Offering.class)).thenReturn(true);
+		when(policyCarriers.isIdOf(eq(Offering.class), anyString()))
+				.thenAnswer(call -> call.<String>getArgument(1).startsWith(OFFERING_ID_PREFIX));
 		when(delegate.get(OFFERING_ID, Offering.class)).thenReturn(Mono.just(OFFERING));
 		when(delegate.get(OTHER_OFFERING_ID, Offering.class)).thenReturn(Mono.just(OTHER_OFFERING));
 	}
@@ -362,6 +366,43 @@ class ContractPolicyCheckTest {
 		StepVerifier.create(checkAsConsumer(List.of(OFFERING_ID))).verifyComplete();
 
 		verifyNoInteractions(policyResolver, decisionCache);
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("foreignIds")
+	void skipsAnIdNotStoredAsTheCheckedClass(URI foreignId) {
+		StepVerifier.create(checkAsConsumer(List.of(foreignId))).verifyComplete();
+
+		verifyNoInteractions(delegate, policyResolver, decisionCache);
+	}
+
+	private static Stream<Arguments> foreignIds() {
+		return Stream.of(Arguments.of(URI.create("1234")),
+				Arguments.of(URI.create("urn:ngsi-ld:product-specification:spec-1")));
+	}
+
+	@Test
+	void refusesMoreDistinctOfferingsThanTheLimitBeforeAnyRead() {
+		properties.setMaxContractOfferings(OFFERING_LIMIT);
+		List<URI> ids = List.of(OFFERING_ID, OTHER_OFFERING_ID, URI.create(OFFERING_ID_PREFIX + "offering-3"));
+
+		StepVerifier.create(checkAsConsumer(ids)).expectErrorSatisfies(error -> {
+			ContractOfferingLimitExceededException exceeded = assertInstanceOf(
+					ContractOfferingLimitExceededException.class, error);
+			assertEquals(ids.size(), exceeded.referenced());
+			assertEquals(OFFERING_LIMIT, exceeded.limit());
+		}).verify();
+
+		verifyNoInteractions(delegate, policyResolver, decisionCache);
+	}
+
+	@Test
+	void countsRepeatedOfferingsOnceAgainstTheLimit() {
+		properties.setMaxContractOfferings(OFFERING_LIMIT);
+		resolves(OFFERING, OFFERING_ID, new ResolvedPolicies(Map.of(), List.of()));
+		resolves(OTHER_OFFERING, OTHER_OFFERING_ID, new ResolvedPolicies(Map.of(), List.of()));
+
+		StepVerifier.create(checkAsConsumer(List.of(OFFERING_ID, OTHER_OFFERING_ID, OFFERING_ID))).verifyComplete();
 	}
 
 	private static Map<String, Object> subjectOnlyPolicy() {

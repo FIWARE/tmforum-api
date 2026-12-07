@@ -14,18 +14,23 @@ changes. Design: [ARCHITECTURE.md § Writes: ordering and quoting](../doc/access
 ## New responses
 
 * `403 FORBIDDEN`, nothing is written. The message names the offering and the next step:
-  * a contract policy denied: `contract policy <uid> denies it.`
+  * a contract policy denied: `contract policy <uid> denies it. Present a credential that this
+    policy accepts, or ask the offering's provider which one it requires.`
   * a contract policy is not subject-only (see below) or unreadable: `its contract policy <uid>
-    cannot be evaluated. Contact its provider.`; without a readable uid: `one of its policies cannot
-    be evaluated. Contact its provider.`
+    cannot be evaluated. Contact the offering's provider.`; without a readable uid: `one of its
+    policies cannot be evaluated. Contact the offering's provider.`
   * the order or quote could not be rendered for the PDP (a server defect): `the order or quote
     could not be checked against its contract policy. Contact the operator of this API.`
   * `default-decision: deny` applied to an offering without a contract policy: `no contract policy
-    permits it.`
+    permits it. Contact the offering's provider.`
 * `503` with `Retry-After`: the PDP gave no verdict in `enforce` mode and `fail-open` is `false`.
   Nothing is written.
+* `400`: the write references more distinct offerings than `access-policy.max-contract-offerings`
+  (default `100`), in `observe` too. Nothing is read or written.
 * `mode: observe` logs `Observe mode admits a write enforce would refuse: …` at `INFO` and lets the
   write through.
+* At startup, with the feature enabled, a `WARN` when `access-policy.jwt.audience` is unset or
+  `access-policy.jwt.jwks-uri` is not `https`. Both tokens now decide contract checks as well as reads.
 
 ## Before enabling
 
@@ -55,7 +60,8 @@ item field or any operand the API cannot prove subject-side is denied without a 
   Until then, use opaque policy uids if your uids name confidential providers or product lines.
 * An item that reaches an offering only through another reference (a `productOfferingPrice`, a
   `quoteItem`, a `productOfferingQualificationItem`, a `productSpecification`, an existing
-  `product.id`) and names no `productOffering` is not contract-checked.
+  `product.id`) and names no `productOffering` is not contract-checked. The `403` therefore only
+  holds if fulfilment does not resolve such an item to an offering without a check of its own.
 * The customer `relatedParty` of an order or quote is not bound to the caller: a permitted caller
   can order on behalf of another party.
 * Orders and quotes have no write authorization. A `PATCH` re-decides stored offerings only when it

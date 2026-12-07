@@ -25,6 +25,7 @@ public class AccessPolicyProperties {
 	public static final int DEFAULT_MAX_CONCURRENT_LISTS = 32;
 	public static final int DEFAULT_MAX_CONCURRENT_LISTS_PER_SUBJECT = 4;
 	public static final int DEFAULT_MAX_CONTAINER_SCAN = 5000;
+	public static final int DEFAULT_MAX_CONTRACT_OFFERINGS = 100;
 	public static final Duration DEFAULT_INDEX_LOAD_TIMEOUT = Duration.ofSeconds(60);
 	public static final Duration DEFAULT_DECISION_TTL = Duration.ofSeconds(60);
 	public static final String DEFAULT_PDP_PATH = "/validate";
@@ -87,6 +88,12 @@ public class AccessPolicyProperties {
 	 * contained entity fails closed.
 	 */
 	private int maxContainerScan = DEFAULT_MAX_CONTAINER_SCAN;
+
+	/**
+	 * Most distinct offerings one order or quote write may reference, each a storage read and a PDP call; past it the
+	 * write answers {@code 400}.
+	 */
+	private int maxContractOfferings = DEFAULT_MAX_CONTRACT_OFFERINGS;
 
 	/**
 	 * How long one load of the container index may take, its scan and one read by id per container included. Past it

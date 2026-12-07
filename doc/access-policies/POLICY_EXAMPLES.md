@@ -20,9 +20,9 @@ asks. Everything here follows the conventions already used in
 
 | Operand | Meaning | Status |
 |---|---|---|
-| `tmf:resource` | the resource **type**, the NGSI-LD type segment of its id: at `catalog` the governed entity's (`product-offering`, `catalog`, …), at `contract.negotiation` the order or quote being created or patched (`product-order`, `quote`), never the offering | exists in the reference PDP |
-| `tmf:resourceId` | the instance id: at `catalog` the governed entity's, at `contract.negotiation` the id of the order or quote being created or patched | **new** |
-| `tmf:relatedParty` | the caller's role on the entity. The right operand is a `role` string; `odrl:eq` holds when some entry of the forwarded entity's `relatedParty` has that `role` and an `id` the PAP resolves (e.g. `urn:ngsi-ld:organization:<uuid>` to a DID) to the subject's identity. At `contract.negotiation` the forwarded entity is the caller's own order, so this operand must not grant access there ([What the PDP receives](#what-the-pdp-receives)) | **new** |
+| `tmf:resource` | the resource **type**, the NGSI-LD type segment of the governed entity's id (`product-offering`, `catalog`, …). `catalog` scope only: a `contract.negotiation` policy that reads it is refused ([What the PDP receives](#what-the-pdp-receives)) | exists in the reference PDP |
+| `tmf:resourceId` | the governed entity's id. `catalog` scope only, as for `tmf:resource` | **new** |
+| `tmf:relatedParty` | the caller's role on the entity. The right operand is a `role` string; `odrl:eq` holds when some entry of the forwarded entity's `relatedParty` has that `role` and an `id` the PAP resolves (e.g. `urn:ngsi-ld:organization:<uuid>` to a DID) to the subject's identity. `catalog` scope only: at `contract.negotiation` the forwarded entity is the caller's own order, so a contract policy that reads it is refused ([What the PDP receives](#what-the-pdp-receives)) | **new** |
 | `tmf:catalog`, `tmf:category` | the containing catalog / category, read by the PAP from the forwarded entity. That entity shows only the links it holds itself (e.g. `ProductOffering.category`), not container-side ones such as `Category.productOffering`, so such a constraint sees less than the API's composition does | **new** |
 | `vc:type`, `vc:role` | credential type, role claim | exist in the reference PDP |
 | `vc:<claim>` | any claim of a presented, verified credential — `vc:country`, `vc:legalName`, … | **new** (generic form) |
