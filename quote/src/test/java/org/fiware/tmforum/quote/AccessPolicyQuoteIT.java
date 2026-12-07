@@ -1,0 +1,337 @@
+package org.fiware.tmforum.quote;
+
+import io.github.wistefan.mapping.UnmappedProperty;
+import io.micronaut.cache.CacheManager;
+import io.micronaut.context.annotation.Property;
+import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpStatus;
+import io.micronaut.http.client.HttpClient;
+import io.micronaut.http.client.annotation.Client;
+import io.micronaut.http.client.exceptions.HttpClientResponseException;
+import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
+import io.micronaut.test.support.TestPropertyProvider;
+import jakarta.inject.Inject;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
+import org.fiware.tmforum.accesspolicy.AccessPolicyTestEnvironment;
+import org.fiware.tmforum.accesspolicy.DecisionCache;
+import org.fiware.tmforum.accesspolicy.StubPolicyDecisionPoint;
+import org.fiware.tmforum.common.test.AbstractApiIT;
+import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
+import org.fiware.tmforum.common.test.TestEntityCleaner;
+import org.fiware.tmforum.product.ProductOffering;
+import org.fiware.tmforum.product.ProductOfferingPolicyCarrier;
+import org.fiware.tmforum.product.ProductOfferingTerm;
+import org.fiware.tmforum.product.Quote;
+import org.fiware.tmforum.product.QuoteItemState;
+import org.fiware.tmforum.storage.EntityRepository;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * AP-16 on {@code POST /quote}: every referenced offering's contract policy is decided at
+ * {@code contract.negotiation} against the quote being created; a denial answers 403 and writes nothing.
+ */
+@MicronautTest(packages = {"org.fiware.tmforum.quote"}, contextBuilder = FirstMatchConfigContextBuilder.class)
+@Property(name = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyProvider {
+
+	private static final String QUOTE_PATH = "/quote";
+	private static final String UC1_TERM_FIXTURE = "/access-policy/uc1-product-offering-term.json";
+	private static final String ACCESS_POLICY_UID = "https://mp-operation.org/policy/offering/k8s-eu/access";
+	private static final String CONTRACT_POLICY_UID = "https://mp-operation.org/policy/offering/k8s-eu/contract";
+	private static final String ODRL_UID = "odrl:uid";
+	private static final String IDENTITY = "did:web:a.example.org";
+	private static final String TOKEN = AccessPolicyTestEnvironment.token(IDENTITY);
+	private static final String STUB_DENY_REASON = "stub: denied by the IT";
+	private static final String CONTRACT_NEGOTIATION_SCOPE = "contract.negotiation";
+	private static final String USE_ACTION = "use";
+	private static final int PDP_FAILURE_STATUS = 500;
+
+	private static final String OFFERING_NAME = "AP-16 offering";
+	private static final String ITEM_ID = "1";
+	private static final String NESTED_ITEM_ID = "1.1";
+	private static final String ADD_ACTION = "add";
+	private static final String STATE = "state";
+	private static final String ID = "id";
+	private static final String ACTION = "action";
+	private static final String PRODUCT = "product";
+	private static final String PRODUCT_OFFERING = "productOffering";
+	private static final String QUOTE_ITEM = "quoteItem";
+	private static final String MESSAGE = "message";
+	private static final String POLICY = "policy";
+	private static final String JSON_INPUT = "jsonInput";
+	private static final String PAYLOAD = "payload";
+	private static final String SCOPE = "scope";
+	private static final String RESOURCE = "resource";
+	private static final String TYPE = "type";
+	private static final String ENTITY = "entity";
+
+	private AccessPolicyTestEnvironment environment;
+
+	// field injection: TestPropertyProvider needs the instance before the context, so the constructor cannot inject
+	@Inject
+	@Client("/")
+	private HttpClient httpClient;
+	@Inject
+	private ObjectMapper jsonMapper;
+	@Inject
+	private CacheManager<Object> cacheManager;
+	@Inject
+	private EntityRepository entityRepository;
+	@Inject
+	private TestEntityCleaner testEntityCleaner;
+
+	public AccessPolicyQuoteIT() {
+		super(null, null, null);
+	}
+
+	@Override
+	protected String getEntityType() {
+		return Quote.TYPE_QUOTE;
+	}
+
+	@Override
+	public Map<String, String> getProperties() {
+		environment = AccessPolicyTestEnvironment.start();
+		return environment.properties();
+	}
+
+	@AfterAll
+	public void stopEnvironment() {
+		environment.close();
+	}
+
+	/** No verdict cached by an earlier test, so every test counts its own PDP calls. */
+	@BeforeEach
+	public void resetDecisions() {
+		cacheManager.getCache(DecisionCache.CACHE_NAME).invalidateAll();
+		pdp().reset();
+	}
+
+	@AfterEach
+	public void deleteOfferings() {
+		testEntityCleaner.deleteAll(ProductOffering.TYPE_PRODUCT_OFFERING);
+	}
+
+	static Stream<Arguments> verdicts() {
+		return Stream.of(
+				Arguments.of(true, false, HttpStatus.FORBIDDEN),
+				Arguments.of(false, false, HttpStatus.FORBIDDEN),
+				Arguments.of(false, true, HttpStatus.CREATED),
+				Arguments.of(true, true, HttpStatus.CREATED));
+	}
+
+	@ParameterizedTest(name = "catalog permits: {0}, contract permits: {1} -> {2}")
+	@MethodSource("verdicts")
+	public void decidesTheContractPolicyAgainstTheQuote(boolean catalogPermits, boolean contractPermits,
+			HttpStatus expected) {
+		rule(ACCESS_POLICY_UID, catalogPermits);
+		rule(CONTRACT_POLICY_UID, contractPermits);
+		String offeringId = createOffering();
+		int quotesBefore = quoteCount();
+
+		HttpResponse<String> response = postQuote(quoteReferencing(offeringId));
+
+		assertEquals(expected, response.getStatus(), response.body());
+		// a deny x deny row answering 403 shows the offering was read past the catalog-scope check
+		assertEquals(0, pdp().requestCount(ACCESS_POLICY_UID, IDENTITY), "Creating a quote never evaluates catalog.");
+		Map<String, Object> request = contractRequest();
+		Map<String, Object> payload = map(map(request.get(JSON_INPUT)).get(PAYLOAD));
+		assertEquals(CONTRACT_NEGOTIATION_SCOPE, payload.get(SCOPE));
+		assertEquals(USE_ACTION, payload.get(ACTION));
+		Map<String, Object> resource = map(payload.get(RESOURCE));
+		assertEquals(Quote.TYPE_QUOTE, resource.get(TYPE));
+		assertEquals(offeringId, firstItemOfferingId(jsonMapper.valueToTree(resource.get(ENTITY))),
+				"The PDP must see the offering in the rendered quote.");
+		if (expected == HttpStatus.CREATED) {
+			assertEquals(body(response).get(ID).asString(), resource.get(ID),
+					"The resource id must be the id of the created quote.");
+			assertEquals(quotesBefore + 1, quoteCount());
+		} else {
+			assertDeniedWithoutWrite(response, offeringId, quotesBefore);
+		}
+	}
+
+	@Test
+	public void deniesAnOfferingOfANestedItem() {
+		rule(CONTRACT_POLICY_UID, false);
+		String offeringId = createOffering();
+		int quotesBefore = quoteCount();
+		ObjectNode nested = item(NESTED_ITEM_ID);
+		nested.putObject(PRODUCT_OFFERING).put(ID, offeringId);
+		ObjectNode quote = JsonNodeFactory.instance.objectNode();
+		quote.putArray(QUOTE_ITEM).add(item(ITEM_ID).set(QUOTE_ITEM,
+				JsonNodeFactory.instance.arrayNode().add(nested)));
+
+		assertDeniedWithoutWrite(postQuote(quote), offeringId, quotesBefore);
+	}
+
+	@Test
+	public void deniesAnOfferingNamedInlineOnTheProduct() {
+		rule(CONTRACT_POLICY_UID, false);
+		String offeringId = createOffering();
+		int quotesBefore = quoteCount();
+		ObjectNode item = item(ITEM_ID);
+		item.putObject(PRODUCT).putObject(PRODUCT_OFFERING).put(ID, offeringId);
+		ObjectNode quote = JsonNodeFactory.instance.objectNode();
+		quote.putArray(QUOTE_ITEM).add(item);
+
+		assertDeniedWithoutWrite(postQuote(quote), offeringId, quotesBefore);
+		assertEquals(1, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY),
+				"The inline offering's contract policy must be decided.");
+	}
+
+	@Test
+	public void rejectsAnUnknownOfferingBeforeThePdp() {
+		String unknownOffering = new ProductOffering(UUID.randomUUID().toString()).getId().toString();
+
+		HttpResponse<String> response = postQuote(quoteReferencing(unknownOffering));
+
+		assertEquals(HttpStatus.BAD_REQUEST, response.getStatus(), response.body());
+		assertEquals(0, pdp().requestCount(), "Referential integrity must answer before the PDP is asked.");
+	}
+
+	@Test
+	public void answersUnavailableWhenThePdpFails() {
+		pdp().failWith(PDP_FAILURE_STATUS);
+		String offeringId = createOffering();
+		int quotesBefore = quoteCount();
+
+		HttpResponse<String> response = postQuote(quoteReferencing(offeringId));
+
+		assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatus(), response.body());
+		assertEquals(quotesBefore, quoteCount(), "Nothing may be written without a verdict.");
+	}
+
+	private void assertDeniedWithoutWrite(HttpResponse<String> response, String offeringId, int quotesBefore) {
+		assertEquals(HttpStatus.FORBIDDEN, response.getStatus(), response.body());
+		String message = body(response).get(MESSAGE).asString();
+		assertTrue(message.contains(offeringId), "The 403 must name the offering: " + message);
+		assertTrue(message.contains(CONTRACT_POLICY_UID), "The 403 must name the contract policy: " + message);
+		assertFalse(message.contains(STUB_DENY_REASON), "The 403 must not carry the PDP reason: " + message);
+		assertEquals(quotesBefore, quoteCount(), "A denied quote must not be written.");
+	}
+
+	private void rule(String policyUid, boolean permits) {
+		if (permits) {
+			pdp().permit(policyUid, IDENTITY);
+		} else {
+			pdp().deny(policyUid, IDENTITY, STUB_DENY_REASON);
+		}
+	}
+
+	/** Stores an offering carrying the UC-1 term, access and contract policy, through the repository. */
+	private String createOffering() {
+		JsonNode uc1Term = fixture();
+		ProductOfferingTerm term = new ProductOfferingTerm();
+		term.setName(uc1Term.get("name").asString());
+		term.setAdditionalProperties(new ArrayList<>(List.of(
+				policyProperty(uc1Term, ProductOfferingPolicyCarrier.ACCESS_POLICY),
+				policyProperty(uc1Term, ProductOfferingPolicyCarrier.CONTRACT_POLICY))));
+		ProductOffering offering = new ProductOffering(UUID.randomUUID().toString());
+		offering.setName(OFFERING_NAME);
+		offering.setProductOfferingTerm(List.of(term));
+		entityRepository.createDomainEntity(offering).block();
+		return offering.getId().toString();
+	}
+
+	private UnmappedProperty policyProperty(JsonNode term, String name) {
+		return new UnmappedProperty(name, jsonMapper.convertValue(term.get(name), Map.class));
+	}
+
+	private static JsonNode fixture() {
+		try (InputStream fixture = AccessPolicyQuoteIT.class.getResourceAsStream(UC1_TERM_FIXTURE)) {
+			if (fixture == null) {
+				throw new IllegalStateException("Missing fixture " + UC1_TERM_FIXTURE);
+			}
+			return new ObjectMapper().readTree(fixture);
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
+	}
+
+	private static ObjectNode item(String id) {
+		return JsonNodeFactory.instance.objectNode().put(ID, id).put(ACTION, ADD_ACTION)
+				.put(STATE, QuoteItemState.IN_PROGRESS.getValue());
+	}
+
+	private static ObjectNode quoteReferencing(String offeringId) {
+		ObjectNode item = item(ITEM_ID);
+		item.putObject(PRODUCT_OFFERING).put(ID, offeringId);
+		ObjectNode quote = JsonNodeFactory.instance.objectNode();
+		quote.putArray(QUOTE_ITEM).add(item);
+		return quote;
+	}
+
+	private HttpResponse<String> postQuote(ObjectNode quote) {
+		return exchange(HttpRequest.POST(QUOTE_PATH, quote.toString()).bearerAuth(TOKEN));
+	}
+
+	private int quoteCount() {
+		HttpResponse<String> response = exchange(HttpRequest.GET(QUOTE_PATH).bearerAuth(TOKEN));
+		assertEquals(HttpStatus.OK, response.getStatus(), response.body());
+		return body(response).size();
+	}
+
+	private HttpResponse<String> exchange(HttpRequest<?> request) {
+		try {
+			return httpClient.toBlocking().exchange(request, String.class);
+		} catch (HttpClientResponseException e) {
+			// the error body is only readable through getBody; keep status and body for the assertions
+			return HttpResponse.<String>status(e.getStatus()).body(e.getResponse().getBody(String.class).orElse(""));
+		}
+	}
+
+	/** The single request the PDP recorded for the contract policy. */
+	private Map<String, Object> contractRequest() {
+		List<Map<String, Object>> requests = pdp().requests().stream()
+				.filter(request -> CONTRACT_POLICY_UID.equals(map(request.get(POLICY)).get(ODRL_UID)))
+				.toList();
+		assertEquals(1, requests.size(), "The contract policy must be decided exactly once.");
+		return requests.getFirst();
+	}
+
+	private static String firstItemOfferingId(JsonNode quote) {
+		ArrayNode items = (ArrayNode) quote.get(QUOTE_ITEM);
+		return items.get(0).get(PRODUCT_OFFERING).get(ID).asString();
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> map(Object value) {
+		return (Map<String, Object>) value;
+	}
+
+	private JsonNode body(HttpResponse<String> response) {
+		return jsonMapper.readTree(response.body());
+	}
+
+	private StubPolicyDecisionPoint pdp() {
+		return environment.pdp();
+	}
+}
