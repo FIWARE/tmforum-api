@@ -8,6 +8,11 @@ reference the calling subject may not read, so a hidden entity resolves exactly 
 signal and no version label. The decision is the one `PolicyEnforcingEntityRepository.get` already makes, which means
 the same cache, the same exemptions and the same observe mode. The outcome is recorded in `DECISIONS.md`.
 
+Two prerequisites follow from reusing that gate. Every module that validates a reference to a governed type must be
+able to render that type for the PDP, so the policy resource views move next to their carriers in the shared-models
+modules (Step 2). And `ContractPolicyCheck` reads the offering through the same gate, so an offering accepted as an
+external reference cannot be confirmed by the contract `403` either (Step 3).
+
 Facts verified on `access-policy` (HEAD `d1a53257`):
 - **The port and its adapters.** `ReferenceReadRepository` (`storage-api`) has `referenceExists`, `findReference` and
   the default `findReferences`. Its only production consumer is `ReferenceValidationService.storedReferences`, which
@@ -21,6 +26,18 @@ Facts verified on `access-policy` (HEAD `d1a53257`):
 - **Ordering of checks.** `ProductOrderingApiController` and `QuoteApiController` run `getCheckingMono` (reference
   validation) **before** `ContractPolicyCheck`. A hidden offering will therefore fail with `400` before the contract
   `403` can confirm that it exists.
+- **Resource views.** `gated` renders the entity through `PolicyResourceRenderer`, which throws
+  `EntityUnrenderableException` for a governed class without a `PolicyResourceView`. `PolicyDecider` turns that into a
+  denial without a PDP call. Only `product-catalog` (offering, catalog, category, product specification) and
+  `service-catalog` (service specification) register views. The carriers live in the shared-models modules, so the
+  types are governed in product-ordering-management, quote, the inventories, customer-bill-management and the rest,
+  where no view exists. Each view maps through its module's `TMForumMapper` to the serving API's generated VO, which
+  the other modules do not have. `PolicyResourceViews` fails the boot on two views of related types.
+- **External references.** When the decorator drops a hidden id, `ReferenceValidationService.resolve` sees
+  `stored == null`. A reference the classifier marks `EXTERNAL` (an href on a `references.external-hosts` host) is
+  then accepted and counted `external/skipped`, exactly like an unknown external id. `ContractPolicyCheck` reads the
+  offering through the unfiltered adapter (`delegate.get`), skips an unknown id, and decides a stored one. So a hidden
+  offering under an external href would answer the contract `403` where an unknown one answers `201`.
 - **PDP call coalescing.** `DecisionCache.decide` already merges concurrent lookups of one `DecisionKey` (`inFlight`).
   The key is policy uid, digest, scope, action and subject, plus the resource only for resource-constrained policies.
 
@@ -47,7 +64,47 @@ reads `ServerRequestContext` on the calling thread.
     with an explicit request decides like `get`.
 - Acceptance: `mvn test -pl access-policy -am` is green and no behaviour changes.
 
-### Step 2: `PolicyEnforcingReferenceReadRepository`, the decorator of the reference port
+### Step 2: Move the policy resource views next to their carriers
+Today a governed type has a view only in the module that serves it. Every other module that holds the carrier denies
+a read of that type as `ENTITY_UNRENDERABLE`, without a PDP call. Step 3 reads governed references in every module, so
+without this step every policy-carrying offering, specification, catalog or category referenced from an order, a
+quote, an inventory item or a bill would be dropped and answer `400` in `enforce`.
+
+- Chosen approach: one view per governed type, in the shared-models module that holds its carrier. A module that has
+  the carrier on its classpath then also has the view, and `PolicyResourceViews` still sees exactly one view per type.
+  - `product-shared-models`: add a model-only codegen execution of the product-catalog spec
+    (`api/tm-forum/product-catalog`, `generateApis=false`, `generateModels=true`, a package of its own such as
+    `org.fiware.tmforum.product.policyview.model`) and a MapStruct `PolicyViewMapper` with the four domain → VO
+    mappings (and the nested ones they need), copied from product-catalog's `TMForumMapper`. It uses `IdHelper` (`common`) and
+    copies the parts of product-catalog's own `MappingHelper` those mappings need.
+  - Move `ProductOfferingResourceView`, `ProductSpecificationResourceView`, `CatalogResourceView` and
+    `CategoryResourceView` from `product-catalog/.../accesspolicy/` into `product-shared-models` and switch them to
+    `PolicyViewMapper`.
+  - `service-shared-models`: the same for the service-catalog spec and `ServiceSpecificationResourceView`.
+  - Delete the old views in `product-catalog` and `service-catalog`. Two views of one type would fail the boot.
+  - Keep the `@Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")` on every view. The
+    shared-models modules already see `access-policy` through `common` (provided).
+  - `PolicyResourceViews`: the `INFO` log and its comment ("most modules carry types they never read by id") no
+    longer hold. Every carried type now has a view wherever its carrier is, so log the unviewed list at `WARN`.
+- Equivalence. The decision must not depend on which module asks, so the shared view must render what
+  `retrieve<Type>` returns in the serving module:
+  - `product-catalog` and `service-catalog`: a parameterized test per governed type. For a fully populated entity
+    (nested refs, `@schemaLocation` extensions, policy terms), `PolicyResourceRenderer.render(entity)` equals the
+    module's own `TMForumMapper.map(entity)` serialized through the HTTP `JsonMapper`. This fails when a mapping
+    changes in one place and not in the other.
+  - `product-shared-models` and `service-shared-models`: a test that every `PolicyCarrier` in the module has a
+    `PolicyResourceView` for its carried type in the same module, so a new carrier without a view fails the build.
+  - `product-ordering-management` (and `quote`): a context test with `access-policy.enabled=true` that
+    `PolicyResourceViews.find(ProductOffering.class)` is present. The end-to-end proof is Step 4's ordering and quote
+    rows, where a permitted offering reaches the PDP and validates.
+- Alternatives considered:
+  - Registering views in each consuming module duplicates the mapping once per module, with the same VO problem.
+  - A view-less render for reference checks (type and id only) would decide a resource-constrained policy differently
+    from the serving module. That either reopens the oracle or drops permitted references.
+- Acceptance: `mvn test -pl product-shared-models,service-shared-models,product-catalog,service-catalog -am` is green.
+  The existing access-policy ITs in `product-catalog` and `service-catalog` stay green unchanged.
+
+### Step 3: `PolicyEnforcingReferenceReadRepository`, the decorator of the reference port
 New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnforcingReferenceReadRepository.java`.
 
 - **Bean declaration.** `@Singleton @Primary @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")`.
@@ -87,7 +144,17 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
   governed reference in a bulk validation costs its own failing PDP call (bounded by the concurrency above and by the
   size of the body). This is accepted on purpose: `failOnPdpOutage` (the list path's `503`) is **not** applied here,
   because an unknown id never reaches the PDP and answers `400`, while an existing governed id would answer `503`,
-  which reopens the oracle for the length of an outage. Record this in Step 4's decision.
+  which reopens the oracle for the length of an outage. Record this in Step 5's decision.
+- **The contract check reads through the same gate.** Inject `PolicyEnforcingEntityRepository` into
+  `ContractPolicyCheck` (both beans share the same `@Requires`). In `contractCheckFor`, replace
+  `delegate.get(id, entityClass)` with `entityDecorator.gated(request, id, entityClass)` when a request is present,
+  and keep `delegate.get` when there is none. An offering the caller may not read is then skipped like an unknown id.
+  - This matters only for references classified `EXTERNAL`. A hidden offering under a local href is already dropped
+    by reference validation (`400`). Under an external href it is accepted as `external/skipped`, and without this
+    change its contract `403` would confirm that it exists, while an unknown id answers `201`.
+  - It costs no PDP call: the catalog decision is the one reference validation just cached (same `DecisionKey`).
+  - Unit test in `ContractPolicyCheckTest`: an offering hidden at `catalog` is skipped (no contract decision, no
+    error), a permitted one is decided as before, and without a request the check still reads unfiltered.
 - Keep the class Javadoc to the density of `PolicyEnforcingEntityRepository`: a few lines saying what is dropped, why
   (D2 and AP-5) and the pass-through cases.
 - Unit tests in `access-policy/src/test/.../PolicyEnforcingReferenceReadRepositoryTest.java`. Use Mockito for the
@@ -109,7 +176,7 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
 - Acceptance: `mvn test -pl access-policy -am` and `mvn test -pl common` are green. The ArchUnit tests in `common` and
   `all-in-one` (`StorageBoundaryTest`, `ControllerStorageBoundaryTest`) stay green.
 
-### Step 3: `AccessPolicyReferenceValidationIT` and the port contract through the decorator
+### Step 4: `AccessPolicyReferenceValidationIT` and the port contract through the decorator
 Write the ITs that prove the oracle is closed end to end on all storages. Model them on `AccessPolicyProductOfferingIT`
 and `AccessPolicyCatalogAndCategoryIT`, which provide the fixtures, `AccessPolicyTestEnvironment`, the cache reset and
 `TestEntityCleaner`.
@@ -127,12 +194,15 @@ and `AccessPolicyCatalogAndCategoryIT`, which provide the fixtures, `AccessPolic
      before: current resolves, wrong is a mismatch.
   3. **Ungoverned references** (for example `channel` or `place`, or any type without a carrier) validate unchanged.
   4. **Metric.** Read `tmforum.references` from the `MeterRegistry` before and after. A permitted reference counts
-     `local/resolved`, and a hidden reference counts `local/unresolved`, as a nonexistent one does. Ungoverned counts
-     are unchanged.
+     `local/resolved`, and a hidden local reference counts `local/unresolved`, as a nonexistent one does. Ungoverned
+     counts are unchanged. External references are covered by row 7.
   5. **PDP count.** One POST referencing several hidden or permitted entities that share a policy uid costs at most one
      PDP request per (policy, subject). Repeating the POST within `decision-ttl` costs zero.
   6. **Owner exemption.** The owning party referencing its own hidden offering validates (see
      `AccessPolicyOwnerExemptionIT`).
+  7. **External href.** With `references.external-hosts` set to a test host, a `bundledProductOffering` whose href is
+     on that host and whose id is a hidden local offering gets the same answer as an unknown external id (`201`), and
+     both count `external/skipped`. A permitted local offering under the same href still counts `external/resolved`.
 - Ordering and quote, which covers the AP-5 consequence. The AP-16 ITs **will** break and must be rewritten, in
   `product-ordering-management/.../AccessPolicyOrderingIT.java` and `quote/.../AccessPolicyQuoteIT.java` alike:
   - **The `verdicts()` matrix** (`decidesTheContractPolicyAgainstTheOrder` / `…AgainstTheQuote`). Today every row
@@ -148,10 +218,15 @@ and `AccessPolicyCatalogAndCategoryIT`, which provide the fixtures, `AccessPolic
     they would answer `400`. Add `rule(ACCESS_POLICY_UID, true)` to their setup (or to `resetDecisions`, with the
     matrix overriding it), so they keep testing the contract check.
   - **`answersUnavailableWhenThePdpFails`**: `pdp().failWith(...)` fails every call, so the catalog decision fails first
-    and, by the outage choice in Step 2, the order answers `400`, not `503`. Add a per-uid failure to
+    and, by the outage choice in Step 3, the order answers `400`, not `503`. Add a per-uid failure to
     `StubPolicyDecisionPoint` (`failWith(String policyUid, int status)`, next to `failWith(int)`), permit catalog and
     fail only `CONTRACT_POLICY_UID`, so the test still proves the contract check's `503`. Add one row where catalog
     fails: `400`, nothing written.
+  - **External href.** One row with `references.external-hosts` configured: a hidden offering whose contract policy
+    denies the caller, named under an external href, answers like an unknown external id (`201`), and the contract
+    policy is not asked (`requestCount(CONTRACT_POLICY_UID, IDENTITY) == 0`). This proves the gated contract read.
+  - These modules have no view of their own. The `(true, true) -> 201` row and `requestCount(ACCESS_POLICY_UID) == 1`
+    hold only because Step 2 put the views in `product-shared-models`, so they are the cross-module proof.
   - `rejectsAnUnknownOfferingBeforeThePdp` stays as is: an unknown id is never emitted by the delegate, so the PDP is
     still not asked.
   - Run each IT once before rewriting it, and list every failure in the PR, so no affected test is missed.
@@ -162,16 +237,22 @@ and `AccessPolicyCatalogAndCategoryIT`, which provide the fixtures, `AccessPolic
     request carrying `SUBJECT`.
   - The IT's `repository()` wraps the injected `ReferenceReadRepository` in it, with a stub PDP that permits the
     subject. It asserts that the injected bean is the decorator and its delegate the `@StorageAdapter` bean.
-  - The contract's `CatalogFixture` is a governed type, so the bulk `findReferences` path through the gate (distinct
-    ids, unknown ids skipped, type and version preserved) is what has to satisfy the contract.
-  - Add one assertion that the stub PDP was asked, so a regression to pass-through cannot pass the contract silently.
+  - `CatalogFixture` is governed but carries no policy, and `PolicyDecider` answers the default without a PDP call
+    when nothing is resolved. Add `PolicyCarryingCatalogFixture` next to `PolicyCarryingOfferingReferenceFixture`. It
+    wraps `CatalogFixture` (keeping `UpdateFixture` and `VersionFixture`, so the version cases still run) and puts the
+    UC-1 access policy on each catalog as its top-level `accessPolicy` extension, which is what `CatalogPolicyCarrier`
+    reads. The stub permits that uid for `SUBJECT`.
+  - The bulk `findReferences` path then goes through a real permit decision for every stored reference (distinct
+    ids, unknown ids skipped, type and version preserved), and that is what has to satisfy the contract.
+  - Assert after the run that `requestCount(ACCESS_POLICY_UID, SUBJECT) >= 1`, so a regression to pass-through or to
+    a policy-less fixture cannot pass the contract silently.
 - Acceptance:
   - `mvn integration-test -pl product-catalog -Dit.test='AccessPolicyReferenceValidationIT,PolicyEnforcingReferenceReadRepositoryContractIT' -DskipTests`
     is green on `orion-ld`, and with `-Dbroker=postgresql`.
   - The ordering and quote access-policy ITs are green.
   - The existing reference-validation ITs (feature off) are untouched and green.
 
-### Step 4: Record the decision and correct the design docs
+### Step 5: Record the decision and correct the design docs
 Docs only. Update `doc/access-policies/`:
 
 - `DECISIONS.md`: add **AP-9 — Hide references the subject may not read** after AP-8, in the existing
@@ -189,8 +270,14 @@ Docs only. Update `doc/access-policies/`:
       an unknown one during the outage.
     - A PATCH that revalidates an order still naming an offering the patcher can no longer see now fails with `400`.
     - AP-16's "creating an order or quote never evaluates catalog" is superseded: catalog is evaluated once per
-      (policy, subject) during reference validation, and a catalog-hidden offering answers `400` before the contract
-      check.
+      (policy, subject) during reference validation, and a catalog-hidden offering under a local href answers `400`
+      before the contract check.
+    - External references. A hidden id under an external href is accepted and counted `external/skipped`, like an
+      unknown external id, where it used to count `external/resolved` (or `unresolved` for a type or version
+      smuggle). The contract check reads through the same gate and skips such an offering, so no `403` confirms it.
+      The order or quote is created as if the offering were external.
+    - The policy resource views live in the shared-models modules, next to their carriers, so every module that
+      validates a governed reference can render it. Their equivalence to the serving API's representation is tested.
   - **Alternatives.** Option 2, rejected and with the reason.
 - `DECISIONS.md` AP-3: correct "One seam covers everything … and reads from `ReferenceValidationService`". The entity
   seam covers `get`/`findEntities`/`findEntitiesPolymorphic`, and reference validation is a second port, covered by
@@ -203,12 +290,16 @@ Docs only. Update `doc/access-policies/`:
 - `ARCHITECTURE.md`:
   - Add `PolicyEnforcingReferenceReadRepository.java` to the component list in "Components".
   - Add a short paragraph near "`PolicyEnforcingEntityRepository`" or "Why at the storage port".
+  - Wherever it says the views live in the serving module (product-catalog, service-catalog), say they live in the
+    shared-models module next to the carrier.
   - Update the passages around lines 625, 656, 674–677 ("The existence oracle stays open") and 827, which say AP-17 is
     "planned".
 - `TICKETS.md`: mark D2 resolved in the blocking-corrections table, pointing to AP-9. Update the AP-17 section with
   the chosen option, and line ~865 ("left to AP-17").
 - `AGENTS.md`: in the `access-policy` entry, mention `PolicyEnforcingReferenceReadRepository` (decorates
   `ReferenceReadRepository`, the only consumer being `ReferenceValidationService`).
+  - In the same entry, replace "views live in the module serving the type (product-catalog, service-catalog)" with
+    "views live in the shared-models module next to the carrier".
   - In the same edit, fix the `ReferenceReadRepository` entry under "Important Files". Replace its last sentence
     ("Version pins exist only on `ProductSpecificationRef`, `CategoryRef`, `ProductOfferingPriceRef` and
     `ConstraintRef`.") with: "Pinnable refs override `ReferencedEntity.getReferenceVersion()` (among the governed
