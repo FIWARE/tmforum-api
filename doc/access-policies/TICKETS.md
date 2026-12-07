@@ -847,7 +847,19 @@ with `403` before anything is written
 * A `403` names the offering and the policy uid; a `404` from the read path still says nothing
   ([AP-5](./DECISIONS.md#ap-5--a-denied-read-answers-404-a-denied-order-answers-403)).
 
-**Tests.** `AccessPolicyOrderingIT`, and the ordering half of `AccessPolicyProductOfferingIT`.
+**As built (ticket 195).**
+* The PDP gets the offering's `contract.negotiation` policies with the order or quote being created as
+  `resource` (`type` `ProductOrder`/`Quote`, its id, its TMF body). The offering is the resource only
+  at `catalog`.
+* Both offering paths of an item are checked: `productOffering` and `product.productOffering`
+  (and nested `productOrderItem`s and `quoteItem`s).
+* `403` for a denial, an unreadable policy and the default deny; `503` for a PDP without verdict in
+  `enforce`; `observe` logs at INFO and permits.
+* PATCH is out of scope: a patch adding an item is not checked (follow-up ticket).
+* The existence oracle of the `403` is left to [AP-17](#ap-17--close-the-reference-port-existence-oracle).
+
+**Tests.** `AccessPolicyOrderingIT`, `AccessPolicyQuoteIT`, and the ordering half of
+`AccessPolicyProductOfferingIT`.
 
 ---
 
