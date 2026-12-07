@@ -12,6 +12,9 @@ public class ContractPolicyDeniedException extends RuntimeException {
 	// a policy the server refuses to evaluate: no credential satisfies it, only its provider can fix it
 	private static final String UNREADABLE_POLICY_MESSAGE =
 			"%s may not be contracted: its contract policy %s cannot be evaluated. Contact its provider.";
+	// e.g. a policy without odrl:uid: still the provider's to fix, never "no policy"
+	private static final String UNREADABLE_NO_UID_MESSAGE =
+			"%s may not be contracted: one of its policies cannot be evaluated. Contact its provider.";
 	// a server defect, not the caller's
 	private static final String UNRENDERABLE_MESSAGE = "%s may not be contracted: the order or quote could not be "
 			+ "checked against its contract policy. Contact the operator of this API.";
@@ -32,11 +35,14 @@ public class ContractPolicyDeniedException extends RuntimeException {
 		if (source == AccessDecision.Source.ENTITY_UNRENDERABLE) {
 			return String.format(UNRENDERABLE_MESSAGE, entityId);
 		}
+		if (source == AccessDecision.Source.UNREADABLE_POLICY) {
+			return policyUid == null ? String.format(UNREADABLE_NO_UID_MESSAGE, entityId)
+					: String.format(UNREADABLE_POLICY_MESSAGE, entityId, policyUid);
+		}
 		if (policyUid == null) {
 			return String.format(NO_POLICY_MESSAGE, entityId);
 		}
-		return String.format(source == AccessDecision.Source.UNREADABLE_POLICY ? UNREADABLE_POLICY_MESSAGE
-				: POLICY_MESSAGE, entityId, policyUid);
+		return String.format(POLICY_MESSAGE, entityId, policyUid);
 	}
 
 	public URI entityId() {

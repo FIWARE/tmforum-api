@@ -124,7 +124,8 @@ class ContainerQueryCountTest {
 		PolicyCarriers carriers = ContainmentFixture.policyCarriers();
 		AccessPolicyProperties properties = new AccessPolicyProperties();
 		repository = new PolicyEnforcingEntityRepository(delegate, carriers,
-				new PolicyResolver(delegate, carriers, compositionCache, properties), decisionCache, compositionCache,
+				new PolicyResolver(delegate, carriers, compositionCache, properties),
+				new PolicyDecider(decisionCache, properties), compositionCache,
 				properties, new PolicyResourceRenderer(JsonMapper.createDefault(), views), request -> null);
 	}
 

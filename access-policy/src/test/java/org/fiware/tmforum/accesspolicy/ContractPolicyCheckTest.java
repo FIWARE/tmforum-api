@@ -287,7 +287,7 @@ class ContractPolicyCheckTest {
 			}
 		}));
 		PolicyEnforcingEntityRepository decorator = new PolicyEnforcingEntityRepository(delegate, policyCarriers,
-				policyResolver, decisionCache, TestCaches.compositionCache(new HashMap<>()), properties, renderer,
+				policyResolver, new PolicyDecider(decisionCache, properties), TestCaches.compositionCache(new HashMap<>()), properties, renderer,
 				request -> null);
 
 		StepVerifier.create(asConsumer(() -> decorator.get(OFFERING_ID, Offering.class))).verifyComplete();

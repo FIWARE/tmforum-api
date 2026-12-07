@@ -167,7 +167,8 @@ class PolicyEnforcingEntityRepositoryTest {
 		properties = new AccessPolicyProperties();
 		views = mock(PolicyResourceViews.class);
 		when(views.find(Offering.class)).thenReturn(Optional.of(new OfferingView()));
-		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver, decisionCache,
+		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver,
+				new PolicyDecider(decisionCache, properties),
 				compositionCache, properties,
 				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS);
 		when(delegate.get(ID, Offering.class)).thenReturn(Mono.just(ENTITY));
@@ -539,7 +540,8 @@ class PolicyEnforcingEntityRepositoryTest {
 			JsonMapper jsonMapper, boolean failOpen) {
 		properties.setFailOpen(failOpen);
 		when(views.find(Offering.class)).thenReturn(view);
-		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver, decisionCache,
+		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver,
+				new PolicyDecider(decisionCache, properties),
 				compositionCache, properties,
 				new PolicyResourceRenderer(jsonMapper, views), CLIENT_ADDRESS);
 		carries(FIRST_UID, FIRST_POLICY);
@@ -583,7 +585,8 @@ class PolicyEnforcingEntityRepositoryTest {
 		when(views.find(PolicyResolverTest.Node.class)).thenReturn(Optional.of(new NodeView()));
 		PolicyCarriers carriers = new PolicyCarriers(List.of(new PolicyResolverTest.NodeCarrier()));
 		repository = new PolicyEnforcingEntityRepository(delegate, carriers,
-				new PolicyResolver(delegate, carriers, compositionCache, properties), decisionCache, compositionCache, properties,
+				new PolicyResolver(delegate, carriers, compositionCache, properties),
+				new PolicyDecider(decisionCache, properties), compositionCache, properties,
 				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS);
 		decides(ROOT_UID, true);
 		decides(CHILD_UID, childPermitted);
@@ -675,7 +678,8 @@ class PolicyEnforcingEntityRepositoryTest {
 		var cacheManager = TestCaches.mapBacked(CompositionCache.CACHE_NAME, cachedNodes);
 		when(cacheManager.getCache(CompositionCache.CACHE_NAME).async().invalidate(any()))
 				.thenReturn(CompletableFuture.failedFuture(new IllegalStateException("cache down")));
-		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver, decisionCache,
+		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver,
+				new PolicyDecider(decisionCache, properties),
 				TestCaches.compositionCache(cacheManager), properties, new PolicyResourceRenderer(JSON_MAPPER, views),
 				CLIENT_ADDRESS);
 		AtomicInteger writes = new AtomicInteger();

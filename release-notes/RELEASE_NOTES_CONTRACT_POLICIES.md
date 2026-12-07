@@ -16,7 +16,8 @@ changes. Design: [ARCHITECTURE.md § Writes: ordering and quoting](../doc/access
 * `403 FORBIDDEN`, nothing is written. The message names the offering and the next step:
   * a contract policy denied: `contract policy <uid> denies it.`
   * a contract policy is not subject-only (see below) or unreadable: `its contract policy <uid>
-    cannot be evaluated. Contact its provider.`
+    cannot be evaluated. Contact its provider.`; without a readable uid: `one of its policies cannot
+    be evaluated. Contact its provider.`
   * the order or quote could not be rendered for the PDP (a server defect): `the order or quote
     could not be checked against its contract policy. Contact the operator of this API.`
   * `default-decision: deny` applied to an offering without a contract policy: `no contract policy
@@ -25,6 +26,17 @@ changes. Design: [ARCHITECTURE.md § Writes: ordering and quoting](../doc/access
   Nothing is written.
 * `mode: observe` logs `Observe mode admits a write enforce would refuse: …` at `INFO` and lets the
   write through.
+
+## Before enabling
+
+Contract policies already stored on offerings may now refuse every order and quote: an ODRL `Offer`
+with an `odrl:target`, or a policy using `tmf:relatedParty` as an owner exemption, was ignored on
+this path and now answers `403`, also under `fail-open: true`. Run with `access-policy.mode: observe`
+first. Every contract policy the API will refuse logs a `WARN` `Contract policy <uid> of <offering>
+is refused: its verdict may depend on the order or quote…`. Every write that `enforce` would refuse
+logs `Observe mode admits a write enforce would refuse: …` at `INFO`. Rewrite the policies named in
+the `WARN` lines so that they constrain only the subject (`vc:*`, `dspace:membershipType`), then
+switch to `enforce`.
 
 ## Writing contract policies
 
@@ -46,3 +58,9 @@ item field or any operand the API cannot prove subject-side is denied without a 
   `product.id`) and names no `productOffering` is not contract-checked.
 * The customer `relatedParty` of an order or quote is not bound to the caller: a permitted caller
   can order on behalf of another party.
+* Orders and quotes have no write authorization. A `PATCH` re-decides stored offerings only when it
+  changes the top-level `relatedParty`; a change of `billingAccount` (order or item) or of an item's
+  `relatedParty` is not re-decided.
+* A `PATCH` that changes `relatedParty` (for example a provider adding itself as `seller`) or adds an
+  item naming an offering is decided for the patching subject. A provider that its own contract
+  policy does not permit gets `403` for such a patch.

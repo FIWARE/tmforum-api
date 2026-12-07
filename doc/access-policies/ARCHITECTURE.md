@@ -634,7 +634,9 @@ without a request, it decides as the anonymous subject, so a lost request contex
   * a denying policy: `<offering> may not be contracted: contract policy <uid> denies it.`
   * a policy the server refuses to evaluate (not subject-only, or unreadable):
     `<offering> may not be contracted: its contract policy <uid> cannot be evaluated. Contact its
-    provider.` No credential satisfies it; only the provider can fix the policy.
+    provider.` No credential satisfies it; only the provider can fix the policy. A policy without a
+    readable uid: `<offering> may not be contracted: one of its policies cannot be evaluated. Contact
+    its provider.`
   * an order or quote that cannot be rendered, a code defect logged at WARN: `<offering> may not be
     contracted: the order or quote could not be checked against its contract policy. Contact the
     operator of this API.`
@@ -654,6 +656,9 @@ without a request, it decides as the anonymous subject, so a lost request contex
   subject. Other fields (`state`, `billingAccount`, …) are not contract-relevant; who may patch an
   order at all is write authorization, which this check does not provide. An offering added while
   the feature was off is not decided by a later patch, unless that patch changes `relatedParty`.
+  The other way round, a provider's patch that changes `relatedParty` (for example adding itself as
+  `seller`) or adds an item naming an offering is decided for the provider, and a provider its own
+  contract policy does not permit gets `403`.
 * **The decision is for the caller, not for the named customer.** The PDP decides for the bearer
   token's subject, as on the DSP path, where the consumer negotiates for itself. The `relatedParty`
   of the order or quote is caller-written and is not compared with the subject, so a permitted
@@ -664,9 +669,9 @@ without a request, it decides as the anonymous subject, so a lost request contex
 * **The existence oracle stays open.** The `403` names the offering, and the uid of its contract
   policy, even when the offering is invisible at `catalog`. Reference validation already exposes the
   offering's existence (`400` vs. success);
-  [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) closes both. The policy uid
-  is the one extra piece: a deployment whose uids name confidential providers or product lines
-  should use opaque uids.
+  [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) is planned to close both;
+  until then, the policy uid is the one extra piece: a deployment whose uids name confidential
+  providers or product lines should use opaque uids.
 
 ## Bypass: no caller is exempted locally
 
@@ -814,7 +819,7 @@ information ([C7](./ANALYSIS.md#constraints-that-shape-any-solution)). A denied 
 caller can tell which credential it lacks. The `403` is answered even when the caller cannot see the
 offering, so it confirms that the offering exists. Reference validation already reveals this (`400`
 for an unknown id), and [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle)
-closes both.
+is planned to close both.
 
 A fail-closed denial must be distinguishable in the audit record from a policy denial. An operator
 hunting for the policy that hid an entity, when the real cause was an unreachable PDP, is a bad

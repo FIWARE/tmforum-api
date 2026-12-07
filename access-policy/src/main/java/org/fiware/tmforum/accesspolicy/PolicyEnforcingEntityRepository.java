@@ -91,15 +91,6 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		this.clientAddressResolver = clientAddressResolver;
 	}
 
-	// wires its own decider, for tests that build the decorator by hand
-	PolicyEnforcingEntityRepository(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
-			PolicyResolver policyResolver, DecisionCache decisionCache, CompositionCache compositionCache,
-			AccessPolicyProperties properties, PolicyResourceRenderer renderer,
-			HttpClientAddressResolver clientAddressResolver) {
-		this(delegate, policyCarriers, policyResolver, new PolicyDecider(decisionCache, properties), compositionCache,
-				properties, renderer, clientAddressResolver);
-	}
-
 	/** The undecorated adapter, exposed so the wiring can be asserted on a running context. */
 	public EntityRepository getDelegate() {
 		return delegate;

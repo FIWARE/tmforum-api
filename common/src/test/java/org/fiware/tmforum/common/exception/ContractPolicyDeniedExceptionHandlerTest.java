@@ -23,6 +23,7 @@ class ContractPolicyDeniedExceptionHandlerTest {
 	private static final String NO_POLICY_UID = "none";
 	private static final String NO_POLICY_PERMITS = "no contract policy permits it";
 	private static final String CANNOT_BE_EVALUATED = "cannot be evaluated. Contact its provider";
+	private static final String ONE_CANNOT_BE_EVALUATED = "one of its policies " + CANNOT_BE_EVALUATED;
 	private static final String CONTACT_OPERATOR = "Contact the operator of this API";
 
 	private final ContractPolicyDeniedExceptionHandler handler = new ContractPolicyDeniedExceptionHandler(new TmForumExceptionHandler());
@@ -33,6 +34,8 @@ class ContractPolicyDeniedExceptionHandlerTest {
 						"contract policy " + POLICY_UID + " denies it"),
 				Arguments.of(new ContractPolicyDeniedException(OFFERING_ID, POLICY_UID,
 						AccessDecision.Source.UNREADABLE_POLICY), POLICY_UID + " " + CANNOT_BE_EVALUATED),
+				Arguments.of(new ContractPolicyDeniedException(OFFERING_ID, null,
+						AccessDecision.Source.UNREADABLE_POLICY), ONE_CANNOT_BE_EVALUATED),
 				Arguments.of(new ContractPolicyDeniedException(OFFERING_ID, null, AccessDecision.Source.DEFAULT),
 						NO_POLICY_PERMITS),
 				Arguments.of(new ContractPolicyDeniedException(OFFERING_ID, null,
