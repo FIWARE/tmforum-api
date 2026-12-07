@@ -141,9 +141,25 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
       `service-inventory` or `service-order-management`, none of which carries `product-shared-models`. Without this
       rule those modules would pass the hidden id through and keep the oracle open.
       - "Governed at all" needs a list that does not depend on the classpath. Add `GovernedEntityTypes.ALL` to
-        `access-policy`, a constant set of the five carriers' entity types (`IdHelper.entityTypesOf` of the carried
-        classes). `PolicyCarriers` fails the boot when a carrier names a type missing from it, and an `all-in-one`
-        context test asserts that the union of all carriers' `entityTypes()` equals it, so the list cannot drift.
+        `access-policy` as a **literal** string set: `product-offering`, `product-specification`, `catalog`,
+        `category`, `service-specification`. It cannot be computed there: the `below-common` enforcer rule allows
+        only `storage-api`, so `IdHelper` (`common`) and the carried classes (shared-models) are out of reach. Do not
+        add a dependency to compute it; the enforcer rejects it.
+      - The decorator treats a type as governed when it is in `GovernedEntityTypes.ALL` **or** among the registered
+        carriers' `entityTypes()`. In production the two agree (see the guard below); in unit tests the synthetic
+        carriers (`"governed"`, `"node"`, …) stay governed without touching `ALL`.
+      - Drift guards, none of them in the `PolicyCarriers` constructor. The access-policy unit tests build
+        `PolicyCarriers` from synthetic types (`PolicyCarriersTest.GOVERNED_TYPE`, `PolicyResolverTest.NODE_TYPE` and
+        `BROKEN_TYPE`, `PolicyCarrierTest`'s `"offering"`, `PolicyEnforcingEntityRepositoryTest`'s
+        `Offering.class.getSimpleName()`), so a constructor check would break all of them. Instead:
+        - A new `@Context` bean `GovernedEntityTypesGuard` (same `@Requires` as the other beans, next to
+          `AccessPolicyConfigurationGuard`) fails the boot when a registered carrier names a type missing from `ALL`.
+          Unit tests never construct it. The one context test with a synthetic carrier,
+          `PolicyEnforcingEntityRepositoryContextTest` (`"wiring-node"`), switches its carrier type and ids to a type
+          from `ALL` (e.g. `catalog`); it is a wiring test, so the name does not matter.
+        - An `all-in-one` context test asserts that the union of all carriers' `entityTypes()` **equals** `ALL`. This
+          is the only guard against a type in `ALL` that no carrier names, and against a renamed `@MappingEnabled`
+          type. Each shared-models module's Step 2 coverage test also asserts that its carriers' types are in `ALL`.
       - Consequence: under `enforce`, those modules can no longer reference a governed type, even a permitted one.
         The fix for a module that needs it is a dependency on the carrier's shared-models module (which brings the
         view, Step 2), not a pass-through. No module is given that dependency in this ticket.
@@ -239,7 +255,10 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
       `retrieve` emitting off-thread.
     - `PolicyEnforcingReferenceReadRepositoryTest`: a reference whose stored type is in `GovernedEntityTypes.ALL` but
       has no carrier is dropped under `enforce` without a gate call, and admitted under `observe`.
-    - `PolicyCarriersTest`: a carrier naming a type missing from `GovernedEntityTypes.ALL` fails construction.
+    - `GovernedEntityTypesGuardTest`: a registered carrier naming a type missing from `GovernedEntityTypes.ALL` fails
+      the guard; carriers within `ALL` pass.
+    - `PolicyEnforcingReferenceReadRepositoryTest`: a synthetic carrier's type outside `ALL` is still decided through
+      the gate.
 - **PDP calls.** Do not add a cache of your own. Decisions go through `DecisionCache` inside `gated`, so references
   that share a policy cost one PDP call per (policy, subject), and repeated validation within `decision-ttl` costs
   none.
@@ -286,9 +305,11 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
   enabled, `ReferenceReadRepository` resolves to the decorator, and its delegate is the `@StorageAdapter` bean. When
   disabled, no decorator bean exists.
 - Acceptance: `mvn test -pl access-policy -am` and `mvn test -pl common,document-management,customer-bill-management,all-in-one -am`
-  are green, `AbstractApiControllerTest`, the two controller tests and the `GovernedEntityTypes` context test
-  included. The ArchUnit tests in `common` and
-  `all-in-one` (`StorageBoundaryTest`, `ControllerStorageBoundaryTest`) stay green.
+  are green, `AbstractApiControllerTest`, the two controller tests, `GovernedEntityTypesGuardTest` and the
+  `all-in-one` `GovernedEntityTypes` context test included. The existing synthetic-carrier tests (`PolicyCarriersTest`,
+  `PolicyCarrierTest`, `PolicyResolverTest`, `PolicyEnforcingEntityRepositoryTest`, and
+  `PolicyEnforcingEntityRepositoryContextTest` with its switched type) stay green. The ArchUnit tests in `common` and
+  `all-in-one` (`StorageBoundaryTest`, `ControllerStorageBoundaryTest`) and the `below-common` enforcer rule stay green.
 
 ### Step 4: `AccessPolicyReferenceValidationIT` and the port contract through the decorator
 Write the ITs that prove the oracle is closed end to end on all storages. Model them on `AccessPolicyProductOfferingIT`
