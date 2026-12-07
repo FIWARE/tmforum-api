@@ -38,8 +38,10 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 import static org.awaitility.Awaitility.await;
@@ -53,7 +55,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * AP-08, the {@code get} half of UC-1: an offering whose term carries a catalog-scope access policy is served to a
- * subject the PDP permits and answers a denied subject exactly like an entity that does not exist.
+ * subject the PDP permits and answers a denied subject exactly like an entity that does not exist. The read side of
+ * UC-2: the offering's contract policy never decides a read.
  * Runs on every storage backend.
  */
 @MicronautTest(packages = {"org.fiware.tmforum.productcatalog"}, contextBuilder = FirstMatchConfigContextBuilder.class)
@@ -90,13 +93,15 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 
 	/** The two subjects of UC-1 and the answer each gets for the governed offering. */
 	enum Caller {
-		A(TOKEN_A, HttpStatus.OK),
-		B(TOKEN_B, HttpStatus.NOT_FOUND);
+		A(IDENTITY_A, TOKEN_A, HttpStatus.OK),
+		B(IDENTITY_B, TOKEN_B, HttpStatus.NOT_FOUND);
 
+		private final String identity;
 		private final String token;
 		private final HttpStatus readStatus;
 
-		Caller(String token, HttpStatus readStatus) {
+		Caller(String identity, String token, HttpStatus readStatus) {
+			this.identity = identity;
 			this.token = token;
 			this.readStatus = readStatus;
 		}
@@ -170,6 +175,33 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 		if (caller.readStatus == HttpStatus.OK) {
 			assertEquals(id, body(read).get(ID).asString(), "The permitted read must return the offering.");
 		}
+	}
+
+	/**
+	 * UC-2, read side: the contract policy never decides a read, whichever way it would decide. A gets the offering
+	 * although its contract policy denies A, and a contract permit does not open the read the access policy denies B.
+	 */
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(Caller.class)
+	public void contractPolicyDoesNotDecideReads(Caller caller) throws Exception {
+		if (caller.readStatus == HttpStatus.OK) {
+			pdp().deny(CONTRACT_POLICY_UID, caller.identity, STUB_DENY_REASON);
+		} else {
+			pdp().permit(CONTRACT_POLICY_UID, caller.identity);
+		}
+		String id = createOffering();
+
+		HttpResponse<String> read = get(id, caller);
+
+		assertEquals(caller.readStatus, read.getStatus(), "The read must follow the access policy alone.");
+		boolean visible = caller.readStatus == HttpStatus.OK;
+		if (!visible) {
+			assertTrue(read.getBody(String.class).orElse("").contains(NOT_FOUND_MESSAGE),
+					"A denied read must answer the standard not-found body: " + read.body());
+		}
+		assertEquals(visible, list(caller).contains(id), "The list must follow the access policy alone.");
+		assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, caller.identity),
+				"A read must never evaluate a contract-negotiation policy.");
 	}
 
 	@Test
@@ -258,6 +290,15 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 	private HttpResponse<String> get(String id, Caller caller) throws Exception {
 		return callAndCatch(() -> httpClient.toBlocking()
 				.exchange(authorize(HttpRequest.GET(offeringPath(id)), caller), String.class));
+	}
+
+	private Set<String> list(Caller caller) throws Exception {
+		HttpResponse<String> list = callAndCatch(() -> httpClient.toBlocking()
+				.exchange(authorize(HttpRequest.GET(PRODUCT_OFFERING_PATH), caller), String.class));
+		assertEquals(HttpStatus.OK, list.getStatus(), list.body());
+		Set<String> ids = new HashSet<>();
+		body(list).forEach(item -> ids.add(item.get(ID).asString()));
+		return ids;
 	}
 
 	private HttpResponse<String> patch(String id, ObjectNode body, Caller caller) throws Exception {

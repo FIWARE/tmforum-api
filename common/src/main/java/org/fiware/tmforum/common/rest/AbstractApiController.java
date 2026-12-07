@@ -262,11 +262,17 @@ public abstract class AbstractApiController<T> {
 	 * Generic in the entity class, so that sub-type patches (TMF730) take the same path.
 	 */
 	protected <S extends T> Mono<S> patch(String id, S updatedObject, Mono<?> checkingMono, Class<S> entityClass) {
+		return patch(id, updatedObject, stored -> checkingMono, entityClass);
+	}
+
+	/** {@link #patch(String, Object, Mono, Class)} with a check that sees the stored entity. */
+	protected <S extends T> Mono<S> patch(String id, S updatedObject, Function<S, Mono<?>> checking,
+			Class<S> entityClass) {
 		return repository
 				.get(URI.create(id), entityClass)
 				.switchIfEmpty(
 						Mono.error(new TmForumException(NO_SUCH_ENTITY, TmForumExceptionReason.NOT_FOUND)))
-				.flatMap(entity -> checkingMono)
+				.flatMap(checking)
 				.flatMap(checked -> eventPublisher.updateWithEvent(id, updatedObject, entityClass))
 				.onErrorMap(AbstractApiController::isRejectedWrite, t -> rejectedWrite((StorageException) t, "updating"));
 	}

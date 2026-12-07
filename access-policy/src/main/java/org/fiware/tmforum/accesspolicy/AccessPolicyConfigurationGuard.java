@@ -25,7 +25,7 @@ import java.util.Set;
  * Micronaut binds any unknown boolean string as {@code false} and the default would win silently, and on an enabled
  * feature without the token settings, without exactly one PDP endpoint, or with a PDP path or timeout every call would
  * fail on, or an index load timeout every load would fail on. Warns about an enabled {@code total-count: upstream},
- * which leaks the size of the hidden set.
+ * which leaks the size of the hidden set, an unset audience and a JWKS URI that is not https.
  */
 @Slf4j
 @Context
@@ -51,7 +51,12 @@ public class AccessPolicyConfigurationGuard {
 	private static final String PDP_SERVICE_PATH_KEY = PolicyDecisionPoint.SERVICE_PREFIX + ".path";
 	private static final String PDP_SERVICE_KEYS = PDP_SERVICE_URL_KEY + " / " + PDP_SERVICE_URLS_KEY;
 	private static final String ROOT_PATH = "/";
-	private static final Set<String> HTTP_SCHEMES = Set.of("http", "https");
+	private static final String HTTPS_SCHEME = "https";
+	private static final Set<String> HTTP_SCHEMES = Set.of("http", HTTPS_SCHEME);
+	private static final String NO_AUDIENCE_LOG = AUDIENCE_KEY + " is unset: any token the issuer minted for another "
+			+ "service is accepted here. Set it to this API's audience.";
+	private static final String PLAIN_HTTP_JWKS_LOG = JWKS_URI_KEY + " {} is not https: whoever can alter that network "
+			+ "path can substitute the signing keys and mint any identity.";
 
 	private static final Map<String, Class<?>> TYPED_KEYS = Map.ofEntries(
 			typedKey("enabled", Boolean.class),
@@ -64,6 +69,7 @@ public class AccessPolicyConfigurationGuard {
 			typedKey("max-concurrent-lists", Integer.class),
 			typedKey("max-concurrent-lists-per-subject", Integer.class),
 			typedKey("max-container-scan", Integer.class),
+			typedKey("max-contract-offerings", Integer.class),
 			typedKey("decision-ttl", Duration.class),
 			Map.entry(INDEX_LOAD_TIMEOUT_KEY, Duration.class),
 			typedKey("fail-open", Boolean.class),
@@ -76,7 +82,8 @@ public class AccessPolicyConfigurationGuard {
 			AccessPolicyProperties.PREFIX + ".overfetch-factor", AccessPolicyProperties.PREFIX + ".max-window",
 			AccessPolicyProperties.PREFIX + ".max-concurrent-lists",
 			AccessPolicyProperties.PREFIX + ".max-concurrent-lists-per-subject",
-			AccessPolicyProperties.PREFIX + ".max-container-scan");
+			AccessPolicyProperties.PREFIX + ".max-container-scan",
+			AccessPolicyProperties.PREFIX + ".max-contract-offerings");
 
 	private static final String PDP_DECIDES = "the PDP now decides it";
 	private static final String NO_UPWARD_RULE = "no rule derives it any more";
@@ -142,6 +149,12 @@ public class AccessPolicyConfigurationGuard {
 		environment.getProperty(AUDIENCE_KEY, String.class).filter(String::isBlank).ifPresent(audience -> {
 			throw invalid(AUDIENCE_KEY, audience, "must not be blank, leave it unset to skip the audience check");
 		});
+		if (environment.getProperty(AUDIENCE_KEY, String.class).isEmpty()) {
+			log.warn(NO_AUDIENCE_LOG);
+		}
+		if (!HTTPS_SCHEME.equalsIgnoreCase(URI.create(jwksUri).getScheme())) {
+			log.warn(PLAIN_HTTP_JWKS_LOG, jwksUri);
+		}
 	}
 
 	// pdp.url is used as an absolute URI that bypasses the service, so setting both would silently ignore one of them

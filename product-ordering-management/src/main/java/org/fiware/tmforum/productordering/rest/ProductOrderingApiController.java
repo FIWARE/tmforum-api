@@ -9,6 +9,7 @@ import org.fiware.productordering.api.ProductOrderApi;
 import org.fiware.productordering.model.ProductOrderCreateVO;
 import org.fiware.productordering.model.ProductOrderUpdateVO;
 import org.fiware.productordering.model.ProductOrderVO;
+import org.fiware.tmforum.accesspolicy.ContractPolicyCheck;
 import org.fiware.tmforum.common.exception.TmForumException;
 import org.fiware.tmforum.common.exception.TmForumExceptionReason;
 import org.fiware.tmforum.common.mapping.IdHelper;
@@ -19,28 +20,39 @@ import org.fiware.tmforum.common.rest.AbstractApiController;
 import org.fiware.tmforum.common.validation.ReferenceValidationService;
 import org.fiware.tmforum.common.validation.ReferencedEntity;
 import org.fiware.tmforum.product.PriceAlteration;
+import org.fiware.tmforum.product.OfferingReferences;
+import org.fiware.tmforum.product.ProductOffering;
 import org.fiware.tmforum.product.ProductRefOrValue;
 import org.fiware.tmforum.productordering.TMForumMapper;
 import org.fiware.tmforum.productordering.domain.ProductOrder;
 import org.fiware.tmforum.productordering.domain.ProductOrderItem;
 import reactor.core.publisher.Mono;
 
+import java.net.URI;
 import java.time.Clock;
 import java.util.*;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Slf4j
 @Controller("${api.product-ordering-management.basepath:/}")
 public class ProductOrderingApiController extends AbstractApiController<ProductOrder> implements ProductOrderApi {
 
+	private static final OfferingReferences<ProductOrderItem> OFFERINGS = new OfferingReferences<>(
+			ProductOrderItem::getProductOffering, ProductOrderItem::getProduct, ProductOrderItem::getProductOrderItem);
+
 	private final TMForumMapper tmForumMapper;
 	private final Clock clock;
+	// present only with access-policy.enabled
+	private final Optional<ContractPolicyCheck> contractPolicyCheck;
 
 	public ProductOrderingApiController(QueryParser queryParser, ReferenceValidationService validationService,
-										EntityRepository repository, TMForumMapper tmForumMapper, Clock clock, TMForumEventHandler eventHandler) {
+										EntityRepository repository, TMForumMapper tmForumMapper, Clock clock, TMForumEventHandler eventHandler,
+										Optional<ContractPolicyCheck> contractPolicyCheck) {
 		super(queryParser, validationService, repository, eventHandler);
 		this.tmForumMapper = tmForumMapper;
 		this.clock = clock;
+		this.contractPolicyCheck = contractPolicyCheck;
 	}
 
 	@Override
@@ -51,7 +63,11 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 						IdHelper.toNgsiLd(UUID.randomUUID().toString(), ProductOrder.TYPE_PRODUCT_ORDER)));
 		productOrder.setOrderDate(clock.instant());
 
-		return create(getCheckingMono(productOrder), ProductOrder.class)
+		// chained outside getCheckingMono, whose onErrorMap would turn the 403 into a 400
+		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(productOrder);
+		return create(getCheckingMono(productOrder).flatMap(checked -> contractCheck.apply(
+						OFFERINGS.offeringIds(productOrder.getProductOrderItem())).thenReturn(checked)),
+				ProductOrder.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::created);
 	}
@@ -89,7 +105,12 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 			productOrder.setProductOrderItem(null);
 		}
 
-		return patch(id, productOrder, getCheckingMono(productOrder), ProductOrder.class)
+		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(productOrder);
+		return patch(id, productOrder, stored -> getCheckingMono(productOrder).flatMap(checked ->
+						contractCheck.apply(OFFERINGS.offeringIdsToDecide(
+								productOrder.getProductOrderItem(), productOrder.getRelatedParty(),
+								stored.getProductOrderItem(), stored.getRelatedParty())).thenReturn(checked)),
+				ProductOrder.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::ok);
 	}
@@ -102,6 +123,15 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 						TmForumExceptionReason.NOT_FOUND)))
 				.map(tmForumMapper::map)
 				.map(HttpResponse::ok);
+	}
+
+	// built on the request thread, where the check reads the subject; a denial answers 403 through common's
+	// ContractPolicyDeniedExceptionHandler
+	private Function<Collection<URI>, Mono<Void>> getContractCheck(ProductOrder productOrder) {
+		return contractPolicyCheck
+				.map(check -> check.contractCheckFor(ProductOffering.class, ProductOrder.TYPE_PRODUCT_ORDER,
+						productOrder.getId(), tmForumMapper.map(productOrder)))
+				.orElse(ids -> Mono.empty());
 	}
 
 	private Mono<ProductOrder> getCheckingMono(ProductOrder productOrder) {

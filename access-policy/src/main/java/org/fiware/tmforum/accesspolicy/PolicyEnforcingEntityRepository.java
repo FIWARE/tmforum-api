@@ -5,16 +5,15 @@ import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.context.ServerRequestContext;
 import io.micronaut.http.server.util.HttpClientAddressResolver;
+import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
-import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
 import org.fiware.tmforum.storage.EntityRepository;
 import org.fiware.tmforum.storage.PagedResult;
 import org.fiware.tmforum.storage.StorageAdapter;
 import org.fiware.tmforum.storage.query.EntityQuery;
-import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
@@ -43,7 +42,7 @@ import java.util.function.Supplier;
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
 public class PolicyEnforcingEntityRepository implements EntityRepository {
 
-	static final String ACTION_READ = "read";
+	static final String ACTION_READ = PolicyDecider.ACTION_READ;
 	private static final String ANONYMOUS_IDENTITY = "anonymous";
 	// keeps an anonymous address apart from an identity of the same text in the slot map
 	private static final String ANONYMOUS_SLOT_PREFIX = "anonymous@";
@@ -70,21 +69,22 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private final EntityRepository delegate;
 	private final PolicyCarriers policyCarriers;
 	private final PolicyResolver policyResolver;
-	private final DecisionCache decisionCache;
+	private final PolicyDecider decider;
 	private final CompositionCache compositionCache;
 	private final AccessPolicyProperties properties;
 	private final PolicyResourceRenderer renderer;
 	private final HttpClientAddressResolver clientAddressResolver;
 	private final ListSlots listSlots = new ListSlots();
 
+	@Inject
 	public PolicyEnforcingEntityRepository(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
-			PolicyResolver policyResolver, DecisionCache decisionCache, CompositionCache compositionCache,
+			PolicyResolver policyResolver, PolicyDecider decider, CompositionCache compositionCache,
 			AccessPolicyProperties properties, PolicyResourceRenderer renderer,
 			HttpClientAddressResolver clientAddressResolver) {
 		this.delegate = delegate;
 		this.policyCarriers = policyCarriers;
 		this.policyResolver = policyResolver;
-		this.decisionCache = decisionCache;
+		this.decider = decider;
 		this.compositionCache = compositionCache;
 		this.properties = properties;
 		this.renderer = renderer;
@@ -140,35 +140,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	private Mono<AccessDecision> decideOn(Mono<ResolvedPolicies> policies, Object entity, String type, URI id,
 			Subject subject) {
-		return policies
-				// the composition walk may complete on the adapter's I/O thread, and the render below may block
-				.publishOn(Schedulers.boundedElastic())
-				.flatMap(resolved -> decide(resolved, entity, type, id, subject));
-	}
-
-	private Mono<AccessDecision> decide(ResolvedPolicies resolved, Object entity, String type, URI id,
-			Subject subject) {
-		boolean defaultAllows = properties.getDefaultDecision() == Decision.ALLOW;
-		// a container's policy may narrow but never widen the default: no container writer can expose an entity
-		if (resolved.isEmpty() || (resolved.containerHeldOnly() && !defaultAllows)) {
-			return Mono.just(AccessDecision.defaultDecision(defaultAllows));
-		}
-		ValidationRequest.Resource resource;
-		try {
-			// once per entity, shared by every carried policy; synchronous and may load a @schemaLocation schema, so
-			// decide publishes it on boundedElastic
-			resource = new ValidationRequest.Resource(type, id.toString(), renderer.render(entity));
-		} catch (EntityUnrenderableException e) {
-			return Mono.just(AccessDecision.entityUnrenderable(e.getMessage()));
-		}
-		// unreadable first: they cost no PDP call and, failing closed, spare every other one
-		Flux<AccessDecision> unreadable = Flux.fromIterable(resolved.unreadable())
-				.map(policy -> policy.decision(properties.isFailOpen()));
-		Flux<AccessDecision> carried = Flux.fromIterable(resolved.policies().entrySet())
-				.concatMap(policy -> decisionCache.decide(policy.getKey(), policy.getValue(),
-						PolicyScope.CATALOG.value(), ACTION_READ, resource, subject));
-		// the first denial ends the check, so no further PDP call is made
-		return Flux.concat(unreadable, carried).takeUntil(decision -> !decision.permitted()).last();
+		return decider.decideOn(policies, PolicyScope.CATALOG, ACTION_READ,
+				() -> new ValidationRequest.Resource(type, id.toString(), renderer.render(entity)), subject);
 	}
 
 	/** The {@code <type>} of {@code urn:ngsi-ld:<type>:<id>}, else the class's simple name. */

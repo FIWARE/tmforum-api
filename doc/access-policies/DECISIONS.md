@@ -201,13 +201,16 @@ not confirm a restricted product exists by probing ids. But a caller refused an 
 why.
 
 **Decision.** A read denied at scope `catalog` answers `404` with the standard error body. An order
-denied at `contract.negotiation` answers `403`, naming the offering and the failing policy uid.
+or quote denied at `contract.negotiation` answers `403`, naming the offering and the failing policy
+uid.
 
 **Consequences.**
 * Probing ids yields nothing, and the answer matches the Dataspace Protocol side, where a filtered
   asset is simply absent from the catalog.
-* A caller refused an order has already seen the offering, so there is nothing left to conceal and a
-  `404` would be misleading. They get an actionable error.
+* A caller refused an order or quote learns which policy refused it, so it can find out which
+  credential to obtain. The `403` is answered even when the caller cannot see the offering, so it
+  confirms that the offering exists, as reference validation's `400` already does.
+  [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) is planned to close both.
 * Cost: an operator debugging a `404` needs the audit log, because the response deliberately does not
   say. That is what [UC-11](./USE_CASES.md#uc-11--a-denied-access-is-auditable) is for.
 

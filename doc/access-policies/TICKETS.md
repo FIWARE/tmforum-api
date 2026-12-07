@@ -847,7 +847,25 @@ with `403` before anything is written
 * A `403` names the offering and the policy uid; a `404` from the read path still says nothing
   ([AP-5](./DECISIONS.md#ap-5--a-denied-read-answers-404-a-denied-order-answers-403)).
 
-**Tests.** `AccessPolicyOrderingIT`, and the ordering half of `AccessPolicyProductOfferingIT`.
+**As built.**
+* The PDP gets the offering's `contract.negotiation` policies with the order or quote being written as
+  `resource` (`type` `product-order`/`quote`, its id, its TMF body). That body is caller-supplied, so a
+  contract policy decides on the subject alone; one not provably subject-only is denied without a PDP
+  call, also under `fail-open`. The offering is the resource only at `catalog`.
+* Both offering paths of an item are checked: `productOffering` and `product.productOffering`
+  (and nested `productOrderItem`s and `quoteItem`s).
+* `403` for a denial, an unreadable policy and the default deny (only under `default-decision: deny`); `503` for a PDP without verdict in
+  `enforce`; `observe` logs at INFO and permits.
+* `PATCH` decides only the offerings it adds to the stored order or quote; one already on it is not
+  decided again, so a provider can still answer a quote. A `PATCH` that changes `relatedParty`
+  decides every offering the order or quote ends up with.
+* The `403` message depends on why: a denying policy, a policy the server cannot evaluate (contact
+  its provider), an order the server cannot render (contact the operator), or the default deny.
+* The decision is for the token's subject; the customer `relatedParty` is not bound to it.
+* The existence oracle of the `403` is left to [AP-17](#ap-17--close-the-reference-port-existence-oracle).
+
+**Tests.** `AccessPolicyOrderingIT`, `AccessPolicyQuoteIT`, and the ordering half of
+`AccessPolicyProductOfferingIT`.
 
 ---
 

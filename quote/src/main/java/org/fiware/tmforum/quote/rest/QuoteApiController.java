@@ -9,6 +9,7 @@ import org.fiware.quote.api.QuoteApi;
 import org.fiware.quote.model.QuoteCreateVO;
 import org.fiware.quote.model.QuoteUpdateVO;
 import org.fiware.quote.model.QuoteVO;
+import org.fiware.tmforum.accesspolicy.ContractPolicyCheck;
 import org.fiware.tmforum.common.exception.TmForumException;
 import org.fiware.tmforum.common.exception.TmForumExceptionReason;
 import org.fiware.tmforum.common.mapping.IdHelper;
@@ -22,21 +23,30 @@ import org.fiware.tmforum.product.*;
 import org.fiware.tmforum.quote.TMForumMapper;
 import reactor.core.publisher.Mono;
 
+import java.net.URI;
 import java.time.Clock;
 import java.util.*;
+import java.util.function.Function;
 
 @Slf4j
 @Controller("${api.quote.basepath:/}")
 public class QuoteApiController extends AbstractApiController<Quote> implements QuoteApi {
 
+	private static final OfferingReferences<QuoteItem> OFFERINGS = new OfferingReferences<>(
+			QuoteItem::getProductOffering, QuoteItem::getProduct, QuoteItem::getQuoteItem);
+
 	private final TMForumMapper tmForumMapper;
 	private final Clock clock;
+	// present only with access-policy.enabled
+	private final Optional<ContractPolicyCheck> contractPolicyCheck;
 
 	public QuoteApiController(QueryParser queryParser, ReferenceValidationService validationService,
-							  EntityRepository productCatalogRepository, TMForumMapper tmForumMapper, Clock clock, TMForumEventHandler eventHandler) {
+							  EntityRepository productCatalogRepository, TMForumMapper tmForumMapper, Clock clock, TMForumEventHandler eventHandler,
+							  Optional<ContractPolicyCheck> contractPolicyCheck) {
 		super(queryParser, validationService, productCatalogRepository, eventHandler);
 		this.tmForumMapper = tmForumMapper;
 		this.clock = clock;
+		this.contractPolicyCheck = contractPolicyCheck;
 	}
 
 
@@ -52,11 +62,22 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 			throw new TmForumException("Quotes need at least one QuoteItem.", TmForumExceptionReason.INVALID_DATA);
 		}
 
-		return create(getCheckingMono(quote), Quote.class)
+		// chained outside getCheckingMono, whose onErrorMap would turn the 403 into a 400
+		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(quote);
+		return create(getCheckingMono(quote).flatMap(checked ->
+						contractCheck.apply(OFFERINGS.offeringIds(quote.getQuoteItem())).thenReturn(checked)), Quote.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::created);
 	}
 
+	// built on the request thread, where the check reads the subject; a denial answers 403 through common's
+	// ContractPolicyDeniedExceptionHandler
+	private Function<Collection<URI>, Mono<Void>> getContractCheck(Quote quote) {
+		return contractPolicyCheck
+				.map(check -> check.contractCheckFor(ProductOffering.class, Quote.TYPE_QUOTE, quote.getId(),
+						tmForumMapper.map(quote)))
+				.orElse(ids -> Mono.empty());
+	}
 
 	private Mono<Quote> getCheckingMono(Quote quote) {
 		List<List<? extends ReferencedEntity>> references = new ArrayList<>();
@@ -156,7 +177,11 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 			quote.setQuoteItem(null);
 		}
 
-		return patch(id, quote, getCheckingMono(quote), Quote.class)
+		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(quote);
+		return patch(id, quote, stored -> getCheckingMono(quote).flatMap(checked -> contractCheck.apply(
+						OFFERINGS.offeringIdsToDecide(quote.getQuoteItem(), quote.getRelatedParty(),
+								stored.getQuoteItem(), stored.getRelatedParty())).thenReturn(checked)),
+				Quote.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::ok);
 	}

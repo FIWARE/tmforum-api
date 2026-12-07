@@ -20,9 +20,9 @@ asks. Everything here follows the conventions already used in
 
 | Operand | Meaning | Status |
 |---|---|---|
-| `tmf:resource` | the resource **type** (`productOffering`, `catalog`, …) | exists in the reference PDP |
-| `tmf:resourceId` | the instance id | **new** |
-| `tmf:relatedParty` | the caller's role on the entity. The right operand is a `role` string; `odrl:eq` holds when some entry of the forwarded entity's `relatedParty` has that `role` and an `id` the PAP resolves (e.g. `urn:ngsi-ld:organization:<uuid>` to a DID) to the subject's identity | **new** |
+| `tmf:resource` | the resource **type**, the NGSI-LD type segment of the governed entity's id (`product-offering`, `catalog`, …). `catalog` scope only: a `contract.negotiation` policy that reads it is refused ([What the PDP receives](#what-the-pdp-receives)) | exists in the reference PDP |
+| `tmf:resourceId` | the governed entity's id. `catalog` scope only, as for `tmf:resource` | **new** |
+| `tmf:relatedParty` | the caller's role on the entity. The right operand is a `role` string; `odrl:eq` holds when some entry of the forwarded entity's `relatedParty` has that `role` and an `id` the PAP resolves (e.g. `urn:ngsi-ld:organization:<uuid>` to a DID) to the subject's identity. `catalog` scope only: at `contract.negotiation` the forwarded entity is the caller's own order, so a contract policy that reads it is refused ([What the PDP receives](#what-the-pdp-receives)) | **new** |
 | `tmf:catalog`, `tmf:category` | the containing catalog / category, read by the PAP from the forwarded entity. That entity shows only the links it holds itself (e.g. `ProductOffering.category`), not container-side ones such as `Category.productOffering`, so such a constraint sees less than the API's composition does | **new** |
 | `vc:type`, `vc:role` | credential type, role claim | exist in the reference PDP |
 | `vc:<claim>` | any claim of a presented, verified credential — `vc:country`, `vc:legalName`, … | **new** (generic form) |
@@ -160,6 +160,14 @@ schema that does not require it.
 
 This is byte-for-byte the shape the DSP path already uses
 ([the DSC's DSP integration guide](https://github.com/FIWARE/data-space-connector/blob/main/doc/DSP_INTEGRATION.md#prepare-the-offering)) — which is the point.
+
+The parity holds for contract policies that read only the subject (`dspace:membershipType`, `vc:*`),
+like this one. On the TMF path the resource at `contract.negotiation` is the order or quote being
+created, on the DSP path it is the offering. A contract policy that reads `tmf:resource` or
+`tmf:resourceId` would decide differently on the two paths, so this project refuses every order or
+quote write (`POST`, a `PATCH` that adds the offering, or a `PATCH` that changes `relatedParty`)
+that such a policy governs, without asking the PDP: `tmf:resource eq product-offering` permits a DSP
+negotiation and blocks ordering and quoting through TMF.
 
 ## A catalog restricted to a named partner
 
@@ -353,7 +361,7 @@ entity the PDP receives equals the `GET` body), and the envelope with
       "protocol": "tmf",
       "action": "read",
       "resource": {
-        "type": "ProductSpecification",
+        "type": "product-specification",
         "id": "urn:ngsi-ld:product-specification:42",
         "entity": {
           "id": "urn:ngsi-ld:product-specification:42",
@@ -393,7 +401,48 @@ names (`@referredType`, `@schemaLocation`), extension fields such as `region` as
 without a token, or with a rejected one, carries neither `token` nor `identity` and is decided as
 anonymous.
 
+At `contract.negotiation` (action `use`) the policy is still the offering's contract policy, but the
+resource is the order or quote being written, in its TMF format: on `POST` as `POST` answers it, on
+`PATCH` the patch body. The offering
+appears only as the reference in an item, directly or inline on the product:
+
+```json
+"payload": {
+  "scope": "contract.negotiation",
+  "protocol": "tmf",
+  "action": "use",
+  "resource": {
+    "type": "product-order",
+    "id": "urn:ngsi-ld:product-order:7",
+    "entity": {
+      "id": "urn:ngsi-ld:product-order:7",
+      "productOrderItem": [
+        { "id": "item-1", "action": "add",
+          "productOffering": { "id": "urn:ngsi-ld:product-offering:42" } }
+      ]
+    }
+  }
+}
+```
+
+An order or quote referencing several offerings sends each offering's policies with the same whole
+order, and nothing says which item the policy came from.
+
+**That resource is caller-supplied.** Every field of the order — `relatedParty`, the items, the
+prices — is what the caller put in the request body; reference validation only checks that a
+referenced entity exists. A contract policy must therefore decide on the subject alone (`vc:*`,
+`dspace:membershipType`): a caller can name its own organization `provider` on its order, so the
+owner exemption of [The owner keeps reading its own entity](#the-owner-keeps-reading-its-own-entity)
+does not carry over to contract policies. The API enforces this: a contract policy it cannot prove
+subject-only (`odrl:target`, `tmf:relatedParty`, `tmf:resource`, `tmf:resourceId`, an item field,
+any unknown operand) is denied at `contract.negotiation` without asking the PDP, also under
+`fail-open: true`, and a `WARN` names its uid.
+
 `protocol` is `"tmf"` from this project and `"dsp"` from the EDC connector. A policy that ignores it — which is almost
-every policy — is enforced identically on both paths. A policy that reads it can deliberately
+every policy — is enforced identically on both paths, except a `contract.negotiation` policy that
+reads the resource (`tmf:resource`, `tmf:resourceId`, an item field): its resource is the order or
+quote here and the offering on the DSP path ([Visible but not orderable](#visible-but-not-orderable)),
+so this project denies it outright. A `catalog` policy that reads `protocol` can deliberately
 differ, and the difference is then visible in the policy text rather than hidden in deployment
-configuration.
+configuration. At `contract.negotiation` a `protocol` operand is not provably subject-side, so this
+project denies such a policy too.

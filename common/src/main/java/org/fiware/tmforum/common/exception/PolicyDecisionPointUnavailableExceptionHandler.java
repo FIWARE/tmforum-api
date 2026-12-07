@@ -12,8 +12,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.accesspolicy.PolicyDecisionPointUnavailableException;
 
 /**
- * Answers a list the PDP could not decide with {@code 503} and a {@code Retry-After}: an outage, not a client error,
- * and not a page the client could tell apart from a filtered one.
+ * Answers a list or write the PDP could not decide with {@code 503} and a {@code Retry-After}: an outage, not a client
+ * error, and not a page the client could tell apart from a filtered one.
  */
 @Produces
 @Singleton
@@ -26,8 +26,9 @@ public class PolicyDecisionPointUnavailableExceptionHandler
 	public static final String MESSAGE = "The access policy decision point is unavailable. Retry later.";
 	/** Seconds a client waits before retrying: longer than for a full list cap, since an outage outlasts a list. */
 	public static final int RETRY_AFTER_SECONDS = 5;
-	private static final String LOG_MESSAGE = "Ended a list of {} at its first undecided entity: {}";
-	private static final String UNKNOWN_PATH = "a list outside a request";
+	private static final String LOG_MESSAGE = "Answered 503 to {}: the PDP gave no verdict ({}). Check the PDP's "
+			+ "availability, or access-policy.pdp.timeout";
+	private static final String UNKNOWN_PATH = "a request outside the HTTP context";
 
 	@Override
 	public HttpResponse<ErrorDetails> handle(HttpRequest request, PolicyDecisionPointUnavailableException exception) {
