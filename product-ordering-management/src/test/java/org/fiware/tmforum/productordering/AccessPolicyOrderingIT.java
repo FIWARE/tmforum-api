@@ -75,6 +75,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	private static final String OFFERING_NAME = "AP-16 offering";
 	private static final String ITEM_ID = "1";
 	private static final String NESTED_ITEM_ID = "1.1";
+	private static final String ADDED_ITEM_ID = "2";
 	private static final String ADD_ACTION = "add";
 	private static final String ID = "id";
 	private static final String ACTION = "action";
@@ -203,6 +204,40 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		assertDeniedWithoutWrite(postOrder(order), offeringId, ordersBefore);
 		assertEquals(1, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY),
 				"The inline offering's contract policy must be decided.");
+	}
+
+	@ParameterizedTest(name = "contract permits: {0} -> {1}")
+	@MethodSource("patchVerdicts")
+	public void decidesAnItemAddedByAPatch(boolean contractPermits, HttpStatus expected) {
+		rule(CONTRACT_POLICY_UID, true);
+		String offeringId = createOffering();
+		HttpResponse<String> created = postOrder(orderReferencing(offeringId));
+		assertEquals(HttpStatus.CREATED, created.getStatus(), created.body());
+		String orderId = body(created).get(ID).asString();
+		resetDecisions();
+		rule(CONTRACT_POLICY_UID, contractPermits);
+		ObjectNode patch = orderReferencing(offeringId);
+		ObjectNode added = item(ADDED_ITEM_ID);
+		added.putObject(PRODUCT_OFFERING).put(ID, offeringId);
+		((ArrayNode) patch.get(PRODUCT_ORDER_ITEM)).add(added);
+
+		HttpResponse<String> response = exchange(
+				HttpRequest.PATCH(PRODUCT_ORDER_PATH + "/" + orderId, patch.toString()).bearerAuth(TOKEN));
+
+		assertEquals(expected, response.getStatus(), response.body());
+		Map<String, Object> resource = map(map(map(contractRequest().get(JSON_INPUT)).get(PAYLOAD)).get(RESOURCE));
+		assertEquals(ProductOrder.TYPE_PRODUCT_ORDER, resource.get(TYPE));
+		assertEquals(orderId, resource.get(ID), "The resource id must be the id of the patched order.");
+		HttpResponse<String> stored = exchange(HttpRequest.GET(PRODUCT_ORDER_PATH + "/" + orderId).bearerAuth(TOKEN));
+		int expectedItems = expected == HttpStatus.OK ? 2 : 1;
+		assertEquals(expectedItems, body(stored).get(PRODUCT_ORDER_ITEM).size(),
+				"A denied patch must not be written.");
+	}
+
+	static Stream<Arguments> patchVerdicts() {
+		return Stream.of(
+				Arguments.of(false, HttpStatus.FORBIDDEN),
+				Arguments.of(true, HttpStatus.OK));
 	}
 
 	@Test

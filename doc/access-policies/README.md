@@ -66,8 +66,9 @@ storage port that filters what the port returns, and a client for the Policy Dec
 APIs behave exactly as they did before. With the feature on, a `GET` of a restricted entity answers `404`, a
 list omits it and still returns a full page, with `X-Total-Count`, the `Link` relations and the `206` status
 describing only what the caller may see (see `access-policy.total-count` in
-[ARCHITECTURE.md § Configuration](./ARCHITECTURE.md#configuration)), and a `ProductOrder` referencing it is refused
-with `403` before anything is written.
+[ARCHITECTURE.md § Configuration](./ARCHITECTURE.md#configuration)), and a `ProductOrder` or `Quote` referencing an
+offering whose contract policy does not permit the caller is refused with `403` before anything is written,
+whether or not the caller may see that offering.
 
 ## Prerequisites outside this project
 

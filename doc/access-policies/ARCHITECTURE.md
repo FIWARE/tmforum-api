@@ -131,7 +131,7 @@ reads the entity through the decorated port before writing it, and a denial answ
 | Scope | Asked when | Denial means |
 |---|---|---|
 | `catalog` | reading a governed entity | omitted from the list; a direct `GET /{id}` answers `404` |
-| `contract.negotiation` | creating a `ProductOrder` or `Quote` | `403`, naming the offering |
+| `contract.negotiation` | creating or patching a `ProductOrder` or `Quote` | `403`, naming the offering |
 
 These are the scope names the Dataspace Protocol side already uses, deliberately: a policy written
 once is evaluated the same way on both paths ([C6](./ANALYSIS.md#constraints-that-shape-any-solution)).
@@ -414,7 +414,7 @@ POST {access-policy.pdp.url}/validate
   "policy":    { "…the policy the entity carries, expanded JSON-LD…" },
   "jsonInput": {
     "payload": { "scope": "catalog", "protocol": "tmf", "action": "read",
-                 "resource": { "type": "ProductOffering", "id": "urn:ngsi-ld:ProductOffering:42",
+                 "resource": { "type": "product-offering", "id": "urn:ngsi-ld:product-offering:42",
                                "entity": { "…the TMF resource, exactly as GET returns it…" } } },
     "subject": { "identity": "did:web:consumer.example",
                  "token": "eyJ…the validated bearer token, as presented…",
@@ -445,7 +445,8 @@ the token and forwards two things, extracting nothing from either:
   defect: the read is denied with `Source.ENTITY_UNRENDERABLE` and no PDP call
   ([Defaults and failure modes](#defaults-and-failure-modes)). The entity is rendered once per `get`,
   and only when it carries a policy.
-  At `contract.negotiation` the resource is not the offering but the order or quote being created
+  `resource.type` is the NGSI-LD type segment of the id (`product-offering`, `catalog`, …).
+  At `contract.negotiation` the resource is not the offering but the order or quote being written
   ([Writes: ordering and quoting](#writes-ordering-and-quoting)).
 * **`subject.token`** is the bearer token as presented, and only once it passed validation
   (signature, issuer, audience, expiry against the JWKS). A request without a token, or with a
@@ -588,39 +589,54 @@ An unpaged list (no `limit`) has no client page: it reports the storage's total 
 
 The read path needs no controller change. The write path does, and that asymmetry is worth stating.
 
-`POST /productOrder` and `POST /quote` reference an offering by id. The check belongs where the
-reference is already resolved — the create path of `product-ordering-management` and `quote`, which
-runs referential integrity through `ReferenceValidationService`. The module loads the referenced
-offering (through the **delegate**, so an invisible offering still resolves), evaluates its contract
-policy at `contract.negotiation`, and fails the create with `403` before anything is written. No
-order in an intermediate state is left behind.
+`POST` and `PATCH` of `/productOrder` and `/quote` reference an offering by id. The check belongs
+where the reference is already resolved — the create and patch paths of `product-ordering-management`
+and `quote`, which run referential integrity through `ReferenceValidationService`. The module loads
+the referenced offering (through the **delegate**, so an invisible offering still resolves), evaluates
+its contract policy at `contract.negotiation`, and fails the write with `403` before anything is
+written. No order in an intermediate state is left behind.
 
-Two API modules change, and only those two. The decision loop is `ContractPolicyCheck` in
-`access-policy`, which both controllers call after `getCheckingMono` and outside its `onErrorMap`.
+Only `product-ordering-management` and `quote` run the check; no other API module is involved. The
+decision loop is `ContractPolicyCheck` in `access-policy`, which both controllers call after
+`getCheckingMono` and outside its `onErrorMap`. `ContractPolicyDeniedExceptionHandler` in `common`
+turns a denial into the `403`.
 
 * **What the PDP receives.** The policy comes from the offering, the resource does not. At
-  `contract.negotiation` with action `use`, `resource` is the order or quote being created:
-  `type` `ProductOrder` or `Quote`, `id` the id the create assigned, and `entity` that order or quote
-  in its TMF format, as `POST` answers it. At `catalog`, `resource` is the governed entity itself
+  `contract.negotiation` with action `use`, `resource` is the order or quote being written:
+  `type` `product-order` or `quote`, `id` the id the create assigned or the patched id, and `entity`
+  that order or quote in its TMF format. On `POST` it is the order as `POST` answers it; on `PATCH`
+  it is the patch body, not the merged result. At `catalog`, `resource` is the governed entity itself
   ([The PDP contract](#the-pdp-contract)). An order referencing several offerings sends each
   offering's policies with the same whole order; a policy that must tell offerings apart names its
   own offering in a constraint over the items.
+* **The resource is caller-supplied.** Every field of that `entity` comes from the request body:
+  `relatedParty`, the items, the prices. Reference validation only checks that a referenced entity
+  exists, not that the caller may name it. A `contract.negotiation` policy must therefore decide on
+  the subject alone (`vc:*`, `dspace:membershipType`). `tmf:relatedParty` and constraints over item
+  fields must not grant access there: a caller can name itself `provider` on its own order. The
+  owner exemption of `catalog` policies does not carry over to contract policies.
 * **Both offering paths count.** An item references its offering either directly
   (`productOrderItem[].productOffering`, `quoteItem[].productOffering`) or inline on the product
   (`…[].product.productOffering`). Nested `productOrderItem`s and `quoteItem`s are walked. An unknown
   offering referenced directly is still the `400` of reference validation, answered before any PDP
   call; an unknown inline offering is not reference-checked and is skipped, as before.
-* **Status mapping.** A denial, a fail-closed unreadable policy and the default deny of an offering
-  without policies answer `403`, naming the offering and the policy uid (`none` without one). The
-  message never carries claims, the token, the PDP reason or the rendered order. An order or quote
-  that cannot be rendered is a code defect: `403` without uid, logged at WARN. A PDP without verdict
-  in `enforce`, unless `fail-open`, is `503`. `mode: observe` logs the would-be denial at INFO and
-  permits.
-* **PATCH is out of scope.** `PATCH` also runs `getCheckingMono`, so a patch that adds an item still
-  skips the contract check. A follow-up ticket closes this.
-* **The existence oracle stays open.** The `403` names the offering even when it is invisible at
-  `catalog`. Reference validation already exposes that (`400` vs. success);
-  [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) closes both.
+* **Status mapping.** A policy denial, a fail-closed unreadable policy and the default deny of an
+  offering without contract policies (only under `default-decision: deny`) answer `403`, naming the
+  offering and, when one denied, the policy uid. Without a denying policy the message says that no
+  contract policy permits the offering. The message never carries claims, the token, the PDP reason
+  or the rendered order. An order or quote that cannot be rendered is a code defect: `403` without
+  uid, logged at WARN. A PDP without verdict in `enforce`, unless `fail-open`, is `503`.
+  `mode: observe` logs the would-be denial at INFO (`Observe mode admits a write enforce would
+  refuse: …`) and permits.
+* **PATCH is checked like POST.** A patch that replaces the items is decided on the offerings of
+  its items, after reference validation and after the `404` of an unknown order or quote. A patch
+  without items asks the PDP nothing.
+* **The existence oracle stays open.** The `403` names the offering, and the uid of its contract
+  policy, even when the offering is invisible at `catalog`. Reference validation already exposes the
+  offering's existence (`400` vs. success);
+  [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) closes both. The policy uid
+  is the one extra piece: a deployment whose uids name confidential providers or product lines
+  should use opaque uids.
 
 ## Bypass: no caller is exempted locally
 
@@ -763,9 +779,12 @@ A broker that ignores the header is caught at read time by the index's null-coun
 PostgreSQL adapter always reports a total and needs nothing.
 
 A denied read answers **`404`**, never `403`: the existence of a restricted entity is itself
-information ([C7](./ANALYSIS.md#constraints-that-shape-any-solution)). A denied **order** answers
-`403` — by then the caller has demonstrably seen the offering, so there is nothing left to conceal
-and a `404` would be misleading.
+information ([C7](./ANALYSIS.md#constraints-that-shape-any-solution)). A denied **order** or
+**quote** answers `403` and names the offering and, when one denied, the contract policy uid, so the
+caller can tell which credential it lacks. The `403` is answered even when the caller cannot see the
+offering, so it confirms that the offering exists. Reference validation already reveals this (`400`
+for an unknown id), and [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle)
+closes both.
 
 A fail-closed denial must be distinguishable in the audit record from a policy denial. An operator
 hunting for the policy that hid an entity, when the real cause was an unreachable PDP, is a bad

@@ -22,7 +22,7 @@ import java.util.stream.Collectors;
 
 /**
  * Has the PDP decide, at scope {@code contract.negotiation} and action {@code use}, whether the current request may
- * create an order or quote referencing the given entities: their contract policies against the order or quote itself.
+ * create or patch an order or quote referencing the given entities: their contract policies against the order or quote.
  * Entities are read from the adapter, so one hidden at {@code catalog} is still decided.
  */
 @Slf4j
@@ -32,8 +32,9 @@ public class ContractPolicyCheck {
 
 	private static final String ANONYMOUS_IDENTITY = "anonymous";
 	// never claims, token, PDP reason or the rendered resource: they may hold PII and credentials
-	static final String OBSERVED_CONTRACT_DENIAL = "access-policy observe: contract policy {} of offering {} would deny "
-			+ "{} {} for {} (source {})";
+	static final String OBSERVED_CONTRACT_DENIAL = "Observe mode admits a write enforce would refuse: resource {} {}, "
+			+ "offering {}, subject {}, source {}, policy {}";
+	private static final String NO_POLICY_UID = "none";
 	static final String UNRENDERABLE_RESOURCE = "The contract check of {} denies {} {}: it cannot be rendered for the "
 			+ "PDP ({}).";
 
@@ -56,7 +57,7 @@ public class ContractPolicyCheck {
 	}
 
 	/**
-	 * Completes empty when every contract policy of the {@code ids} permits {@code tmfResource}, the VO being created as
+	 * Completes empty when every contract policy of the {@code ids} permits {@code tmfResource}, the VO being written as
 	 * {@code resourceType} {@code resourceId}. Errors with {@link ContractPolicyDeniedException} at the first denial, or
 	 * {@link PolicyDecisionPointUnavailableException} for a PDP without verdict in {@code enforce}. An id that is not
 	 * stored is skipped. Outside a request, or for an ungoverned {@code entityClass}, nothing is checked.
@@ -95,8 +96,9 @@ public class ContractPolicyCheck {
 		}
 		// read per call, never cached, so the mode can change at runtime
 		if (properties.getMode() == Mode.OBSERVE) {
-			log.info(OBSERVED_CONTRACT_DENIAL, decision.policyUid(), id, resourceType, resourceId,
-					subject.isAnonymous() ? ANONYMOUS_IDENTITY : subject.identity(), decision.source());
+			log.info(OBSERVED_CONTRACT_DENIAL, resourceType, resourceId, id,
+					subject.isAnonymous() ? ANONYMOUS_IDENTITY : subject.identity(), decision.source(),
+					Objects.toString(decision.policyUid(), NO_POLICY_UID));
 			return;
 		}
 		if (decision.source() == AccessDecision.Source.PDP_FAILURE) {

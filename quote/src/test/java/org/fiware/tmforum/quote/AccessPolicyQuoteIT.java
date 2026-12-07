@@ -76,6 +76,7 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 	private static final String OFFERING_NAME = "AP-16 offering";
 	private static final String ITEM_ID = "1";
 	private static final String NESTED_ITEM_ID = "1.1";
+	private static final String ADDED_ITEM_ID = "2";
 	private static final String ADD_ACTION = "add";
 	private static final String STATE = "state";
 	private static final String ID = "id";
@@ -205,6 +206,39 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 		assertDeniedWithoutWrite(postQuote(quote), offeringId, quotesBefore);
 		assertEquals(1, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY),
 				"The inline offering's contract policy must be decided.");
+	}
+
+	@ParameterizedTest(name = "contract permits: {0} -> {1}")
+	@MethodSource("patchVerdicts")
+	public void decidesAnItemAddedByAPatch(boolean contractPermits, HttpStatus expected) {
+		rule(CONTRACT_POLICY_UID, true);
+		String offeringId = createOffering();
+		HttpResponse<String> created = postQuote(quoteReferencing(offeringId));
+		assertEquals(HttpStatus.CREATED, created.getStatus(), created.body());
+		String quoteId = body(created).get(ID).asString();
+		resetDecisions();
+		rule(CONTRACT_POLICY_UID, contractPermits);
+		ObjectNode patch = quoteReferencing(offeringId);
+		ObjectNode added = item(ADDED_ITEM_ID);
+		added.putObject(PRODUCT_OFFERING).put(ID, offeringId);
+		((ArrayNode) patch.get(QUOTE_ITEM)).add(added);
+
+		HttpResponse<String> response = exchange(
+				HttpRequest.PATCH(QUOTE_PATH + "/" + quoteId, patch.toString()).bearerAuth(TOKEN));
+
+		assertEquals(expected, response.getStatus(), response.body());
+		Map<String, Object> resource = map(map(map(contractRequest().get(JSON_INPUT)).get(PAYLOAD)).get(RESOURCE));
+		assertEquals(Quote.TYPE_QUOTE, resource.get(TYPE));
+		assertEquals(quoteId, resource.get(ID), "The resource id must be the id of the patched quote.");
+		HttpResponse<String> stored = exchange(HttpRequest.GET(QUOTE_PATH + "/" + quoteId).bearerAuth(TOKEN));
+		int expectedItems = expected == HttpStatus.OK ? 2 : 1;
+		assertEquals(expectedItems, body(stored).get(QUOTE_ITEM).size(), "A denied patch must not be written.");
+	}
+
+	static Stream<Arguments> patchVerdicts() {
+		return Stream.of(
+				Arguments.of(false, HttpStatus.FORBIDDEN),
+				Arguments.of(true, HttpStatus.OK));
 	}
 
 	@Test

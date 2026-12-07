@@ -10,7 +10,6 @@ import org.fiware.productordering.model.ProductOrderCreateVO;
 import org.fiware.productordering.model.ProductOrderUpdateVO;
 import org.fiware.productordering.model.ProductOrderVO;
 import org.fiware.tmforum.accesspolicy.ContractPolicyCheck;
-import org.fiware.tmforum.accesspolicy.ContractPolicyDeniedException;
 import org.fiware.tmforum.common.exception.TmForumException;
 import org.fiware.tmforum.common.exception.TmForumExceptionReason;
 import org.fiware.tmforum.common.mapping.IdHelper;
@@ -37,10 +36,6 @@ import java.util.stream.Collectors;
 @Slf4j
 @Controller("${api.product-ordering-management.basepath:/}")
 public class ProductOrderingApiController extends AbstractApiController<ProductOrder> implements ProductOrderApi {
-
-	private static final String CONTRACT_DENIED_MESSAGE =
-			"Product offering %s may not be ordered: contract policy %s denies it.";
-	private static final String NO_POLICY_UID = "none";
 
 	private final TMForumMapper tmForumMapper;
 	private final Clock clock;
@@ -106,7 +101,10 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 			productOrder.setProductOrderItem(null);
 		}
 
-		return patch(id, productOrder, getCheckingMono(productOrder), ProductOrder.class)
+		// as on create: an item added by a patch is decided too
+		Mono<Void> contractCheck = getContractCheckingMono(productOrder);
+		return patch(id, productOrder, getCheckingMono(productOrder).flatMap(checked -> contractCheck.thenReturn(checked)),
+				ProductOrder.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::ok);
 	}
@@ -121,16 +119,13 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 				.map(HttpResponse::ok);
 	}
 
+	// a denial answers 403 through common's ContractPolicyDeniedExceptionHandler
 	private Mono<Void> getContractCheckingMono(ProductOrder productOrder) {
 		return contractPolicyCheck
 				.map(check -> check.requireContractable(getOfferingIds(productOrder.getProductOrderItem()),
 						ProductOffering.class, ProductOrder.TYPE_PRODUCT_ORDER, productOrder.getId(),
 						tmForumMapper.map(productOrder)))
-				.orElse(Mono.empty())
-				.onErrorMap(ContractPolicyDeniedException.class, e -> new TmForumException(
-						String.format(CONTRACT_DENIED_MESSAGE, e.entityId(),
-								Optional.ofNullable(e.policyUid()).orElse(NO_POLICY_UID)),
-						TmForumExceptionReason.FORBIDDEN));
+				.orElse(Mono.empty());
 	}
 
 	/**

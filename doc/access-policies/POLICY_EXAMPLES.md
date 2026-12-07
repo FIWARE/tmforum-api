@@ -20,9 +20,9 @@ asks. Everything here follows the conventions already used in
 
 | Operand | Meaning | Status |
 |---|---|---|
-| `tmf:resource` | the resource **type**: at `catalog` the governed entity's (`productOffering`, `catalog`, …), at `contract.negotiation` the order or quote being created (`ProductOrder`, `Quote`), never the offering | exists in the reference PDP |
-| `tmf:resourceId` | the instance id: at `catalog` the governed entity's, at `contract.negotiation` the id of the order or quote being created | **new** |
-| `tmf:relatedParty` | the caller's role on the entity. The right operand is a `role` string; `odrl:eq` holds when some entry of the forwarded entity's `relatedParty` has that `role` and an `id` the PAP resolves (e.g. `urn:ngsi-ld:organization:<uuid>` to a DID) to the subject's identity | **new** |
+| `tmf:resource` | the resource **type**, the NGSI-LD type segment of its id: at `catalog` the governed entity's (`product-offering`, `catalog`, …), at `contract.negotiation` the order or quote being created or patched (`product-order`, `quote`), never the offering | exists in the reference PDP |
+| `tmf:resourceId` | the instance id: at `catalog` the governed entity's, at `contract.negotiation` the id of the order or quote being created or patched | **new** |
+| `tmf:relatedParty` | the caller's role on the entity. The right operand is a `role` string; `odrl:eq` holds when some entry of the forwarded entity's `relatedParty` has that `role` and an `id` the PAP resolves (e.g. `urn:ngsi-ld:organization:<uuid>` to a DID) to the subject's identity. At `contract.negotiation` the forwarded entity is the caller's own order, so this operand must not grant access there ([What the PDP receives](#what-the-pdp-receives)) | **new** |
 | `tmf:catalog`, `tmf:category` | the containing catalog / category, read by the PAP from the forwarded entity. That entity shows only the links it holds itself (e.g. `ProductOffering.category`), not container-side ones such as `Category.productOffering`, so such a constraint sees less than the API's composition does | **new** |
 | `vc:type`, `vc:role` | credential type, role claim | exist in the reference PDP |
 | `vc:<claim>` | any claim of a presented, verified credential — `vc:country`, `vc:legalName`, … | **new** (generic form) |
@@ -164,7 +164,7 @@ This is byte-for-byte the shape the DSP path already uses
 The parity holds for contract policies that read only the subject (`dspace:membershipType`, `vc:*`),
 like this one. On the TMF path the resource at `contract.negotiation` is the order or quote being
 created, on the DSP path it is the offering. A contract policy that reads `tmf:resource` or
-`tmf:resourceId` therefore decides differently on the two paths: `tmf:resource eq productOffering`
+`tmf:resourceId` therefore decides differently on the two paths: `tmf:resource eq product-offering`
 permits a DSP negotiation and denies every `POST /productOrder`.
 
 ## A catalog restricted to a named partner
@@ -359,7 +359,7 @@ entity the PDP receives equals the `GET` body), and the envelope with
       "protocol": "tmf",
       "action": "read",
       "resource": {
-        "type": "ProductSpecification",
+        "type": "product-specification",
         "id": "urn:ngsi-ld:product-specification:42",
         "entity": {
           "id": "urn:ngsi-ld:product-specification:42",
@@ -400,7 +400,8 @@ without a token, or with a rejected one, carries neither `token` nor `identity` 
 anonymous.
 
 At `contract.negotiation` (action `use`) the policy is still the offering's contract policy, but the
-resource is the order or quote being created, in its TMF format as `POST` answers it. The offering
+resource is the order or quote being written, in its TMF format: on `POST` as `POST` answers it, on
+`PATCH` the patch body. The offering
 appears only as the reference in an item, directly or inline on the product:
 
 ```json
@@ -409,7 +410,7 @@ appears only as the reference in an item, directly or inline on the product:
   "protocol": "tmf",
   "action": "use",
   "resource": {
-    "type": "ProductOrder",
+    "type": "product-order",
     "id": "urn:ngsi-ld:product-order:7",
     "entity": {
       "id": "urn:ngsi-ld:product-order:7",
@@ -423,8 +424,15 @@ appears only as the reference in an item, directly or inline on the product:
 ```
 
 An order or quote referencing several offerings sends each offering's policies with the same whole
-order, and nothing says which item the policy came from. A policy that must tell offerings apart
-names its own offering, e.g. in a constraint over `productOrderItem[].productOffering.id`.
+order, and nothing says which item the policy came from.
+
+**That resource is caller-supplied.** Every field of the order — `relatedParty`, the items, the
+prices — is what the caller put in the request body; reference validation only checks that a
+referenced entity exists. A contract policy must therefore decide on the subject alone (`vc:*`,
+`dspace:membershipType`). `tmf:relatedParty` and constraints over order or item fields must not grant
+access at `contract.negotiation`: a caller can name its own organization `provider` on its order, so
+the owner exemption of [The owner keeps reading its own entity](#the-owner-keeps-reading-its-own-entity)
+does not carry over to contract policies.
 
 `protocol` is `"tmf"` from this project and `"dsp"` from the EDC connector. A policy that ignores it — which is almost
 every policy — is enforced identically on both paths, except a `contract.negotiation` policy that

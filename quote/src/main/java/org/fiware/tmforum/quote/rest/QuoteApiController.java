@@ -10,7 +10,6 @@ import org.fiware.quote.model.QuoteCreateVO;
 import org.fiware.quote.model.QuoteUpdateVO;
 import org.fiware.quote.model.QuoteVO;
 import org.fiware.tmforum.accesspolicy.ContractPolicyCheck;
-import org.fiware.tmforum.accesspolicy.ContractPolicyDeniedException;
 import org.fiware.tmforum.common.exception.TmForumException;
 import org.fiware.tmforum.common.exception.TmForumExceptionReason;
 import org.fiware.tmforum.common.mapping.IdHelper;
@@ -31,10 +30,6 @@ import java.util.*;
 @Slf4j
 @Controller("${api.quote.basepath:/}")
 public class QuoteApiController extends AbstractApiController<Quote> implements QuoteApi {
-
-	private static final String CONTRACT_DENIED_MESSAGE =
-			"Product offering %s may not be quoted: contract policy %s denies it.";
-	private static final String NO_POLICY_UID = "none";
 
 	private final TMForumMapper tmForumMapper;
 	private final Clock clock;
@@ -71,15 +66,12 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 				.map(HttpResponse::created);
 	}
 
+	// a denial answers 403 through common's ContractPolicyDeniedExceptionHandler
 	private Mono<Void> getContractCheckingMono(Quote quote) {
 		return contractPolicyCheck
 				.map(check -> check.requireContractable(getOfferingIds(quote.getQuoteItem()), ProductOffering.class,
 						Quote.TYPE_QUOTE, quote.getId(), tmForumMapper.map(quote)))
-				.orElse(Mono.empty())
-				.onErrorMap(ContractPolicyDeniedException.class, e -> new TmForumException(
-						String.format(CONTRACT_DENIED_MESSAGE, e.entityId(),
-								Optional.ofNullable(e.policyUid()).orElse(NO_POLICY_UID)),
-						TmForumExceptionReason.FORBIDDEN));
+				.orElse(Mono.empty());
 	}
 
 	/**
@@ -196,7 +188,9 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 			quote.setQuoteItem(null);
 		}
 
-		return patch(id, quote, getCheckingMono(quote), Quote.class)
+		// as on create: an item added by a patch is decided too
+		Mono<Void> contractCheck = getContractCheckingMono(quote);
+		return patch(id, quote, getCheckingMono(quote).flatMap(checked -> contractCheck.thenReturn(checked)), Quote.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::ok);
 	}
