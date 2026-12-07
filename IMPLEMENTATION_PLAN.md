@@ -109,7 +109,8 @@ quote, an inventory item or a bill would be dropped and answer `400` in `enforce
   - A view-less render for reference checks (type and id only) would decide a resource-constrained policy differently
     from the serving module. That either reopens the oracle or drops permitted references.
 - Acceptance: `mvn test -pl product-shared-models,service-shared-models,product-catalog,service-catalog -am` is green.
-  The existing access-policy ITs in `product-catalog` and `service-catalog` stay green unchanged.
+  The existing access-policy ITs in `product-catalog` stay green unchanged **with Step 2 alone**. Step 3's decorator
+  breaks some of their fixtures, and Step 4 lists them and their fixes.
 
 ### Step 3: `PolicyEnforcingReferenceReadRepository`, the decorator of the reference port
 New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnforcingReferenceReadRepository.java`.
@@ -248,6 +249,31 @@ and `AccessPolicyCatalogAndCategoryIT`, which provide the fixtures, `AccessPolic
   - `rejectsAnUnknownOfferingBeforeThePdp` stays as is: an unknown id is never emitted by the delegate, so the PDP is
     still not asked.
   - Run each IT once before rewriting it, and list every failure in the PR, so no affected test is missed.
+- Existing product-catalog access-policy ITs. Several of them build fixtures by POSTing an entity that references a
+  policy-carrying specification, category or catalog, as a caller that policy does not admit. With the decorator, that
+  reference is dropped, so the setup answers `400` (`AccessPolicyTestSupport.createOffering` throws "The offering must
+  be created"). Known cases:
+  - `AccessPolicyCompositionIT.restrictedSpecificationStaysResolvableToTheWalk`. The specification carries the owner
+    policy, and the stub admits only `IDENTITY_B`. `createOffering(specificationId, …)` POSTs anonymously.
+  - `AccessPolicyCompositionIT.chain(...)`. The product specification inherits the service specification's policy, and
+    the anonymous POST is denied by default. This hits every test using `chain` without `defaultAnswer(true)`, e.g.
+    `changedServicePolicyIsSeenWithoutWaitingForTheTtl` and `deletedServiceSpecificationLeavesNoLockout`.
+  - `AccessPolicyCompositionIT.apiWriteOnAComposedSpecificationIsSeenWithoutWaitingForTheTtl` (DELETE row). The
+    policy-carrying specification is created first and then referenced in an anonymous POST.
+  - `AccessPolicyCatalogAndCategoryIT.categoryPolicyIsInherited` and `theOfferingsOwnPolicyIsDecidedNextToItsCategorys`.
+    Offerings and sub-categories are POSTed as `TOKEN_A` under a policy-carrying category. Whether a row fails depends
+    on which identities the stub permits.
+  - `AccessPolicyCatalogIT`'s fixture graph (`createOffering`, `post(CATEGORY_PATH, …)` and the catalog POSTs
+    referencing categories that a catalog policy already governs) and `createdCatalogPolicyAppliesOnTheNextRead`.
+  - Fix for each one: create the fixture through the unfiltered `entityRepository`, as
+    `AccessPolicyTestSupport.createSpecification` already does, or POST it as a caller the policy admits. Do **not** add
+    stub permits or `defaultAnswer(true)` that change what the test asserts about the later read, and do not reset
+    the PDP counters in a way that hides the creation's PDP calls from an assertion that counts them. Where a count
+    assertion (`requestCount`) covers the setup, recheck it, because the creation now decides governed references.
+  - Run **every** access-policy IT once with the decorator in place, before fixing anything, and list the failures in
+    the PR. Today that is the 12 `AccessPolicy*IT` and `PolicyEnforcingEntityRepositoryContractIT` in
+    `product-catalog`, plus `AccessPolicyOrderingIT` and `AccessPolicyQuoteIT`. `service-catalog` and `all-in-one` have
+    none. Re-check that list when implementing, so a test added since is not missed.
 - Port contract: add `product-catalog/src/test/.../storage/PolicyEnforcingReferenceReadRepositoryContractIT.java`,
   mirroring `PolicyEnforcingEntityRepositoryContractIT`. Outside a request the decorator is a pure pass-through, so
   running the contract there would only re-test the adapter. Run it **inside a request** instead:
@@ -267,7 +293,9 @@ and `AccessPolicyCatalogAndCategoryIT`, which provide the fixtures, `AccessPolic
 - Acceptance:
   - `mvn integration-test -pl product-catalog -Dit.test='AccessPolicyReferenceValidationIT,PolicyEnforcingReferenceReadRepositoryContractIT' -DskipTests`
     is green on `orion-ld`, and with `-Dbroker=postgresql`.
-  - The ordering and quote access-policy ITs are green.
+  - Every access-policy IT (product-catalog, ordering, quote) is green on `orion-ld` and with
+    `-Dbroker=postgresql`, with the decorator in place. The PR lists the ones that failed before their fixtures were
+    changed.
   - The existing reference-validation ITs (feature off) are untouched and green.
 
 ### Step 5: Record the decision and correct the design docs
