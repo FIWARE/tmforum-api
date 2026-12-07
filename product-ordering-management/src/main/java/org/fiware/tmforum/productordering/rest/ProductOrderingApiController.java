@@ -9,6 +9,8 @@ import org.fiware.productordering.api.ProductOrderApi;
 import org.fiware.productordering.model.ProductOrderCreateVO;
 import org.fiware.productordering.model.ProductOrderUpdateVO;
 import org.fiware.productordering.model.ProductOrderVO;
+import org.fiware.tmforum.accesspolicy.ContractPolicyCheck;
+import org.fiware.tmforum.accesspolicy.ContractPolicyDeniedException;
 import org.fiware.tmforum.common.exception.TmForumException;
 import org.fiware.tmforum.common.exception.TmForumExceptionReason;
 import org.fiware.tmforum.common.mapping.IdHelper;
@@ -19,12 +21,15 @@ import org.fiware.tmforum.common.rest.AbstractApiController;
 import org.fiware.tmforum.common.validation.ReferenceValidationService;
 import org.fiware.tmforum.common.validation.ReferencedEntity;
 import org.fiware.tmforum.product.PriceAlteration;
+import org.fiware.tmforum.product.ProductOffering;
+import org.fiware.tmforum.product.ProductOfferingRef;
 import org.fiware.tmforum.product.ProductRefOrValue;
 import org.fiware.tmforum.productordering.TMForumMapper;
 import org.fiware.tmforum.productordering.domain.ProductOrder;
 import org.fiware.tmforum.productordering.domain.ProductOrderItem;
 import reactor.core.publisher.Mono;
 
+import java.net.URI;
 import java.time.Clock;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -33,14 +38,22 @@ import java.util.stream.Collectors;
 @Controller("${api.product-ordering-management.basepath:/}")
 public class ProductOrderingApiController extends AbstractApiController<ProductOrder> implements ProductOrderApi {
 
+	private static final String CONTRACT_DENIED_MESSAGE =
+			"Product offering %s may not be ordered: contract policy %s denies it.";
+	private static final String NO_POLICY_UID = "none";
+
 	private final TMForumMapper tmForumMapper;
 	private final Clock clock;
+	// present only with access-policy.enabled
+	private final Optional<ContractPolicyCheck> contractPolicyCheck;
 
 	public ProductOrderingApiController(QueryParser queryParser, ReferenceValidationService validationService,
-										EntityRepository repository, TMForumMapper tmForumMapper, Clock clock, TMForumEventHandler eventHandler) {
+										EntityRepository repository, TMForumMapper tmForumMapper, Clock clock, TMForumEventHandler eventHandler,
+										Optional<ContractPolicyCheck> contractPolicyCheck) {
 		super(queryParser, validationService, repository, eventHandler);
 		this.tmForumMapper = tmForumMapper;
 		this.clock = clock;
+		this.contractPolicyCheck = contractPolicyCheck;
 	}
 
 	@Override
@@ -51,7 +64,11 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 						IdHelper.toNgsiLd(UUID.randomUUID().toString(), ProductOrder.TYPE_PRODUCT_ORDER)));
 		productOrder.setOrderDate(clock.instant());
 
-		return create(getCheckingMono(productOrder), ProductOrder.class)
+		// built on the request thread, where the check reads the subject; chained outside getCheckingMono, whose
+		// onErrorMap would turn the 403 into a 400
+		Mono<Void> contractCheck = getContractCheckingMono(productOrder);
+		return create(getCheckingMono(productOrder).flatMap(checked -> contractCheck.thenReturn(checked)),
+				ProductOrder.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::created);
 	}
@@ -102,6 +119,33 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 						TmForumExceptionReason.NOT_FOUND)))
 				.map(tmForumMapper::map)
 				.map(HttpResponse::ok);
+	}
+
+	private Mono<Void> getContractCheckingMono(ProductOrder productOrder) {
+		return contractPolicyCheck
+				.map(check -> check.requireContractable(getOfferingIds(productOrder.getProductOrderItem()),
+						ProductOffering.class, ProductOrder.TYPE_PRODUCT_ORDER, productOrder.getId(),
+						tmForumMapper.map(productOrder)))
+				.orElse(Mono.empty())
+				.onErrorMap(ContractPolicyDeniedException.class, e -> new TmForumException(
+						String.format(CONTRACT_DENIED_MESSAGE, e.entityId(),
+								Optional.ofNullable(e.policyUid()).orElse(NO_POLICY_UID)),
+						TmForumExceptionReason.FORBIDDEN));
+	}
+
+	/**
+	 * The offerings of the items and their nested items, referenced directly or inline on the product; the inline one
+	 * is not reference-checked, so the contract check must see it.
+	 */
+	private List<URI> getOfferingIds(List<ProductOrderItem> productOrderItems) {
+		List<URI> offeringIds = new ArrayList<>();
+		Optional.ofNullable(productOrderItems).orElse(List.of()).forEach(item -> {
+			Optional.ofNullable(item.getProductOffering()).map(ReferencedEntity::getEntityId).ifPresent(offeringIds::add);
+			Optional.ofNullable(item.getProduct()).map(ProductRefOrValue::getProductOffering)
+					.map(ProductOfferingRef::getEntityId).ifPresent(offeringIds::add);
+			offeringIds.addAll(getOfferingIds(item.getProductOrderItem()));
+		});
+		return offeringIds;
 	}
 
 	private Mono<ProductOrder> getCheckingMono(ProductOrder productOrder) {
