@@ -119,13 +119,14 @@
 
     <build>
         <plugins>
-            <!-- exports only the PDP stub, so the test beans, fixtures and logging config stay out of every consumer -->
+            <!-- exports only the IT environment (PDP stub, JWKS, tokens) and the UC-1 term fixture, so the test beans, the other
+                 fixtures and the logging config stay out of every consumer -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>
                 <executions>
                     <execution>
-                        <id>pdp-stub</id>
+                        <id>it-environment</id>
                         <goals>
                             <goal>test-jar</goal>
                         </goals>
@@ -133,6 +134,8 @@
                             <includes>
                                 <include>org/fiware/tmforum/accesspolicy/StubPolicyDecisionPoint.class</include>
                                 <include>org/fiware/tmforum/accesspolicy/StubPolicyDecisionPoint$*.class</include>
+                                <include>org/fiware/tmforum/accesspolicy/AccessPolicyTestEnvironment.class</include>
+                                <include>access-policy/uc1-product-offering-term.json</include>
                             </includes>
                         </configuration>
                     </execution>
