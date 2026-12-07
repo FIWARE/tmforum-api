@@ -11,7 +11,9 @@ the same cache, the same exemptions and the same observe mode. The outcome is re
 Two prerequisites follow from reusing that gate. Every module that validates a reference to a governed type must be
 able to render that type for the PDP, so the policy resource views move next to their carriers in the shared-models
 modules (Step 2). And `ContractPolicyCheck` reads the offering through the same gate, so an offering accepted as an
-external reference cannot be confirmed by the contract `403` either (Step 3).
+external reference cannot be confirmed by the contract `403` either (Step 3). A third one is that the request must
+reach the decorator wherever the reference lookup is subscribed, including inside `AbstractApiController.patch` after
+its async `get` (Step 3).
 
 **Decided trade-off (wistefan, PR #28): hiding existence wins.** A caller can name a locally stored offering that is
 hidden from it at `catalog` under an href on a `references.external-hosts` host. The order or quote is then created
@@ -121,7 +123,9 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
   - It also injects `PolicyEnforcingEntityRepository` and `PolicyCarriers`.
   - Add `getDelegate()`, as on the entity decorator, so the wiring can be asserted.
 - **Behaviour on each call.**
-  - Read `ServerRequestContext.currentRequest()` on the calling thread at method entry.
+  - Read `ServerRequestContext.currentRequest()` at method entry. Capture it there, not inside the returned
+    pipeline, so the decision does not depend on the thread that later subscribes or emits. Method entry is only the
+    request thread when the caller makes it so; see "The request on the PATCH path" below.
   - If there is **no request** (migrator, outbox, notifications, startup), return the delegate's answer unchanged.
     Infrastructure callers read unfiltered.
   - Otherwise, for every `StoredReference` the delegate emits:
@@ -144,6 +148,40 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
     one request body and are small, and the reads share `get`'s caches. A bulk `findEntities(ids=…)` per governed
     class would need a second, list-shaped gate and is not planned. Do not claim the PostgreSQL single-query property
     in Javadoc, tests or docs.
+- **The request on the PATCH path.** The "no request" pass-through is only safe if every request-driven lookup
+  enters the port with the request in scope. On PATCH it does not today:
+  - `ReferenceValidationService.findFailures` calls `findReferences` inside `Mono.defer`, so the port method is entered
+    when the check is subscribed.
+  - `AbstractApiController.patch(id, obj, Function checking, cls)` subscribes the check in `.flatMap(checking)`, after
+    an async `repository.get`. The `ProductOrderingApiController` and `QuoteApiController` patches even build
+    `getCheckingMono` (and call `ContractPolicyCheck`) inside that lambda. `PolicyEnforcingEntityRepository.get` and
+    `ContractPolicyCheck.contractCheckFor` already note that the request context is not propagated into a storage
+    pipeline, and on PostgreSQL (R2DBC) it certainly is not.
+  - Without a fix, a PATCH naming a hidden id would pass through unfiltered and answer differently from one naming an
+    unknown id, version label included.
+  - **Chosen fix: re-establish the request's context in the controller.** In `AbstractApiController.patch`, capture
+    `PropagatedContext.getOrEmpty()` on the request thread, where the method is entered. Run the check under it:
+    `.flatMap(stored -> Mono.from(ReactivePropagation.propagate(context, Mono.defer(() -> checking.apply(stored)))))`
+    (`io.micronaut.core.async.propagation.ReactivePropagation`). `Mono.defer` puts both the lambda (where
+    ordering/quote build their check) and the subscription (where `findReferences` is entered) inside the scope. The
+    `Mono<?>` overload goes through the same method, so every `patch` caller is covered. This also gives
+    `ContractPolicyCheck` its request on the ordering/quote PATCH path.
+  - **Rejected: reading the request from the Reactor context** in the decorator (`Mono.deferContextual` with
+    `ReactorPropagation.findPropagatedContext`). It depends on the server writing the `PropagatedContext` into the
+    subscriber context, it would be a second mechanism next to `get`'s thread-local read, and it would still miss a
+    lookup made inside an operator that the server's context does not reach. Use one mechanism.
+  - **Verify it before relying on it.** If `ReactivePropagation` is not on `common`'s classpath under that name, find
+    the Micronaut 5 equivalent (`micronaut-core`'s `io.micronaut.core.async.propagation` package) or open a scope with
+    `try (PropagatedContext.Scope s = context.propagate())` around both the `apply` and the subscription. Either way,
+    the unit test and the PATCH IT rows below must show that the request is present.
+  - **Audit the other sites.** `grep` every consumer of `getCheckingMono`, `ReferenceValidationService` and
+    `ContractPolicyCheck` in `src/main` for a check that is built or subscribed inside an operator after a storage
+    call, outside `AbstractApiController.patch`. Route each one through the same helper, as a protected method on
+    `AbstractApiController` (e.g. `inRequestContext(Supplier<Mono<R>>)`) that `patch` also uses. List what you found
+    in the PR. `create` subscribes its checking mono first, on the server's subscription, so it needs nothing.
+  - Unit test in `common`'s `AbstractApiControllerTest`: `repository.get` emits on another scheduler
+    (`publishOn(Schedulers.boundedElastic())`), and both the `checking` lambda and the subscription of the mono it
+    returns see `ServerRequestContext.currentRequest()`. Parameterize over the `Mono<?>` and `Function` overloads.
 - **PDP calls.** Do not add a cache of your own. Decisions go through `DecisionCache` inside `gated`, so references
   that share a policy cost one PDP call per (policy, subject), and repeated validation within `decision-ttl` costs
   none.
@@ -183,10 +221,14 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
     absent-from-delegate set is returned. The delegate is called **once**, and the gate once per governed reference.
   - Bulk input with N governed references sharing one policy uid: `StubPolicyDecisionPoint.requestCount() == 1`.
   - Id segment differing from the stored type: decided by the stored type.
+  - Another thread: each method is entered while the request is set, and the returned mono is subscribed on another
+    thread with no request (`subscribeOn(Schedulers.boundedElastic())`, and the delegate emitting from there too). The
+    governed reference is still decided (gate called, denied one dropped).
 - Wiring: extend `PolicyEnforcingEntityRepositoryContextTest`, or add a sibling context test. When the feature is
   enabled, `ReferenceReadRepository` resolves to the decorator, and its delegate is the `@StorageAdapter` bean. When
   disabled, no decorator bean exists.
-- Acceptance: `mvn test -pl access-policy -am` and `mvn test -pl common` are green. The ArchUnit tests in `common` and
+- Acceptance: `mvn test -pl access-policy -am` and `mvn test -pl common` are green, `AbstractApiControllerTest`
+  included. The ArchUnit tests in `common` and
   `all-in-one` (`StorageBoundaryTest`, `ControllerStorageBoundaryTest`) stay green.
 
 ### Step 4: `AccessPolicyReferenceValidationIT` and the port contract through the decorator
@@ -219,6 +261,13 @@ and `AccessPolicyCatalogAndCategoryIT`, which provide the fixtures, `AccessPolic
   7. **External href.** With `references.external-hosts` set to a test host, a `bundledProductOffering` whose href is
      on that host and whose id is a hidden local offering gets the same answer as an unknown external id (`201`), and
      both count `external/skipped`. A permitted local offering under the same href still counts `external/resolved`.
+  8. **PATCH.** Rows 1 and 2 again through `PATCH /productOffering/{id}` on an offering the caller may patch: adding a
+     `bundledProductOffering` that names a hidden offering versus an unknown id, and a `productSpecification` ref
+     pinned to a hidden target's current version versus the same pin to a nonexistent id. Assert the same `400` body
+     apart from the id, nothing written, and `requestCount(ACCESS_POLICY_UID, IDENTITY) >= 1` on the hidden rows, so a
+     silent pass-through (the request lost after the async `get`) cannot satisfy them. A permitted target in the same
+     slot answers `200`. This row is the end-to-end proof of "The request on the PATCH path" in Step 3, so it must run
+     on `orion-ld` and on `-Dbroker=postgresql`, where R2DBC certainly drops the thread-local.
 - Ordering and quote, which covers the AP-5 consequence. The AP-16 ITs **will** break and must be rewritten, in
   `product-ordering-management/.../AccessPolicyOrderingIT.java` and `quote/.../AccessPolicyQuoteIT.java` alike:
   - **The `verdicts()` matrix** (`decidesTheContractPolicyAgainstTheOrder` / `…AgainstTheQuote`). Today every row
@@ -233,6 +282,10 @@ and `AccessPolicyCatalogAndCategoryIT`, which provide the fixtures, `AccessPolic
     `decidesOnlyTheOfferingsAPatchAdds`): the stub denies by default, so their offering is now hidden at `catalog` and
     they would answer `400`. Add `rule(ACCESS_POLICY_UID, true)` to their setup (or to `resetDecisions`, with the
     matrix overriding it), so they keep testing the contract check.
+  - **PATCH rows in `patchVerdicts()`** (`decidesOnlyTheOfferingsAPatchAdds`). Add rows where the patch adds an
+    offering hidden at `catalog`: `400`, the same body as a patch adding an unknown offering id, nothing written,
+    `requestCount(ACCESS_POLICY_UID, IDENTITY) >= 1` and `requestCount(CONTRACT_POLICY_UID, IDENTITY) == 0`. The
+    catalog count is what proves the request reached the decorator inside the patch lambda.
   - **`answersUnavailableWhenThePdpFails`**: `pdp().failWith(...)` fails every call, so the catalog decision fails first
     and, by the outage choice in Step 3, the order answers `400`, not `503`. Add a per-uid failure to
     `StubPolicyDecisionPoint` (`failWith(String policyUid, int status)`, next to `failWith(int)`), permit catalog and
@@ -315,6 +368,8 @@ Docs only. Update `doc/access-policies/`:
       costs its own failing PDP call. A `503` is not answered, because it would separate an existing governed id from
       an unknown one during the outage.
     - A PATCH that revalidates an order still naming an offering the patcher can no longer see now fails with `400`.
+      This holds because `AbstractApiController.patch` runs its check under the request's `PropagatedContext`. Without
+      a request the decorator passes through, so a request-driven lookup that loses the context would reopen the oracle.
     - AP-16's "creating an order or quote never evaluates catalog" is superseded: catalog is evaluated once per
       (policy, subject) during reference validation, and a catalog-hidden offering under a local href answers `400`
       before the contract check.
