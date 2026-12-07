@@ -607,8 +607,9 @@ Two API modules change, and only those two. The decision loop is `ContractPolicy
   own offering in a constraint over the items.
 * **Both offering paths count.** An item references its offering either directly
   (`productOrderItem[].productOffering`, `quoteItem[].productOffering`) or inline on the product
-  (`…[].product.productOffering`). Nested `quoteItem`s are walked. An unknown offering is still the
-  `400` of reference validation, answered before any PDP call.
+  (`…[].product.productOffering`). Nested `productOrderItem`s and `quoteItem`s are walked. An unknown
+  offering referenced directly is still the `400` of reference validation, answered before any PDP
+  call; an unknown inline offering is not reference-checked and is skipped, as before.
 * **Status mapping.** A denial, a fail-closed unreadable policy and the default deny of an offering
   without policies answer `403`, naming the offering and the policy uid (`none` without one). The
   message never carries claims, the token, the PDP reason or the rendered order. An order or quote

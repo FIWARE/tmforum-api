@@ -429,6 +429,6 @@ names its own offering, e.g. in a constraint over `productOrderItem[].productOff
 `protocol` is `"tmf"` from this project and `"dsp"` from the EDC connector. A policy that ignores it — which is almost
 every policy — is enforced identically on both paths, except a `contract.negotiation` policy that
 reads the resource (`tmf:resource`, `tmf:resourceId`, an item field): its resource is the order or
-quote here and the offering on the DSP path ([Visible but not orderable](#visible-but-not-orderable)). A policy that reads it can deliberately
+quote here and the offering on the DSP path ([Visible but not orderable](#visible-but-not-orderable)). A policy that reads `protocol` can deliberately
 differ, and the difference is then visible in the policy text rather than hidden in deployment
 configuration.

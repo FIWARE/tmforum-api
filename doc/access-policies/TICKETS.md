@@ -852,7 +852,7 @@ with `403` before anything is written
   `resource` (`type` `ProductOrder`/`Quote`, its id, its TMF body). The offering is the resource only
   at `catalog`.
 * Both offering paths of an item are checked: `productOffering` and `product.productOffering`
-  (and nested `quoteItem`s).
+  (and nested `productOrderItem`s and `quoteItem`s).
 * `403` for a denial, an unreadable policy and the default deny; `503` for a PDP without verdict in
   `enforce`; `observe` logs at INFO and permits.
 * PATCH is out of scope: a patch adding an item is not checked (follow-up ticket).
