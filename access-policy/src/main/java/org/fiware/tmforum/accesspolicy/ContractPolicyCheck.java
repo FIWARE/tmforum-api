@@ -45,6 +45,7 @@ public class ContractPolicyCheck {
 			+ "PDP ({}).";
 	static final String RESOURCE_SIDE_POLICY = "Contract policy {} of {} is refused: its verdict may depend on the "
 			+ "order or quote, which the caller writes. Constrain only the subject (vc:*, dspace:membershipType).";
+	private static final String NO_REQUEST = "The contract check of {} {} runs outside a request: it decides as anonymous.";
 	private static final String RESOURCE_SIDE_REASON = "a contract policy must constrain only the subject";
 
 	private final EntityRepository delegate;
@@ -66,28 +67,24 @@ public class ContractPolicyCheck {
 	}
 
 	/**
-	 * Completes empty when every contract policy of the {@code ids} permits {@code tmfResource}, the VO being written as
-	 * {@code resourceType} {@code resourceId}. Errors with {@link ContractPolicyDeniedException} at the first denial, or
-	 * {@link PolicyDecisionPointUnavailableException} for a PDP without verdict in {@code enforce}. An id that is not
-	 * stored is skipped. Outside a request, or for an ungoverned {@code entityClass}, nothing is checked.
-	 */
-	public <T> Mono<Void> requireContractable(Collection<URI> ids, Class<T> entityClass, String resourceType,
-			URI resourceId, Object tmfResource) {
-		return contractCheckFor(entityClass, resourceType, resourceId, tmfResource).apply(ids);
-	}
-
-	/**
-	 * {@link #requireContractable} with the ids supplied later, for a write that learns them off the request thread.
-	 * Must be called on the request thread, which it reads the subject from.
+	 * The check of a write of {@code tmfResource}, the VO being written as {@code resourceType} {@code resourceId}; it
+	 * completes empty when every contract policy of the ids it is applied to permits that resource. It errors with
+	 * {@link ContractPolicyDeniedException} at the first denial, or {@link PolicyDecisionPointUnavailableException} for a
+	 * PDP without verdict in {@code enforce}. An id that is not stored is skipped, and for an ungoverned
+	 * {@code entityClass} nothing is checked. Must be called on the request thread, which it reads the subject from;
+	 * without a request it decides as {@link Subject#ANONYMOUS}, so a lost request context never permits more.
 	 */
 	public <T> Function<Collection<URI>, Mono<Void>> contractCheckFor(Class<T> entityClass, String resourceType,
 			URI resourceId, Object tmfResource) {
-		// read on the calling thread: the request context is not propagated into the delegate's pipeline
-		Optional<HttpRequest<Object>> request = ServerRequestContext.currentRequest();
-		if (request.isEmpty() || !policyCarriers.isGoverned(entityClass)) {
+		if (!policyCarriers.isGoverned(entityClass)) {
 			return ids -> Mono.empty();
 		}
-		Subject subject = SubjectResolutionFilter.subjectOf(request.get()).orElse(Subject.ANONYMOUS);
+		// read on the calling thread: the request context is not propagated into the delegate's pipeline
+		Optional<HttpRequest<Object>> request = ServerRequestContext.currentRequest();
+		if (request.isEmpty()) {
+			log.warn(NO_REQUEST, resourceType, resourceId);
+		}
+		Subject subject = request.flatMap(SubjectResolutionFilter::subjectOf).orElse(Subject.ANONYMOUS);
 		// one render per write, shared by every offering's decision, and none when no contract policy is carried
 		Supplier<ValidationRequest.Resource> resource = new RenderOnce(() -> new ValidationRequest.Resource(
 				resourceType, resourceId.toString(), renderer.renderTmf(tmfResource)));

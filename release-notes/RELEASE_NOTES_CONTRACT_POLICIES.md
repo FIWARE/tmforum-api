@@ -5,15 +5,22 @@
 With `access-policy.enabled: true`, `POST` of `/productOrder` and `/quote` asks the PDP, at scope
 `contract.negotiation` and action `use`, about the contract policy of every product offering the items
 reference (`productOffering`, or inline as `product.productOffering`, nested items included). `PATCH`
-asks only about offerings the patch adds to the stored order or quote. The check runs even when the
+asks only about offerings the patch adds to the stored order or quote, or about all of them when the
+patch changes `relatedParty`. The decision is for the caller (the token's subject), not for the
+party the order names as customer. The check runs even when the
 caller cannot see the offering at `catalog`. Reads are unchanged. With the feature off, nothing
 changes. Design: [ARCHITECTURE.md § Writes: ordering and quoting](../doc/access-policies/ARCHITECTURE.md#writes-ordering-and-quoting).
 
 ## New responses
 
-* `403 FORBIDDEN`: a contract policy denied, a contract policy is not subject-only (see below), or
-  `default-decision: deny` applied to an offering without a contract policy. The message names the
-  offering and, when a policy denied, its uid. Nothing is written.
+* `403 FORBIDDEN`, nothing is written. The message names the offering and the next step:
+  * a contract policy denied: `contract policy <uid> denies it.`
+  * a contract policy is not subject-only (see below) or unreadable: `its contract policy <uid>
+    cannot be evaluated. Contact its provider.`
+  * the order or quote could not be rendered for the PDP (a server defect): `the order or quote
+    could not be checked against its contract policy. Contact the operator of this API.`
+  * `default-decision: deny` applied to an offering without a contract policy: `no contract policy
+    permits it.`
 * `503` with `Retry-After`: the PDP gave no verdict in `enforce` mode and `fail-open` is `false`.
   Nothing is written.
 * `mode: observe` logs `Observe mode admits a write enforce would refuse: …` at `INFO` and lets the
@@ -30,8 +37,12 @@ item field or any operand the API cannot prove subject-side is denied without a 
 
 ## Known gaps
 
-* The `403` confirms that a hidden offering exists, as reference validation's `400` already does.
-  AP-17 closes both.
+* The `403` confirms that a hidden offering exists, as reference validation's `400` already does, and
+  names its contract policy uid. A later change is planned to close both; see
+  [TICKETS.md § AP-17](../doc/access-policies/TICKETS.md#ap-17--close-the-reference-port-existence-oracle).
+  Until then, use opaque policy uids if your uids name confidential providers or product lines.
 * An item that reaches an offering only through another reference (a `productOfferingPrice`, a
-  `quoteItem`, a `productOfferingQualificationItem`, a `productSpecification`) and names no
-  `productOffering` is not contract-checked.
+  `quoteItem`, a `productOfferingQualificationItem`, a `productSpecification`, an existing
+  `product.id`) and names no `productOffering` is not contract-checked.
+* The customer `relatedParty` of an order or quote is not bound to the caller: a permitted caller
+  can order on behalf of another party.

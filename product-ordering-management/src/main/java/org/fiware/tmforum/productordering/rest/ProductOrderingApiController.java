@@ -20,8 +20,8 @@ import org.fiware.tmforum.common.rest.AbstractApiController;
 import org.fiware.tmforum.common.validation.ReferenceValidationService;
 import org.fiware.tmforum.common.validation.ReferencedEntity;
 import org.fiware.tmforum.product.PriceAlteration;
+import org.fiware.tmforum.product.OfferingReferences;
 import org.fiware.tmforum.product.ProductOffering;
-import org.fiware.tmforum.product.ProductOfferingRef;
 import org.fiware.tmforum.product.ProductRefOrValue;
 import org.fiware.tmforum.productordering.TMForumMapper;
 import org.fiware.tmforum.productordering.domain.ProductOrder;
@@ -37,6 +37,9 @@ import java.util.stream.Collectors;
 @Slf4j
 @Controller("${api.product-ordering-management.basepath:/}")
 public class ProductOrderingApiController extends AbstractApiController<ProductOrder> implements ProductOrderApi {
+
+	private static final OfferingReferences<ProductOrderItem> OFFERINGS = new OfferingReferences<>(
+			ProductOrderItem::getProductOffering, ProductOrderItem::getProduct, ProductOrderItem::getProductOrderItem);
 
 	private final TMForumMapper tmForumMapper;
 	private final Clock clock;
@@ -62,8 +65,8 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 
 		// chained outside getCheckingMono, whose onErrorMap would turn the 403 into a 400
 		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(productOrder);
-		return create(getCheckingMono(productOrder).flatMap(checked ->
-						contractCheck.apply(getOfferingIds(productOrder.getProductOrderItem())).thenReturn(checked)),
+		return create(getCheckingMono(productOrder).flatMap(checked -> contractCheck.apply(
+						OFFERINGS.offeringIds(productOrder.getProductOrderItem())).thenReturn(checked)),
 				ProductOrder.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::created);
@@ -104,7 +107,9 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 
 		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(productOrder);
 		return patch(id, productOrder, stored -> getCheckingMono(productOrder).flatMap(checked ->
-						contractCheck.apply(getAddedOfferingIds(productOrder, stored)).thenReturn(checked)),
+						contractCheck.apply(OFFERINGS.offeringIdsToDecide(
+								productOrder.getProductOrderItem(), productOrder.getRelatedParty(),
+								stored.getProductOrderItem(), stored.getRelatedParty())).thenReturn(checked)),
 				ProductOrder.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::ok);
@@ -127,30 +132,6 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 				.map(check -> check.contractCheckFor(ProductOffering.class, ProductOrder.TYPE_PRODUCT_ORDER,
 						productOrder.getId(), tmForumMapper.map(productOrder)))
 				.orElse(ids -> Mono.empty());
-	}
-
-	/**
-	 * The offerings a patch adds. A patch resends every item, and one already on the order was decided when it was
-	 * added; deciding it again for whoever patches would lock e.g. the provider out of updating the order.
-	 */
-	private List<URI> getAddedOfferingIds(ProductOrder patch, ProductOrder stored) {
-		Set<URI> present = new HashSet<>(getOfferingIds(stored.getProductOrderItem()));
-		return getOfferingIds(patch.getProductOrderItem()).stream().filter(id -> !present.contains(id)).toList();
-	}
-
-	/**
-	 * The offerings of the items and their nested items, referenced directly or inline on the product; the inline one
-	 * is not reference-checked, so the contract check must see it.
-	 */
-	private List<URI> getOfferingIds(List<ProductOrderItem> productOrderItems) {
-		List<URI> offeringIds = new ArrayList<>();
-		Optional.ofNullable(productOrderItems).orElse(List.of()).forEach(item -> {
-			Optional.ofNullable(item.getProductOffering()).map(ReferencedEntity::getEntityId).ifPresent(offeringIds::add);
-			Optional.ofNullable(item.getProduct()).map(ProductRefOrValue::getProductOffering)
-					.map(ProductOfferingRef::getEntityId).ifPresent(offeringIds::add);
-			offeringIds.addAll(getOfferingIds(item.getProductOrderItem()));
-		});
-		return offeringIds;
 	}
 
 	private Mono<ProductOrder> getCheckingMono(ProductOrder productOrder) {

@@ -857,7 +857,11 @@ with `403` before anything is written
 * `403` for a denial, an unreadable policy and the default deny (only under `default-decision: deny`); `503` for a PDP without verdict in
   `enforce`; `observe` logs at INFO and permits.
 * `PATCH` decides only the offerings it adds to the stored order or quote; one already on it is not
-  decided again, so a provider can still answer a quote.
+  decided again, so a provider can still answer a quote. A `PATCH` that changes `relatedParty`
+  decides every offering the order or quote ends up with.
+* The `403` message depends on why: a denying policy, a policy the server cannot evaluate (contact
+  its provider), an order the server cannot render (contact the operator), or the default deny.
+* The decision is for the token's subject; the customer `relatedParty` is not bound to it.
 * The existence oracle of the `403` is left to [AP-17](#ap-17--close-the-reference-port-existence-oracle).
 
 **Tests.** `AccessPolicyOrderingIT`, `AccessPolicyQuoteIT`, and the ordering half of

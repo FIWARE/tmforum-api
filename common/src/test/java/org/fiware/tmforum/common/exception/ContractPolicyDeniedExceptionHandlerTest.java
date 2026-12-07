@@ -22,17 +22,21 @@ class ContractPolicyDeniedExceptionHandlerTest {
 	private static final String POLICY_UID = "https://example.org/policy/contract";
 	private static final String NO_POLICY_UID = "none";
 	private static final String NO_POLICY_PERMITS = "no contract policy permits it";
+	private static final String CANNOT_BE_EVALUATED = "cannot be evaluated. Contact its provider";
+	private static final String CONTACT_OPERATOR = "Contact the operator of this API";
 
 	private final ContractPolicyDeniedExceptionHandler handler = new ContractPolicyDeniedExceptionHandler(new TmForumExceptionHandler());
 
 	private static Stream<Arguments> denials() {
 		return Stream.of(
 				Arguments.of(new ContractPolicyDeniedException(OFFERING_ID, POLICY_UID, AccessDecision.Source.POLICY),
-						POLICY_UID),
+						"contract policy " + POLICY_UID + " denies it"),
+				Arguments.of(new ContractPolicyDeniedException(OFFERING_ID, POLICY_UID,
+						AccessDecision.Source.UNREADABLE_POLICY), POLICY_UID + " " + CANNOT_BE_EVALUATED),
 				Arguments.of(new ContractPolicyDeniedException(OFFERING_ID, null, AccessDecision.Source.DEFAULT),
 						NO_POLICY_PERMITS),
 				Arguments.of(new ContractPolicyDeniedException(OFFERING_ID, null,
-						AccessDecision.Source.ENTITY_UNRENDERABLE), NO_POLICY_PERMITS));
+						AccessDecision.Source.ENTITY_UNRENDERABLE), CONTACT_OPERATOR));
 	}
 
 	@ParameterizedTest(name = "{1}")

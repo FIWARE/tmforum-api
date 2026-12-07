@@ -32,6 +32,9 @@ import java.util.function.Function;
 @Controller("${api.quote.basepath:/}")
 public class QuoteApiController extends AbstractApiController<Quote> implements QuoteApi {
 
+	private static final OfferingReferences<QuoteItem> OFFERINGS = new OfferingReferences<>(
+			QuoteItem::getProductOffering, QuoteItem::getProduct, QuoteItem::getQuoteItem);
+
 	private final TMForumMapper tmForumMapper;
 	private final Clock clock;
 	// present only with access-policy.enabled
@@ -62,7 +65,7 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 		// chained outside getCheckingMono, whose onErrorMap would turn the 403 into a 400
 		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(quote);
 		return create(getCheckingMono(quote).flatMap(checked ->
-						contractCheck.apply(getOfferingIds(quote.getQuoteItem())).thenReturn(checked)), Quote.class)
+						contractCheck.apply(OFFERINGS.offeringIds(quote.getQuoteItem())).thenReturn(checked)), Quote.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::created);
 	}
@@ -75,31 +78,6 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 						tmForumMapper.map(quote)))
 				.orElse(ids -> Mono.empty());
 	}
-
-	/**
-	 * The offerings a patch adds. A patch resends every item, and one already on the quote was decided when it was
-	 * added; deciding it again for whoever patches would lock e.g. the provider out of answering the quote.
-	 */
-	private List<URI> getAddedOfferingIds(Quote patch, Quote stored) {
-		Set<URI> present = new HashSet<>(getOfferingIds(stored.getQuoteItem()));
-		return getOfferingIds(patch.getQuoteItem()).stream().filter(id -> !present.contains(id)).toList();
-	}
-
-	/**
-	 * The offerings of the items and their nested items, referenced directly or inline on the product; the inline one
-	 * is not reference-checked, so the contract check must see it.
-	 */
-	private List<URI> getOfferingIds(List<QuoteItem> quoteItems) {
-		List<URI> offeringIds = new ArrayList<>();
-		Optional.ofNullable(quoteItems).orElse(List.of()).forEach(item -> {
-			Optional.ofNullable(item.getProductOffering()).map(ReferencedEntity::getEntityId).ifPresent(offeringIds::add);
-			Optional.ofNullable(item.getProduct()).map(ProductRefOrValue::getProductOffering)
-					.map(ProductOfferingRef::getEntityId).ifPresent(offeringIds::add);
-			offeringIds.addAll(getOfferingIds(item.getQuoteItem()));
-		});
-		return offeringIds;
-	}
-
 
 	private Mono<Quote> getCheckingMono(Quote quote) {
 		List<List<? extends ReferencedEntity>> references = new ArrayList<>();
@@ -200,8 +178,10 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 		}
 
 		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(quote);
-		return patch(id, quote, stored -> getCheckingMono(quote).flatMap(checked ->
-						contractCheck.apply(getAddedOfferingIds(quote, stored)).thenReturn(checked)), Quote.class)
+		return patch(id, quote, stored -> getCheckingMono(quote).flatMap(checked -> contractCheck.apply(
+						OFFERINGS.offeringIdsToDecide(quote.getQuoteItem(), quote.getRelatedParty(),
+								stored.getQuoteItem(), stored.getRelatedParty())).thenReturn(checked)),
+				Quote.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::ok);
 	}

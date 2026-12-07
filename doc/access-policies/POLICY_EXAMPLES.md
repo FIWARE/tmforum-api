@@ -164,9 +164,10 @@ This is byte-for-byte the shape the DSP path already uses
 The parity holds for contract policies that read only the subject (`dspace:membershipType`, `vc:*`),
 like this one. On the TMF path the resource at `contract.negotiation` is the order or quote being
 created, on the DSP path it is the offering. A contract policy that reads `tmf:resource` or
-`tmf:resourceId` would decide differently on the two paths, so this project denies every
-`POST /productOrder` it governs without asking the PDP: `tmf:resource eq product-offering` permits
-a DSP negotiation and blocks ordering through TMF.
+`tmf:resourceId` would decide differently on the two paths, so this project refuses every order or
+quote write (`POST`, or a `PATCH` that adds the offering) that such a policy governs, without asking
+the PDP: `tmf:resource eq product-offering` permits a DSP negotiation and blocks ordering and quoting
+through TMF.
 
 ## A catalog restricted to a named partner
 

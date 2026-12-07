@@ -144,7 +144,7 @@ class ContractPolicyCheckTest {
 	}
 
 	private Mono<Void> checkAsConsumer(List<URI> ids, URI orderId, Object order) {
-		return asConsumer(() -> check.requireContractable(ids, Offering.class, ORDER_TYPE, orderId, order));
+		return asConsumer(() -> check.contractCheckFor(Offering.class, ORDER_TYPE, orderId, order)).apply(ids);
 	}
 
 	private Mono<Void> checkAsConsumer(List<URI> ids) {
@@ -335,11 +335,15 @@ class ContractPolicyCheckTest {
 	}
 
 	@Test
-	void passesThroughWithoutARequest() {
-		StepVerifier.create(check.requireContractable(List.of(OFFERING_ID), Offering.class, ORDER_TYPE, ORDER_ID,
-				ORDER)).verifyComplete();
+	void decidesAsAnonymousWithoutARequest() {
+		carries(OFFERING, OFFERING_ID, CONTRACT_UID, CONTRACT_POLICY);
+		decides(CONTRACT_UID, AccessDecision.policy(false, PDP_REASON, CONTRACT_UID));
 
-		verifyNoInteractions(delegate, policyResolver, decisionCache);
+		StepVerifier.create(check.contractCheckFor(Offering.class, ORDER_TYPE, ORDER_ID, ORDER)
+				.apply(List.of(OFFERING_ID))).verifyError(ContractPolicyDeniedException.class);
+
+		verify(decisionCache).decide(eq(CONTRACT_UID), any(), anyString(), anyString(), any(),
+				eq(Subject.ANONYMOUS));
 	}
 
 	@Test

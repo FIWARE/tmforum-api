@@ -8,22 +8,35 @@ import java.net.URI;
  */
 public class ContractPolicyDeniedException extends RuntimeException {
 
-	private static final String POLICY_MESSAGE =
-			"Product offering %s may not be contracted: contract policy %s denies it.";
-	// the default decision, or a resource the server could not render: no policy denied anything
-	private static final String NO_POLICY_MESSAGE =
-			"Product offering %s may not be contracted: no contract policy permits it.";
+	private static final String POLICY_MESSAGE = "%s may not be contracted: contract policy %s denies it.";
+	// a policy the server refuses to evaluate: no credential satisfies it, only its provider can fix it
+	private static final String UNREADABLE_POLICY_MESSAGE =
+			"%s may not be contracted: its contract policy %s cannot be evaluated. Contact its provider.";
+	// a server defect, not the caller's
+	private static final String UNRENDERABLE_MESSAGE = "%s may not be contracted: the order or quote could not be "
+			+ "checked against its contract policy. Contact the operator of this API.";
+	private static final String NO_POLICY_MESSAGE = "%s may not be contracted: no contract policy permits it.";
 
 	private final URI entityId;
 	private final String policyUid;
 	private final AccessDecision.Source source;
 
 	public ContractPolicyDeniedException(URI entityId, String policyUid, AccessDecision.Source source) {
-		super(policyUid == null ? String.format(NO_POLICY_MESSAGE, entityId)
-				: String.format(POLICY_MESSAGE, entityId, policyUid));
+		super(message(entityId, policyUid, source));
 		this.entityId = entityId;
 		this.policyUid = policyUid;
 		this.source = source;
+	}
+
+	private static String message(URI entityId, String policyUid, AccessDecision.Source source) {
+		if (source == AccessDecision.Source.ENTITY_UNRENDERABLE) {
+			return String.format(UNRENDERABLE_MESSAGE, entityId);
+		}
+		if (policyUid == null) {
+			return String.format(NO_POLICY_MESSAGE, entityId);
+		}
+		return String.format(source == AccessDecision.Source.UNREADABLE_POLICY ? UNREADABLE_POLICY_MESSAGE
+				: POLICY_MESSAGE, entityId, policyUid);
 	}
 
 	public URI entityId() {

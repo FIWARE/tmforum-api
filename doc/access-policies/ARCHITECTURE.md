@@ -599,7 +599,8 @@ written. No order in an intermediate state is left behind.
 Only `product-ordering-management` and `quote` run the check; no other API module is involved. The
 decision loop is `ContractPolicyCheck` in `access-policy`, which both controllers call after
 `getCheckingMono` and outside its `onErrorMap`. `ContractPolicyDeniedExceptionHandler` in `common`
-turns a denial into the `403`.
+turns a denial into the `403`. The check reads the subject on the request thread; should it ever run
+without a request, it decides as the anonymous subject, so a lost request context never permits more.
 
 * **What the PDP receives.** The policy comes from the offering, the resource does not. At
   `contract.negotiation` with action `use`, `resource` is the order or quote being written:
@@ -624,22 +625,42 @@ turns a denial into the `403`.
   offering referenced directly is still the `400` of reference validation, answered before any PDP
   call; an unknown inline offering is not reference-checked and is skipped, as before.
   An item that reaches an offering only through another reference (`itemPrice[].productOfferingPrice`,
-  `quoteItem`, `productOfferingQualificationItem`, `product.productSpecification`) and names no
-  `productOffering` is not checked.
-* **Status mapping.** A policy denial, a fail-closed unreadable policy and the default deny of an
-  offering without contract policies (only under `default-decision: deny`) answer `403`, naming the
-  offering and, when one denied, the policy uid. Without a denying policy the message says that no
-  contract policy permits the offering. The message never carries claims, the token, the PDP reason
-  or the rendered order. An order or quote that cannot be rendered is a code defect: `403` without
-  uid, logged at WARN. A PDP without verdict in `enforce`, unless `fail-open`, is `503`.
+  `quoteItem`, `productOfferingQualificationItem`, `product.productSpecification`, an existing
+  `product.id`) and names no `productOffering` is not checked.
+* **Status mapping.** A policy denial, a fail-closed unreadable policy, the default deny of an
+  offering without contract policies (only under `default-decision: deny`) and an order or quote
+  that cannot be rendered answer `403`. The message names the offering and tells the consumer what
+  to do next:
+  * a denying policy: `<offering> may not be contracted: contract policy <uid> denies it.`
+  * a policy the server refuses to evaluate (not subject-only, or unreadable):
+    `<offering> may not be contracted: its contract policy <uid> cannot be evaluated. Contact its
+    provider.` No credential satisfies it; only the provider can fix the policy.
+  * an order or quote that cannot be rendered, a code defect logged at WARN: `<offering> may not be
+    contracted: the order or quote could not be checked against its contract policy. Contact the
+    operator of this API.`
+  * the default deny: `<offering> may not be contracted: no contract policy permits it.`
+
+  The message never carries claims, the token, the PDP reason or the rendered order. A PDP without
+  verdict in `enforce`, unless `fail-open`, is `503`.
   `mode: observe` logs the would-be denial at INFO (`Observe mode admits a write enforce would
   refuse: …`) and permits.
 * **PATCH decides the offerings it adds.** A TMF patch resends the whole item list, so the check
   compares it with the stored order or quote and decides only the offerings that are not on it yet,
   after reference validation and after the `404` of an unknown order or quote. An offering already
   on the order was decided when it was added; deciding it again for whoever patches would lock e.g.
-  the provider out of answering a quote. A patch without new offerings asks the PDP nothing. An
-  offering added while the feature was off is not decided by a later patch.
+  the provider out of answering a quote. A patch without new offerings asks the PDP nothing, unless
+  it changes `relatedParty`: a patch whose `relatedParty` differs from the stored one (by party id
+  and role) repoints the order or quote, so every offering it ends up with is decided for the patching
+  subject. Other fields (`state`, `billingAccount`, …) are not contract-relevant; who may patch an
+  order at all is write authorization, which this check does not provide. An offering added while
+  the feature was off is not decided by a later patch, unless that patch changes `relatedParty`.
+* **The decision is for the caller, not for the named customer.** The PDP decides for the bearer
+  token's subject, as on the DSP path, where the consumer negotiates for itself. The `relatedParty`
+  of the order or quote is caller-written and is not compared with the subject, so a permitted
+  subject can place an order naming another party as customer. Binding the two (for example
+  requiring the customer party to resolve to `subject.identity()`) needs a party-to-identity
+  mapping this project does not have; until then, a provider whose fulfilment acts on the customer
+  party must not treat that party as contract-checked.
 * **The existence oracle stays open.** The `403` names the offering, and the uid of its contract
   policy, even when the offering is invisible at `catalog`. Reference validation already exposes the
   offering's existence (`400` vs. success);
