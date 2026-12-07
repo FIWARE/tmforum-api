@@ -13,7 +13,9 @@ able to render that type for the PDP, so the policy resource views move next to 
 modules (Step 2). And `ContractPolicyCheck` reads the offering through the same gate, so an offering accepted as an
 external reference cannot be confirmed by the contract `403` either (Step 3). A third one is that the request must
 reach the decorator wherever the reference lookup is subscribed, including inside `AbstractApiController.patch` after
-its async `get` (Step 3).
+its async `get` and in the handlers that enter `create`/`patch` after an async step (Step 3). A fourth is that a module
+which cannot decide a governed type, because its carrier is not on the classpath, drops such references instead of
+passing them through (Step 3).
 
 **Decided trade-off (wistefan, PR #28): hiding existence wins.** A caller can name a locally stored offering that is
 hidden from it at `catalog` under an href on a `references.external-hosts` host. The order or quote is then created
@@ -125,12 +127,26 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
 - **Behaviour on each call.**
   - Read `ServerRequestContext.currentRequest()` at method entry. Capture it there, not inside the returned
     pipeline, so the decision does not depend on the thread that later subscribes or emits. Method entry is only the
-    request thread when the caller makes it so; see "The request on the PATCH path" below.
+    request thread when the caller makes it so; see "The request on every check path" below.
   - If there is **no request** (migrator, outbox, notifications, startup), return the delegate's answer unchanged.
     Infrastructure callers read unfiltered.
   - Otherwise, for every `StoredReference` the delegate emits:
-    - If `policyCarriers.governedTypeOf(ref.type())` is empty, pass the reference through. Ungoverned types are never
-      decided, as in `get`.
+    - If `ref.type()` is not a governed type at all, pass the reference through. Ungoverned types are never decided,
+      as in `get`.
+    - If `ref.type()` is governed but its carrier is **not on this module's classpath**
+      (`policyCarriers.governedTypeOf(ref.type())` is empty), drop it under `enforce` and admit it with the usual log
+      under `observe`. The reference cannot be decided here, so it fails closed, like an unrenderable entity. This
+      matters because free-typed refs take the caller's `@referredType`: `EntitySpecificationRelationship`
+      (`service-shared-models`) can name a `ProductSpecification` from `document-management`, `service-catalog`,
+      `service-inventory` or `service-order-management`, none of which carries `product-shared-models`. Without this
+      rule those modules would pass the hidden id through and keep the oracle open.
+      - "Governed at all" needs a list that does not depend on the classpath. Add `GovernedEntityTypes.ALL` to
+        `access-policy`, a constant set of the five carriers' entity types (`IdHelper.entityTypesOf` of the carried
+        classes). `PolicyCarriers` fails the boot when a carrier names a type missing from it, and an `all-in-one`
+        context test asserts that the union of all carriers' `entityTypes()` equals it, so the list cannot drift.
+      - Consequence: under `enforce`, those modules can no longer reference a governed type, even a permitted one.
+        The fix for a module that needs it is a dependency on the carrier's shared-models module (which brings the
+        view, Step 2), not a pass-through. No module is given that dependency in this ticket.
     - If the type is governed, keep the reference only if
       `entityDecorator.gated(request, URI.create(ref.id()), carriedClass)` emits. Otherwise drop it, which reads as
       "does not exist", so no version label is observable.
@@ -148,24 +164,55 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
     one request body and are small, and the reads share `get`'s caches. A bulk `findEntities(ids=…)` per governed
     class would need a second, list-shaped gate and is not planned. Do not claim the PostgreSQL single-query property
     in Javadoc, tests or docs.
-- **The request on the PATCH path.** The "no request" pass-through is only safe if every request-driven lookup
-  enters the port with the request in scope. On PATCH it does not today:
+- **The request on every check path.** The "no request" pass-through is only safe if every request-driven lookup
+  enters the port with the request in scope. Today it does not on PATCH, nor where a handler enters `create` or
+  `patch` from inside an operator:
   - `ReferenceValidationService.findFailures` calls `findReferences` inside `Mono.defer`, so the port method is entered
     when the check is subscribed.
   - `AbstractApiController.patch(id, obj, Function checking, cls)` subscribes the check in `.flatMap(checking)`, after
     an async `repository.get`. The `ProductOrderingApiController` and `QuoteApiController` patches even build
-    `getCheckingMono` (and call `ContractPolicyCheck`) inside that lambda. `PolicyEnforcingEntityRepository.get` and
+    `getCheckingMono` inside that lambda. `PolicyEnforcingEntityRepository.get` and
     `ContractPolicyCheck.contractCheckFor` already note that the request context is not propagated into a storage
     pipeline, and on PostgreSQL (R2DBC) it certainly is not.
-  - Without a fix, a PATCH naming a hidden id would pass through unfiltered and answer differently from one naming an
-    unknown id, version label included.
-  - **Chosen fix: re-establish the request's context in the controller.** In `AbstractApiController.patch`, capture
-    `PropagatedContext.getOrEmpty()` on the request thread, where the method is entered. Run the check under it:
-    `.flatMap(stored -> Mono.from(ReactivePropagation.propagate(context, Mono.defer(() -> checking.apply(stored)))))`
-    (`io.micronaut.core.async.propagation.ReactivePropagation`). `Mono.defer` puts both the lambda (where
-    ordering/quote build their check) and the subscription (where `findReferences` is entered) inside the scope. The
-    `Mono<?>` overload goes through the same method, so every `patch` caller is covered. This also gives
-    `ContractPolicyCheck` its request on the ordering/quote PATCH path.
+  - Some handlers call `create` or `patch` themselves from inside an operator, after an async step, so the context is
+    already gone when those methods are entered (a grep of `src/main` for `create(`/`patch(` inside
+    `flatMap`/`defer`/lambda bodies finds exactly these):
+    - `DocumentSpecificationApiController.createDocumentSpecification`:
+      `preparedSpec.flatMap(spec -> create(getCheckingMono(spec), …))`, after `attachmentService.offloadAttachments`.
+    - `DocumentSpecificationApiController.patchDocumentSpecification`, both branches: without an attachment service,
+      `retrieve(…).flatMap(existing -> … patch(…))` and its `switchIfEmpty(Mono.defer(() -> patch(…)))`; with one,
+      `.flatMap(spec -> patch(…))` after the stored-spec read, `deleteOrphanedAttachments` and `offloadAttachments`.
+    - `ExtendedAppliedCustomerBillingRateApiController.patchAppliedCustomerBillingRate`:
+      `retrieve(…).doOnSuccess(…).flatMap(acbr -> patch(…))`.
+    - (`AbstractSubscriptionApiController`'s `.then(create(Mono.just(…), …))` builds no reference check, so it needs
+      nothing.)
+  - Without a fix, a request naming a hidden id there would pass through unfiltered and answer differently from one
+    naming an unknown id, version label included. `DocumentSpecification.entitySpecRelationship` takes its type from
+    the caller's `@referredType`, so it can name a governed `ServiceSpecification` (a carrier `document-management`
+    has); a `ProductSpecification` is covered by the "carrier not on the classpath" rule above.
+  - **Chosen fix: re-establish the request's context in the controller, captured where the handler is entered.**
+    - Add to `AbstractApiController`:
+      `protected <R> Mono<R> inRequestContext(PropagatedContext context, Supplier<Mono<R>> body)`, returning
+      `Mono.from(ReactivePropagation.propagate(context, Mono.defer(body)))`
+      (`io.micronaut.core.async.propagation.ReactivePropagation`). It takes the context as an argument, never reads it
+      itself, so it is correct wherever it is called. `Mono.defer` puts both the supplier (where a check is built) and
+      the subscription (where `findReferences` is entered) inside the scope.
+    - `AbstractApiController.patch` captures `PropagatedContext.getOrEmpty()` at its own entry and runs the check
+      through it: `.flatMap(stored -> inRequestContext(context, () -> checking.apply(stored)))`. The `Mono<?>`
+      overload goes through the same method. This covers every handler that calls `patch` directly.
+    - The handlers listed above capture `PropagatedContext context = PropagatedContext.getOrEmpty()` as their first
+      statement and wrap the whole call: `.flatMap(spec -> inRequestContext(context, () -> patch(id, spec,
+      getCheckingMono(spec), DocumentSpecification.class)))`, and likewise for `create` and for the
+      `switchIfEmpty(Mono.defer(…))` branch. Inside the scope, `patch`'s own capture sees the restored context, so no
+      `patch`/`create` overload taking a context is needed.
+    - `create(checkingMono, cls)` needs nothing **only when the handler returns its result directly**: it subscribes
+      the checking mono first, on the server's subscription. A handler that calls `create` inside an operator must
+      wrap it as above.
+    - Rule for the future, in the `inRequestContext` Javadoc: a handler that enters `create` or `patch` after an
+      async step wraps the call in `inRequestContext` with the context captured at handler entry.
+  - `ContractPolicyCheck` is not affected by this fix: both `ProductOrderingApiController` and `QuoteApiController`
+    call `contractCheckFor` through `getContractCheck` at handler entry, on the request thread, and only the returned
+    function runs inside the patch lambda. The fix is for `findReferences`.
   - **Rejected: reading the request from the Reactor context** in the decorator (`Mono.deferContextual` with
     `ReactorPropagation.findPropagatedContext`). It depends on the server writing the `PropagatedContext` into the
     subscriber context, it would be a second mechanism next to `get`'s thread-local read, and it would still miss a
@@ -174,14 +221,25 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
     the Micronaut 5 equivalent (`micronaut-core`'s `io.micronaut.core.async.propagation` package) or open a scope with
     `try (PropagatedContext.Scope s = context.propagate())` around both the `apply` and the subscription. Either way,
     the unit test and the PATCH IT rows below must show that the request is present.
-  - **Audit the other sites.** `grep` every consumer of `getCheckingMono`, `ReferenceValidationService` and
-    `ContractPolicyCheck` in `src/main` for a check that is built or subscribed inside an operator after a storage
-    call, outside `AbstractApiController.patch`. Route each one through the same helper, as a protected method on
-    `AbstractApiController` (e.g. `inRequestContext(Supplier<Mono<R>>)`) that `patch` also uses. List what you found
-    in the PR. `create` subscribes its checking mono first, on the server's subscription, so it needs nothing.
-  - Unit test in `common`'s `AbstractApiControllerTest`: `repository.get` emits on another scheduler
-    (`publishOn(Schedulers.boundedElastic())`), and both the `checking` lambda and the subscription of the mono it
-    returns see `ServerRequestContext.currentRequest()`. Parameterize over the `Mono<?>` and `Function` overloads.
+  - **Re-run the audit when implementing.** `grep` `src/main` again for `create(`/`patch(` inside an operator or
+    lambda body (multi-line bodies included), and for any other consumer of `getCheckingMono` or
+    `ReferenceValidationService` that builds or subscribes a check after an async step. Wrap each one as above and
+    list every site in the PR, the three above included.
+  - Unit tests:
+    - `common`'s `AbstractApiControllerTest`: `repository.get` emits on another scheduler
+      (`publishOn(Schedulers.boundedElastic())`), and both the `checking` lambda and the subscription of the mono it
+      returns see `ServerRequestContext.currentRequest()`. Parameterize over the `Mono<?>` and `Function` overloads.
+      Add a case where `patch` and `create` are entered off-thread inside `inRequestContext(capturedContext, …)` and
+      the check still sees the request.
+    - `document-management`: a `DocumentSpecificationApiControllerTest` whose `AttachmentService.offloadAttachments`
+      and `retrieve` emit on `Schedulers.boundedElastic()`. Parameterize over create, patch with and without an
+      attachment service, and the patch of an id that is not stored (the `switchIfEmpty` branch). Assert that the
+      reference port's `findReferences` is entered with `ServerRequestContext.currentRequest()` present.
+    - `customer-bill-management`: the same for `ExtendedAppliedCustomerBillingRateApiController`'s patch, with
+      `retrieve` emitting off-thread.
+    - `PolicyEnforcingReferenceReadRepositoryTest`: a reference whose stored type is in `GovernedEntityTypes.ALL` but
+      has no carrier is dropped under `enforce` without a gate call, and admitted under `observe`.
+    - `PolicyCarriersTest`: a carrier naming a type missing from `GovernedEntityTypes.ALL` fails construction.
 - **PDP calls.** Do not add a cache of your own. Decisions go through `DecisionCache` inside `gated`, so references
   that share a policy cost one PDP call per (policy, subject), and repeated validation within `decision-ttl` costs
   none.
@@ -227,7 +285,8 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
 - Wiring: extend `PolicyEnforcingEntityRepositoryContextTest`, or add a sibling context test. When the feature is
   enabled, `ReferenceReadRepository` resolves to the decorator, and its delegate is the `@StorageAdapter` bean. When
   disabled, no decorator bean exists.
-- Acceptance: `mvn test -pl access-policy -am` and `mvn test -pl common` are green, `AbstractApiControllerTest`
+- Acceptance: `mvn test -pl access-policy -am` and `mvn test -pl common,document-management,customer-bill-management,all-in-one -am`
+  are green, `AbstractApiControllerTest`, the two controller tests and the `GovernedEntityTypes` context test
   included. The ArchUnit tests in `common` and
   `all-in-one` (`StorageBoundaryTest`, `ControllerStorageBoundaryTest`) stay green.
 
@@ -266,8 +325,21 @@ and `AccessPolicyCatalogAndCategoryIT`, which provide the fixtures, `AccessPolic
      pinned to a hidden target's current version versus the same pin to a nonexistent id. Assert the same `400` body
      apart from the id, nothing written, and `requestCount(ACCESS_POLICY_UID, IDENTITY) >= 1` on the hidden rows, so a
      silent pass-through (the request lost after the async `get`) cannot satisfy them. A permitted target in the same
-     slot answers `200`. This row is the end-to-end proof of "The request on the PATCH path" in Step 3, so it must run
+     slot answers `200`. This row is the end-to-end proof of "The request on every check path" in Step 3, so it must run
      on `orion-ld` and on `-Dbroker=postgresql`, where R2DBC certainly drops the thread-local.
+- Handlers that enter `create`/`patch` after an async step: new
+  `document-management/src/test/java/.../AccessPolicyDocumentSpecificationIT.java` with `access-policy.enabled=true`
+  (add the `access-policy` test-jar for `StubPolicyDecisionPoint`). Create the targets through the unfiltered port.
+  Parameterize over `POST /documentSpecification` and `PATCH /documentSpecification/{id}` (with and without an
+  attachment, so both `offloadAttachments` paths run):
+  - An `entitySpecRelationship` naming a hidden `ServiceSpecification` (`@referredType` `ServiceSpecification`) versus
+    an unknown id: the same `400` body apart from the id, nothing written, and
+    `requestCount(ACCESS_POLICY_UID, IDENTITY) >= 1` on the hidden row, so a lost request cannot satisfy it. A
+    permitted service specification in the same slot validates.
+  - An `entitySpecRelationship` naming a stored `ProductSpecification` (no carrier in this module): `400`, the same
+    body as an unknown id, and no PDP request. This pins down the fail-closed rule for a missing carrier.
+  - Run it on `orion-ld` and with `-Dbroker=postgresql`. `ExtendedAppliedCustomerBillingRateApiController` is
+    covered by its unit test only: its references carry no free type, and the IT would repeat the mechanism.
 - Ordering and quote, which covers the AP-5 consequence. The AP-16 ITs **will** break and must be rewritten, in
   `product-ordering-management/.../AccessPolicyOrderingIT.java` and `quote/.../AccessPolicyQuoteIT.java` alike:
   - **The `verdicts()` matrix** (`decidesTheContractPolicyAgainstTheOrder` / `…AgainstTheQuote`). Today every row
@@ -346,7 +418,9 @@ and `AccessPolicyCatalogAndCategoryIT`, which provide the fixtures, `AccessPolic
 - Acceptance:
   - `mvn integration-test -pl product-catalog -Dit.test='AccessPolicyReferenceValidationIT,PolicyEnforcingReferenceReadRepositoryContractIT' -DskipTests`
     is green on `orion-ld`, and with `-Dbroker=postgresql`.
-  - Every access-policy IT (product-catalog, ordering, quote) is green on `orion-ld` and with
+  - `mvn integration-test -pl document-management -Dit.test=AccessPolicyDocumentSpecificationIT -DskipTests` is green
+    on `orion-ld`, and with `-Dbroker=postgresql`.
+  - Every access-policy IT (product-catalog, ordering, quote, document-management) is green on `orion-ld` and with
     `-Dbroker=postgresql`, with the decorator in place. The PR lists the ones that failed before their fixtures were
     changed.
   - The existing reference-validation ITs (feature off) are untouched and green.
@@ -368,8 +442,14 @@ Docs only. Update `doc/access-policies/`:
       costs its own failing PDP call. A `503` is not answered, because it would separate an existing governed id from
       an unknown one during the outage.
     - A PATCH that revalidates an order still naming an offering the patcher can no longer see now fails with `400`.
-      This holds because `AbstractApiController.patch` runs its check under the request's `PropagatedContext`. Without
-      a request the decorator passes through, so a request-driven lookup that loses the context would reopen the oracle.
+      This holds because `AbstractApiController.patch` runs its check under the request's `PropagatedContext`, and the
+      handlers that enter `create`/`patch` after an async step wrap the call in `inRequestContext` with the context
+      captured at handler entry. Without a request the decorator passes through, so a request-driven lookup that loses
+      the context would reopen the oracle.
+    - A module without a governed type's carrier cannot decide that type, so it drops such references under
+      `enforce` (`400`, as for an unknown id), even permitted ones. Free-typed refs (`@referredType`) make this
+      reachable, e.g. a `ProductSpecification` named from `document-management`. A module that needs those references
+      gets a dependency on the carrier's shared-models module.
     - AP-16's "creating an order or quote never evaluates catalog" is superseded: catalog is evaluated once per
       (policy, subject) during reference validation, and a catalog-hidden offering under a local href answers `400`
       before the contract check.
