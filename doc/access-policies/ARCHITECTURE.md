@@ -445,6 +445,8 @@ the token and forwards two things, extracting nothing from either:
   defect: the read is denied with `Source.ENTITY_UNRENDERABLE` and no PDP call
   ([Defaults and failure modes](#defaults-and-failure-modes)). The entity is rendered once per `get`,
   and only when it carries a policy.
+  At `contract.negotiation` the resource is not the offering but the order or quote being created
+  ([Writes: ordering and quoting](#writes-ordering-and-quoting)).
 * **`subject.token`** is the bearer token as presented, and only once it passed validation
   (signature, issuer, audience, expiry against the JWKS). A request without a token, or with a
   rejected one, carries no token and no identity and goes to the PDP as anonymous; a rejected token is
@@ -593,7 +595,31 @@ offering (through the **delegate**, so an invisible offering still resolves), ev
 policy at `contract.negotiation`, and fails the create with `403` before anything is written. No
 order in an intermediate state is left behind.
 
-Two modules change, and only those two.
+Two API modules change, and only those two. The decision loop is `ContractPolicyCheck` in
+`access-policy`, which both controllers call after `getCheckingMono` and outside its `onErrorMap`.
+
+* **What the PDP receives.** The policy comes from the offering, the resource does not. At
+  `contract.negotiation` with action `use`, `resource` is the order or quote being created:
+  `type` `ProductOrder` or `Quote`, `id` the id the create assigned, and `entity` that order or quote
+  in its TMF format, as `POST` answers it. At `catalog`, `resource` is the governed entity itself
+  ([The PDP contract](#the-pdp-contract)). An order referencing several offerings sends each
+  offering's policies with the same whole order; a policy that must tell offerings apart names its
+  own offering in a constraint over the items.
+* **Both offering paths count.** An item references its offering either directly
+  (`productOrderItem[].productOffering`, `quoteItem[].productOffering`) or inline on the product
+  (`…[].product.productOffering`). Nested `quoteItem`s are walked. An unknown offering is still the
+  `400` of reference validation, answered before any PDP call.
+* **Status mapping.** A denial, a fail-closed unreadable policy and the default deny of an offering
+  without policies answer `403`, naming the offering and the policy uid (`none` without one). The
+  message never carries claims, the token, the PDP reason or the rendered order. An order or quote
+  that cannot be rendered is a code defect: `403` without uid, logged at WARN. A PDP without verdict
+  in `enforce`, unless `fail-open`, is `503`. `mode: observe` logs the would-be denial at INFO and
+  permits.
+* **PATCH is out of scope.** `PATCH` also runs `getCheckingMono`, so a patch that adds an item still
+  skips the contract check. A follow-up ticket closes this.
+* **The existence oracle stays open.** The `403` names the offering even when it is invisible at
+  `catalog`. Reference validation already exposes that (`400` vs. success);
+  [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) closes both.
 
 ## Bypass: no caller is exempted locally
 

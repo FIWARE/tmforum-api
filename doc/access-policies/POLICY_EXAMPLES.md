@@ -20,8 +20,8 @@ asks. Everything here follows the conventions already used in
 
 | Operand | Meaning | Status |
 |---|---|---|
-| `tmf:resource` | the resource **type** (`productOffering`, `catalog`, …) | exists in the reference PDP |
-| `tmf:resourceId` | the instance id | **new** |
+| `tmf:resource` | the resource **type**: at `catalog` the governed entity's (`productOffering`, `catalog`, …), at `contract.negotiation` the order or quote being created (`ProductOrder`, `Quote`), never the offering | exists in the reference PDP |
+| `tmf:resourceId` | the instance id: at `catalog` the governed entity's, at `contract.negotiation` the id of the order or quote being created | **new** |
 | `tmf:relatedParty` | the caller's role on the entity. The right operand is a `role` string; `odrl:eq` holds when some entry of the forwarded entity's `relatedParty` has that `role` and an `id` the PAP resolves (e.g. `urn:ngsi-ld:organization:<uuid>` to a DID) to the subject's identity | **new** |
 | `tmf:catalog`, `tmf:category` | the containing catalog / category, read by the PAP from the forwarded entity. That entity shows only the links it holds itself (e.g. `ProductOffering.category`), not container-side ones such as `Category.productOffering`, so such a constraint sees less than the API's composition does | **new** |
 | `vc:type`, `vc:role` | credential type, role claim | exist in the reference PDP |
@@ -160,6 +160,12 @@ schema that does not require it.
 
 This is byte-for-byte the shape the DSP path already uses
 ([the DSC's DSP integration guide](https://github.com/FIWARE/data-space-connector/blob/main/doc/DSP_INTEGRATION.md#prepare-the-offering)) — which is the point.
+
+The parity holds for contract policies that read only the subject (`dspace:membershipType`, `vc:*`),
+like this one. On the TMF path the resource at `contract.negotiation` is the order or quote being
+created, on the DSP path it is the offering. A contract policy that reads `tmf:resource` or
+`tmf:resourceId` therefore decides differently on the two paths: `tmf:resource eq productOffering`
+permits a DSP negotiation and denies every `POST /productOrder`.
 
 ## A catalog restricted to a named partner
 
@@ -393,7 +399,36 @@ names (`@referredType`, `@schemaLocation`), extension fields such as `region` as
 without a token, or with a rejected one, carries neither `token` nor `identity` and is decided as
 anonymous.
 
+At `contract.negotiation` (action `use`) the policy is still the offering's contract policy, but the
+resource is the order or quote being created, in its TMF format as `POST` answers it. The offering
+appears only as the reference in an item, directly or inline on the product:
+
+```json
+"payload": {
+  "scope": "contract.negotiation",
+  "protocol": "tmf",
+  "action": "use",
+  "resource": {
+    "type": "ProductOrder",
+    "id": "urn:ngsi-ld:product-order:7",
+    "entity": {
+      "id": "urn:ngsi-ld:product-order:7",
+      "productOrderItem": [
+        { "id": "item-1", "action": "add",
+          "productOffering": { "id": "urn:ngsi-ld:product-offering:42" } }
+      ]
+    }
+  }
+}
+```
+
+An order or quote referencing several offerings sends each offering's policies with the same whole
+order, and nothing says which item the policy came from. A policy that must tell offerings apart
+names its own offering, e.g. in a constraint over `productOrderItem[].productOffering.id`.
+
 `protocol` is `"tmf"` from this project and `"dsp"` from the EDC connector. A policy that ignores it — which is almost
-every policy — is enforced identically on both paths. A policy that reads it can deliberately
+every policy — is enforced identically on both paths, except a `contract.negotiation` policy that
+reads the resource (`tmf:resource`, `tmf:resourceId`, an item field): its resource is the order or
+quote here and the offering on the DSP path ([Visible but not orderable](#visible-but-not-orderable)). A policy that reads it can deliberately
 differ, and the difference is then visible in the policy text rather than hidden in deployment
 configuration.
