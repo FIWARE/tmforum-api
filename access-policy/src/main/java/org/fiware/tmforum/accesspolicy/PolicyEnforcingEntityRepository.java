@@ -100,14 +100,25 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	public <T> Mono<T> get(URI id, Class<T> entityClass) {
 		// read on the calling thread: the request context is not propagated into the delegate's pipeline
 		Optional<HttpRequest<Object>> request = ServerRequestContext.currentRequest();
-		if (request.isEmpty() || !policyCarriers.isGoverned(entityClass)) {
+		if (request.isEmpty()) {
+			return delegate.get(id, entityClass);
+		}
+		return gated(request.get(), id, entityClass);
+	}
+
+	/**
+	 * The {@code get} decision for a request the caller captured itself: the entity if {@code request}'s subject may
+	 * read it or {@code observe} admits it, else empty. An ungoverned class passes through.
+	 */
+	<T> Mono<T> gated(HttpRequest<?> request, URI id, Class<T> entityClass) {
+		if (!policyCarriers.isGoverned(entityClass)) {
 			return delegate.get(id, entityClass);
 		}
 		// a request the filter did not run for is anonymous, never unchecked
-		Subject subject = SubjectResolutionFilter.subjectOf(request.get()).orElse(Subject.ANONYMOUS);
+		Subject subject = SubjectResolutionFilter.subjectOf(request).orElse(Subject.ANONYMOUS);
 		String type = resourceType(id, entityClass);
 		// a DELETE or PATCH reads first, so the method tells a would-be-blocked write from a GET
-		String method = request.get().getMethodName();
+		String method = request.getMethodName();
 		// the one outcome per entity: AP-18 audits it here
 		return delegate.get(id, entityClass)
 				.filterWhen(entity -> decide(entity, type, id, subject).map(decision -> admits(decision, method, type,

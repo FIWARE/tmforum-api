@@ -43,6 +43,7 @@ public class PolicyCarriers {
 	private final List<ContainerType> containerTypes;
 	private final Set<String> containerEntityTypes;
 	private final Set<String> governedEntityTypes;
+	private final Map<String, Class<?>> governedTypesByEntityType;
 	private final Set<Class<?>> containedTypes;
 
 	public PolicyCarriers(List<PolicyCarrier<?>> carriers) {
@@ -65,6 +66,10 @@ public class PolicyCarriers {
 				.collect(Collectors.toUnmodifiableSet());
 		this.governedEntityTypes = registered.stream().flatMap(carrier -> carrier.entityTypes().stream())
 				.collect(Collectors.toUnmodifiableSet());
+		// two carriers listing one entity type keep the first registered, so the type stays governed either way
+		this.governedTypesByEntityType = registered.stream().flatMap(carrier -> carrier.entityTypes().stream()
+						.map(entityType -> Map.<String, Class<?>>entry(entityType, carrier.carriedType())))
+				.collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue, (first, second) -> first));
 		this.containedTypes = registered.stream().flatMap(carrier -> carrier.containedTypes().stream())
 				.collect(Collectors.toUnmodifiableSet());
 	}
@@ -101,6 +106,14 @@ public class PolicyCarriers {
 	/** True when {@code id}'s NGSI-LD type segment is one a carrier governs, so a node of it may be cached. */
 	public boolean isGovernedId(String id) {
 		return typeSegment(id).filter(governedEntityTypes::contains).isPresent();
+	}
+
+	/**
+	 * The carried class whose carrier stores entities under NGSI-LD type {@code entityType}; empty for null or an
+	 * ungoverned type. Pass the stored type, never an id's type segment, which need not match it.
+	 */
+	public Optional<Class<?>> governedTypeOf(String entityType) {
+		return entityType == null ? Optional.empty() : Optional.ofNullable(governedTypesByEntityType.get(entityType));
 	}
 
 	/** True when {@code id}'s NGSI-LD type segment is one a carrier of {@code type} stores it under. */

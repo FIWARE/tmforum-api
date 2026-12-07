@@ -13,6 +13,7 @@ import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -269,6 +270,24 @@ class PolicyCarriersTest {
 				Arguments.of(Governed.class, "1234", false),
 				Arguments.of(Governed.class, null, false),
 				Arguments.of(Ungoverned.class, "urn:ngsi-ld:Ungoverned:1", false));
+	}
+
+	@ParameterizedTest(name = "{0}: {1}")
+	@MethodSource("storedTypes")
+	void governedTypeOfMapsTheStoredTypeToItsCarriedClass(String entityType, Class<?> expected) {
+		PolicyCarriers carriers = new PolicyCarriers(List.of(new FixedCarrier<>(Governed.class),
+				new FixedCarrier<>(Visible.class)));
+
+		assertEquals(Optional.ofNullable(expected), carriers.governedTypeOf(entityType));
+	}
+
+	private static Stream<Arguments> storedTypes() {
+		return Stream.of(
+				Arguments.of("Governed", Governed.class),
+				Arguments.of("Visible", Visible.class),
+				Arguments.of("Ungoverned", null),
+				Arguments.of("urn:ngsi-ld:Governed:1", null),
+				Arguments.of(null, null));
 	}
 
 	@Test
