@@ -154,9 +154,25 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
         `Offering.class.getSimpleName()`), so a constructor check would break all of them. Instead:
         - A new `@Context` bean `GovernedEntityTypesGuard` (same `@Requires` as the other beans, next to
           `AccessPolicyConfigurationGuard`) fails the boot when a registered carrier names a type missing from `ALL`.
-          Unit tests never construct it. The one context test with a synthetic carrier,
-          `PolicyEnforcingEntityRepositoryContextTest` (`"wiring-node"`), switches its carrier type and ids to a type
-          from `ALL` (e.g. `catalog`); it is a wiring test, so the name does not matter.
+          Unit tests never construct it. Two context tests boot access-policy with a synthetic carrier bean, and both
+          must stay green:
+          - `PolicyEnforcingEntityRepositoryContextTest` (`"wiring-node"`) switches its carrier type and ids to a
+            type from `ALL` (e.g. `catalog`). It is a wiring test, so the name does not matter.
+          - `common`'s `CompositionEvictionHttpTest` boots an `EmbeddedServer` with `access-policy.enabled=true` and
+            `test.characterization-carrier.enabled=true`, which registers `CharacterizationPolicyCarrier`
+            (`"characterization-entity"`, outside `ALL`). Do not rename `CharacterizationEntity.TYPE`: the string is
+            also a JSON literal in `CallbackRouteTest`, `ErrorResponseCharacterizationTest` and the notification
+            tests. Instead add a test-only no-op guard in `common/src/test/.../rest/`, next to the carrier:
+            `@Singleton @Replaces(GovernedEntityTypesGuard.class)` with the same
+            `@Requires(property = CharacterizationPolicyCarrier.ENABLED_PROPERTY, value = "true")`. It exists only in
+            that test context, so every other context still runs the real guard. Verify that `@Replaces` suppresses
+            the `@Context` guard; if Micronaut wants a subtype, keep the check in an overridable method of a non-final
+            `GovernedEntityTypesGuard` and let the test bean override it with a no-op. No production property is
+            added to switch the guard off.
+          - Before relying on this list, grep `src/test` of every module for `implements PolicyCarrier` and for
+            subclasses of a carrier, and check which of them are beans in a context with `access-policy.enabled=true`.
+            Today that finds the two above; `ContainmentFixture`'s and the other access-policy unit-test carriers are
+            plain objects, not beans. Handle any new one the same way.
         - An `all-in-one` context test asserts that the union of all carriers' `entityTypes()` **equals** `ALL`. This
           is the only guard against a type in `ALL` that no carrier names, and against a renamed `@MappingEnabled`
           type. Each shared-models module's Step 2 coverage test also asserts that its carriers' types are in `ALL`.
@@ -308,7 +324,8 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
   are green, `AbstractApiControllerTest`, the two controller tests, `GovernedEntityTypesGuardTest` and the
   `all-in-one` `GovernedEntityTypes` context test included. The existing synthetic-carrier tests (`PolicyCarriersTest`,
   `PolicyCarrierTest`, `PolicyResolverTest`, `PolicyEnforcingEntityRepositoryTest`, and
-  `PolicyEnforcingEntityRepositoryContextTest` with its switched type) stay green. The ArchUnit tests in `common` and
+  `PolicyEnforcingEntityRepositoryContextTest` with its switched type) stay green, and so does `common`'s
+  `CompositionEvictionHttpTest` (both rows) with the test-only guard replacement. The ArchUnit tests in `common` and
   `all-in-one` (`StorageBoundaryTest`, `ControllerStorageBoundaryTest`) and the `below-common` enforcer rule stay green.
 
 ### Step 4: `AccessPolicyReferenceValidationIT` and the port contract through the decorator
