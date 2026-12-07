@@ -13,6 +13,13 @@ able to render that type for the PDP, so the policy resource views move next to 
 modules (Step 2). And `ContractPolicyCheck` reads the offering through the same gate, so an offering accepted as an
 external reference cannot be confirmed by the contract `403` either (Step 3).
 
+**Decided trade-off (wistefan, PR #28): hiding existence wins.** A caller can name a locally stored offering that is
+hidden from it at `catalog` under an href on a `references.external-hosts` host. The order or quote is then created
+(`201`), exactly as for an unknown external id. The offering's contract policy is not enforced, and the "no smuggling
+under another type or version, not even as external" guard in `ReferenceValidationService.resolve` does not apply to
+hidden ids. This is a **contract-policy bypass**, limited to deployments that configure external hosts. It is accepted
+on purpose, because the alternative (`403`) confirms that the offering exists. AP-9 names it as a bypass (Step 5).
+
 Facts verified on `access-policy` (HEAD `d1a53257`):
 - **The port and its adapters.** `ReferenceReadRepository` (`storage-api`) has `referenceExists`, `findReference` and
   the default `findReferences`. Its only production consumer is `ReferenceValidationService.storedReferences`, which
@@ -152,6 +159,11 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
   - This matters only for references classified `EXTERNAL`. A hidden offering under a local href is already dropped
     by reference validation (`400`). Under an external href it is accepted as `external/skipped`, and without this
     change its contract `403` would confirm that it exists, while an unknown id answers `201`.
+  - The cost is the decided bypass from the Overview: such an order or quote is written naming the local, restricted
+    offering id, and its contract policy is never asked. Do not soften this in Javadoc or docs.
+  - `ReferenceValidationService.resolve`: qualify the "not even as external" comment. The guard holds for every
+    stored reference the caller can see. A hidden one is dropped by the decorator first, so it is skipped as
+    external, by the decision in AP-9.
   - It costs no PDP call: the catalog decision is the one reference validation just cached (same `DecisionKey`).
   - Unit test in `ContractPolicyCheckTest`: an offering hidden at `catalog` is skipped (no contract decision, no
     error), a permitted one is decided as before, and without a request the check still reads unfiltered.
@@ -197,7 +209,10 @@ and `AccessPolicyCatalogAndCategoryIT`, which provide the fixtures, `AccessPolic
      `local/resolved`, and a hidden local reference counts `local/unresolved`, as a nonexistent one does. Ungoverned
      counts are unchanged. External references are covered by row 7.
   5. **PDP count.** One POST referencing several hidden or permitted entities that share a policy uid costs at most one
-     PDP request per (policy, subject). Repeating the POST within `decision-ttl` costs zero.
+     PDP request per (policy, subject). Repeating the POST within `decision-ttl` costs zero. The fixture policy must
+     be the UC-1 **subject-side** policy (no owner clause, no `odrl:target`). `DecisionKey` includes the resource for
+     resource-constrained policies, so those cost one request per referenced entity. Say so in the test's comment, so
+     the assertion is not reused with another fixture.
   6. **Owner exemption.** The owning party referencing its own hidden offering validates (see
      `AccessPolicyOwnerExemptionIT`).
   7. **External href.** With `references.external-hosts` set to a test host, a `bundledProductOffering` whose href is
@@ -225,6 +240,9 @@ and `AccessPolicyCatalogAndCategoryIT`, which provide the fixtures, `AccessPolic
   - **External href.** One row with `references.external-hosts` configured: a hidden offering whose contract policy
     denies the caller, named under an external href, answers like an unknown external id (`201`), and the contract
     policy is not asked (`requestCount(CONTRACT_POLICY_UID, IDENTITY) == 0`). This proves the gated contract read.
+    Name the test after what it pins down, the accepted contract bypass (e.g.
+    `createsAnOrderForAHiddenOfferingUnderAnExternalHrefWithoutTheContractCheck`), and assert that the order is
+    written, so a later change to this trade-off has to touch the test on purpose.
   - These modules have no view of their own. The `(true, true) -> 201` row and `requestCount(ACCESS_POLICY_UID) == 1`
     hold only because Step 2 put the views in `product-shared-models`, so they are the cross-module proof.
   - `rejectsAnUnknownOfferingBeforeThePdp` stays as is: an unknown id is never emitted by the delegate, so the PDP is
@@ -275,10 +293,18 @@ Docs only. Update `doc/access-policies/`:
     - External references. A hidden id under an external href is accepted and counted `external/skipped`, like an
       unknown external id, where it used to count `external/resolved` (or `unresolved` for a type or version
       smuggle). The contract check reads through the same gate and skips such an offering, so no `403` confirms it.
-      The order or quote is created as if the offering were external.
+    - **Contract-policy bypass, accepted (decided by wistefan on PR #28).** A caller can create an order or quote
+      for a catalog-hidden offering by naming it under an href on a `references.external-hosts` host. Its contract
+      policy is not enforced, and the "no smuggling under another type or version, not even as external" guard does
+      not apply to hidden ids. Hiding existence was chosen over enforcing the contract (`403`, which confirms the
+      offering exists). It only affects deployments that configure external hosts. Say it in these words, not as
+      "created as if the offering were external".
     - The policy resource views live in the shared-models modules, next to their carriers, so every module that
       validates a governed reference can render it. Their equivalence to the serving API's representation is tested.
-  - **Alternatives.** Option 2, rejected and with the reason.
+  - **Alternatives.** Option 2, rejected and with the reason. For hidden offerings under an external href: enforcing
+    the contract policy (`403`) was rejected because it confirms existence, and rejecting any governed-type reference
+    under an external href whose id is stored locally was rejected because that answer differs from an unknown
+    external id's and is itself an oracle.
 - `DECISIONS.md` AP-3: correct "One seam covers everything … and reads from `ReferenceValidationService`". The entity
   seam covers `get`/`findEntities`/`findEntitiesPolymorphic`, and reference validation is a second port, covered by
   AP-9. The "controllers" alternative bullet may keep its wording.
