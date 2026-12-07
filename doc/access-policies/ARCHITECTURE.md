@@ -320,7 +320,7 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
   CompositionCache.java                cache `policy-compositions`: one walked node per composed entity id, plus the
                                               container index and its stamp; single-flight, generation guard
   PolicyResourceView.java              SPI: viewedType() + view(entity), the TMF object GET returns; implemented in
-                                              the API module serving the type
+                                              the shared-models module holding the type's carrier
   PolicyResourceViews.java             registry of the view beans, same subclass lookup as PolicyCarriers
   PolicyResourceRenderer.java          view + the HTTP codec's JsonMapper -> Map, outside the request's `fields`
   PolicyDecisionPoint.java             @Client-backed, reactive, @Cacheable
@@ -436,8 +436,10 @@ the token and forwards two things, extracting nothing from either:
 
 * **`resource.entity`** is the governed entity whole, in its TMF representation: field for field the
   body `GET /<resource>/{id}` returns without `fields` (TMF names such as `@referredType` and
-  `@schemaLocation`, extension fields as top-level keys). The API module serving the type renders it
-  through a `PolicyResourceView`, which returns the VO the controller's `retrieve` returns, and the
+  `@schemaLocation`, extension fields as top-level keys). The shared-models module holding the type's
+  carrier renders it through a `PolicyResourceView`, so every module that carries the type can decide it.
+  The view returns the VO the serving controller's `retrieve` returns (an equivalence test in the serving
+  module keeps the two equal), and the
   HTTP codec's `JsonMapper` turns that into the map. The render runs outside the request context, so
   the caller's `?fields=` never cuts what the policy sees (the response itself is still cut). The API
   picks, drops and resolves no field: `relatedParty`, the catalog and the categories are read by the

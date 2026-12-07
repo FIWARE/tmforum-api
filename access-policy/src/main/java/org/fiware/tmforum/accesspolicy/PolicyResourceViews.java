@@ -34,14 +34,14 @@ public class PolicyResourceViews {
 				return registered.stream().filter(view -> view.viewedType().isAssignableFrom(type)).findFirst();
 			}
 		};
-		// INFO, not WARN: carriers live in shared models, so most modules carry types they never read by id
+		// WARN: every view sits next to its carrier, so a carried type without one is a missing view
 		List<String> unviewed = carriers.stream()
 				.map(PolicyCarrier::carriedType)
 				.filter(type -> find(type).isEmpty())
 				.map(Class::getName)
 				.toList();
 		if (!unviewed.isEmpty()) {
-			log.info("Carried types without a policy resource view, a governed read of them is denied: {}", unviewed);
+			log.warn("Carried types without a policy resource view, a governed read of them is denied: {}", unviewed);
 		}
 	}
 

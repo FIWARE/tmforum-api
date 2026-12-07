@@ -1,0 +1,15 @@
+{
+  "id": "urn:ngsi-ld:catalog:equivalence",
+  "href": "urn:ngsi-ld:catalog:equivalence",
+  "catalogType": "partner",
+  "description": "Every mapped attribute of a catalog",
+  "lifecycleStatus": "Active",
+  "name": "Partner Preview",
+  "version": "1.0",
+  "category": [{ "id": "urn:ngsi-ld:category:compute", "name": "Compute", "version": "1.0" }],
+  "relatedParty": [{ "id": "urn:ngsi-ld:organization:provider", "name": "Provider", "role": "owner",
+    "@referredType": "Organization" }],
+  "validFor": { "startDateTime": "2026-01-01T00:00:00Z", "endDateTime": "2027-01-01T00:00:00Z" },
+  "@baseType": "Catalog",
+  "@type": "Catalog"
+}
