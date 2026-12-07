@@ -304,6 +304,29 @@ class PolicyEnforcingEntityRepositoryTest {
 		expect(getAsConsumer(), permitted);
 	}
 
+	static Stream<Arguments> gatedCases() {
+		return Stream.of(
+				Arguments.of(true, true, true),
+				Arguments.of(true, false, false),
+				Arguments.of(false, false, true));
+	}
+
+	@ParameterizedTest(name = "governed {0}, permitted {1}: present {2}")
+	@MethodSource("gatedCases")
+	void gatedWithAnExplicitRequestDecidesLikeGet(boolean governed, boolean permitted, boolean present) {
+		when(policyCarriers.isGoverned(Offering.class)).thenReturn(governed);
+		carries(FIRST_UID, FIRST_POLICY);
+		decides(FIRST_UID, permitted);
+		HttpRequest<?> request = HttpRequest.GET(PATH).setAttribute(SubjectResolutionFilter.SUBJECT_ATTR, CONSUMER);
+
+		// outside any request context: only the passed request may decide
+		expect(repository.gated(request, ID, Offering.class), present);
+		expect(getAsConsumer(), present);
+
+		verify(decisionCache, times(governed ? 2 : 0)).decide(eq(FIRST_UID), any(), anyString(), anyString(), any(),
+				eq(CONSUMER));
+	}
+
 	static Stream<Arguments> containerHeldOnly() {
 		return Stream.of(
 				Arguments.of(Decision.DENY, true, false),
