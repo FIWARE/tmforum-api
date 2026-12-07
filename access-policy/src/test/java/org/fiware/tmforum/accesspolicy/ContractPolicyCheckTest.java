@@ -56,7 +56,7 @@ class ContractPolicyCheckTest {
 	private static final URI OTHER_OFFERING_ID = URI.create("urn:ngsi-ld:product-offering:offering-2");
 	private static final URI ORDER_ID = URI.create("urn:ngsi-ld:product-order:order-1");
 	private static final URI OTHER_ORDER_ID = URI.create("urn:ngsi-ld:product-order:order-2");
-	private static final String ORDER_TYPE = "ProductOrder";
+	private static final String ORDER_TYPE = "product-order";
 	private static final String CONTRACT_UID = "urn:policy:contract";
 	private static final String OTHER_CONTRACT_UID = "urn:policy:other-contract";
 	private static final String CATALOG_UID = "urn:policy:catalog";
@@ -365,32 +365,71 @@ class ContractPolicyCheckTest {
 				"constraint", Map.of("leftOperand", "vc:country", "operator", "eq", "rightOperand", "DE"))));
 	}
 
-	private static Map<String, Object> resourceConstrainedPolicy() {
-		return Map.of("uid", CONTRACT_UID, "permission", List.of(Map.of("action", PolicyDecider.ACTION_USE,
-				"target", OFFERING_ID.toString())));
-	}
-
-	static Stream<Arguments> cachedAcrossOrders() {
-		return Stream.of(
-				Arguments.of(Named.of("subject-only", subjectOnlyPolicy()), 1),
-				Arguments.of(Named.of("resource-constraining", resourceConstrainedPolicy()), 2));
-	}
-
-	@ParameterizedTest
-	@MethodSource("cachedAcrossOrders")
-	void aSecondOrderReusesTheVerdictOnlyForASubjectOnlyPolicy(Map<String, Object> policy, int pdpCalls) {
+	@Test
+	void aSecondOrderReusesTheVerdictOfASubjectOnlyPolicy() {
 		PolicyDecisionPoint pdp = mock(PolicyDecisionPoint.class);
 		when(pdp.decide(eq(CONTRACT_UID), any())).thenReturn(Mono.just(AccessDecision.policy(true, PDP_REASON,
 				CONTRACT_UID)));
 		check = newCheck(new DecisionCache(properties, pdp,
 				TestCaches.mapBacked(DecisionCache.CACHE_NAME, new HashMap<>()), TestTokens.CLOCK));
-		carries(OFFERING, OFFERING_ID, CONTRACT_UID, policy);
+		carries(OFFERING, OFFERING_ID, CONTRACT_UID, subjectOnlyPolicy());
 
 		StepVerifier.create(checkAsConsumer(List.of(OFFERING_ID), ORDER_ID, ORDER)).verifyComplete();
 		StepVerifier.create(checkAsConsumer(List.of(OFFERING_ID), OTHER_ORDER_ID, order(OTHER_ORDER_ID)))
 				.verifyComplete();
 
-		verify(pdp, times(pdpCalls)).decide(eq(CONTRACT_UID), any());
+		verify(pdp, times(1)).decide(eq(CONTRACT_UID), any());
+	}
+
+	private static Map<String, Object> policyWith(Map<String, Object> permission) {
+		return Map.of("uid", CONTRACT_UID, "permission", List.of(permission));
+	}
+
+	static Stream<Arguments> resourceSidePolicies() {
+		return Stream.of(
+				Arguments.of(Named.of("odrl:target", policyWith(Map.of("action", PolicyDecider.ACTION_USE,
+						"target", OFFERING_ID.toString())))),
+				Arguments.of(Named.of("owner clause", policyWith(Map.of("action", PolicyDecider.ACTION_USE,
+						"constraint", Map.of("leftOperand", "tmf:relatedParty", "operator", "eq",
+								"rightOperand", "provider"))))),
+				Arguments.of(Named.of("owner clause in an or", policyWith(Map.of("action", PolicyDecider.ACTION_USE,
+						"constraint", Map.of("or", List.of(
+								Map.of("leftOperand", "vc:country", "operator", "eq", "rightOperand", "DE"),
+								Map.of("leftOperand", "tmf:relatedParty", "operator", "eq",
+										"rightOperand", "provider"))))))));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("resourceSidePolicies")
+	void aPolicyReadingTheCallerWrittenResourceIsDeniedWithoutThePdp(Map<String, Object> policy) {
+		properties.setFailOpen(true);
+		PolicyDecisionPoint pdp = mock(PolicyDecisionPoint.class);
+		check = newCheck(new DecisionCache(properties, pdp,
+				TestCaches.mapBacked(DecisionCache.CACHE_NAME, new HashMap<>()), TestTokens.CLOCK));
+		carries(OFFERING, OFFERING_ID, CONTRACT_UID, policy);
+
+		// the order names the caller as provider: whatever its body says, the policy is not asked
+		Map<String, Object> ownOrder = Map.of("id", ORDER_ID.toString(),
+				"relatedParty", List.of(Map.of("id", IDENTITY, "role", "provider")));
+		StepVerifier.create(checkAsConsumer(List.of(OFFERING_ID), ORDER_ID, ownOrder))
+				.verifyErrorSatisfies(error -> {
+					ContractPolicyDeniedException denied = assertInstanceOf(ContractPolicyDeniedException.class, error);
+					assertEquals(CONTRACT_UID, denied.policyUid());
+					assertEquals(Source.UNREADABLE_POLICY, denied.source());
+				});
+		verifyNoInteractions(pdp);
+	}
+
+	@Test
+	void aCheckBuiltOnTheRequestThreadDecidesIdsSuppliedOutsideIt() {
+		carries(OFFERING, OFFERING_ID, CONTRACT_UID, CONTRACT_POLICY);
+		decides(CONTRACT_UID, AccessDecision.policy(false, PDP_REASON, CONTRACT_UID));
+
+		var contractCheck = asConsumer(() -> check.contractCheckFor(Offering.class, ORDER_TYPE, ORDER_ID, ORDER));
+
+		StepVerifier.create(contractCheck.apply(List.of(OFFERING_ID)))
+				.verifyError(ContractPolicyDeniedException.class);
+		verify(decisionCache).decide(eq(CONTRACT_UID), any(), anyString(), anyString(), any(), eq(CONSUMER));
 	}
 
 	/** The INFO events the check logs while {@code call} runs. */

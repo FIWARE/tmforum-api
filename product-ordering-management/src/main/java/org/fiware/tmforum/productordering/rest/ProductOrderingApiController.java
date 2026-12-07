@@ -31,6 +31,7 @@ import reactor.core.publisher.Mono;
 import java.net.URI;
 import java.time.Clock;
 import java.util.*;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -59,10 +60,10 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 						IdHelper.toNgsiLd(UUID.randomUUID().toString(), ProductOrder.TYPE_PRODUCT_ORDER)));
 		productOrder.setOrderDate(clock.instant());
 
-		// built on the request thread, where the check reads the subject; chained outside getCheckingMono, whose
-		// onErrorMap would turn the 403 into a 400
-		Mono<Void> contractCheck = getContractCheckingMono(productOrder);
-		return create(getCheckingMono(productOrder).flatMap(checked -> contractCheck.thenReturn(checked)),
+		// chained outside getCheckingMono, whose onErrorMap would turn the 403 into a 400
+		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(productOrder);
+		return create(getCheckingMono(productOrder).flatMap(checked ->
+						contractCheck.apply(getOfferingIds(productOrder.getProductOrderItem())).thenReturn(checked)),
 				ProductOrder.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::created);
@@ -101,9 +102,9 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 			productOrder.setProductOrderItem(null);
 		}
 
-		// as on create: an item added by a patch is decided too
-		Mono<Void> contractCheck = getContractCheckingMono(productOrder);
-		return patch(id, productOrder, getCheckingMono(productOrder).flatMap(checked -> contractCheck.thenReturn(checked)),
+		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(productOrder);
+		return patch(id, productOrder, stored -> getCheckingMono(productOrder).flatMap(checked ->
+						contractCheck.apply(getAddedOfferingIds(productOrder, stored)).thenReturn(checked)),
 				ProductOrder.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::ok);
@@ -119,13 +120,22 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 				.map(HttpResponse::ok);
 	}
 
-	// a denial answers 403 through common's ContractPolicyDeniedExceptionHandler
-	private Mono<Void> getContractCheckingMono(ProductOrder productOrder) {
+	// built on the request thread, where the check reads the subject; a denial answers 403 through common's
+	// ContractPolicyDeniedExceptionHandler
+	private Function<Collection<URI>, Mono<Void>> getContractCheck(ProductOrder productOrder) {
 		return contractPolicyCheck
-				.map(check -> check.requireContractable(getOfferingIds(productOrder.getProductOrderItem()),
-						ProductOffering.class, ProductOrder.TYPE_PRODUCT_ORDER, productOrder.getId(),
-						tmForumMapper.map(productOrder)))
-				.orElse(Mono.empty());
+				.map(check -> check.contractCheckFor(ProductOffering.class, ProductOrder.TYPE_PRODUCT_ORDER,
+						productOrder.getId(), tmForumMapper.map(productOrder)))
+				.orElse(ids -> Mono.empty());
+	}
+
+	/**
+	 * The offerings a patch adds. A patch resends every item, and one already on the order was decided when it was
+	 * added; deciding it again for whoever patches would lock e.g. the provider out of updating the order.
+	 */
+	private List<URI> getAddedOfferingIds(ProductOrder patch, ProductOrder stored) {
+		Set<URI> present = new HashSet<>(getOfferingIds(stored.getProductOrderItem()));
+		return getOfferingIds(patch.getProductOrderItem()).stream().filter(id -> !present.contains(id)).toList();
 	}
 
 	/**

@@ -164,8 +164,9 @@ This is byte-for-byte the shape the DSP path already uses
 The parity holds for contract policies that read only the subject (`dspace:membershipType`, `vc:*`),
 like this one. On the TMF path the resource at `contract.negotiation` is the order or quote being
 created, on the DSP path it is the offering. A contract policy that reads `tmf:resource` or
-`tmf:resourceId` therefore decides differently on the two paths: `tmf:resource eq product-offering`
-permits a DSP negotiation and denies every `POST /productOrder`.
+`tmf:resourceId` would decide differently on the two paths, so this project denies every
+`POST /productOrder` it governs without asking the PDP: `tmf:resource eq product-offering` permits
+a DSP negotiation and blocks ordering through TMF.
 
 ## A catalog restricted to a named partner
 
@@ -429,14 +430,18 @@ order, and nothing says which item the policy came from.
 **That resource is caller-supplied.** Every field of the order — `relatedParty`, the items, the
 prices — is what the caller put in the request body; reference validation only checks that a
 referenced entity exists. A contract policy must therefore decide on the subject alone (`vc:*`,
-`dspace:membershipType`). `tmf:relatedParty` and constraints over order or item fields must not grant
-access at `contract.negotiation`: a caller can name its own organization `provider` on its order, so
-the owner exemption of [The owner keeps reading its own entity](#the-owner-keeps-reading-its-own-entity)
-does not carry over to contract policies.
+`dspace:membershipType`): a caller can name its own organization `provider` on its order, so the
+owner exemption of [The owner keeps reading its own entity](#the-owner-keeps-reading-its-own-entity)
+does not carry over to contract policies. The API enforces this: a contract policy it cannot prove
+subject-only (`odrl:target`, `tmf:relatedParty`, `tmf:resource`, `tmf:resourceId`, an item field,
+any unknown operand) is denied at `contract.negotiation` without asking the PDP, also under
+`fail-open: true`, and a `WARN` names its uid.
 
 `protocol` is `"tmf"` from this project and `"dsp"` from the EDC connector. A policy that ignores it — which is almost
 every policy — is enforced identically on both paths, except a `contract.negotiation` policy that
 reads the resource (`tmf:resource`, `tmf:resourceId`, an item field): its resource is the order or
-quote here and the offering on the DSP path ([Visible but not orderable](#visible-but-not-orderable)). A policy that reads `protocol` can deliberately
+quote here and the offering on the DSP path ([Visible but not orderable](#visible-but-not-orderable)),
+so this project denies it outright. A `catalog` policy that reads `protocol` can deliberately
 differ, and the difference is then visible in the policy text rather than hidden in deployment
-configuration.
+configuration. At `contract.negotiation` a `protocol` operand is not provably subject-side, so this
+project denies such a policy too.

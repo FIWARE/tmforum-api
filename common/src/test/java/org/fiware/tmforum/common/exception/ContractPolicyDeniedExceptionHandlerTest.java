@@ -23,7 +23,7 @@ class ContractPolicyDeniedExceptionHandlerTest {
 	private static final String NO_POLICY_UID = "none";
 	private static final String NO_POLICY_PERMITS = "no contract policy permits it";
 
-	private final ContractPolicyDeniedExceptionHandler handler = new ContractPolicyDeniedExceptionHandler();
+	private final ContractPolicyDeniedExceptionHandler handler = new ContractPolicyDeniedExceptionHandler(new TmForumExceptionHandler());
 
 	private static Stream<Arguments> denials() {
 		return Stream.of(

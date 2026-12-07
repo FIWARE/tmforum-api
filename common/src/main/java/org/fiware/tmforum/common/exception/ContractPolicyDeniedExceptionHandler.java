@@ -3,7 +3,6 @@ package org.fiware.tmforum.common.exception;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
-import io.micronaut.http.HttpStatus;
 import io.micronaut.http.annotation.Produces;
 import io.micronaut.http.server.exceptions.ExceptionHandler;
 import jakarta.inject.Singleton;
@@ -11,8 +10,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.accesspolicy.ContractPolicyDeniedException;
 
 /**
- * Answers a write refused by a contract policy with {@code 403}, in the shape of a {@code FORBIDDEN}
- * {@link TmForumException}; the message names the offering and, when one denied, the policy uid.
+ * Answers a write refused by a contract policy with {@code 403}, as {@link TmForumExceptionHandler} answers a
+ * {@code FORBIDDEN} {@link TmForumException}; the message names the offering and, when one denied, the policy uid.
  */
 @Produces
 @Singleton
@@ -21,13 +20,16 @@ import org.fiware.tmforum.accesspolicy.ContractPolicyDeniedException;
 public class ContractPolicyDeniedExceptionHandler
 		implements ExceptionHandler<ContractPolicyDeniedException, HttpResponse<ErrorDetails>> {
 
-	private static final String MESSAGE_FORMAT = "The requested operation is not permitted - %s";
+	private final TmForumExceptionHandler tmForumExceptionHandler;
+
+	public ContractPolicyDeniedExceptionHandler(TmForumExceptionHandler tmForumExceptionHandler) {
+		this.tmForumExceptionHandler = tmForumExceptionHandler;
+	}
 
 	@Override
 	public HttpResponse<ErrorDetails> handle(HttpRequest request, ContractPolicyDeniedException exception) {
 		log.debug("Contract policy denied the write: {}", exception.getMessage());
-		return HttpResponse.status(HttpStatus.FORBIDDEN)
-				.body(new ErrorDetails(HttpStatus.FORBIDDEN.toString(), HttpStatus.FORBIDDEN.getReason(),
-						String.format(MESSAGE_FORMAT, exception.getMessage()), HttpStatus.FORBIDDEN.toString(), null));
+		return tmForumExceptionHandler.handle(request,
+				new TmForumException(exception.getMessage(), TmForumExceptionReason.FORBIDDEN));
 	}
 }

@@ -607,19 +607,25 @@ turns a denial into the `403`.
   that order or quote in its TMF format. On `POST` it is the order as `POST` answers it; on `PATCH`
   it is the patch body, not the merged result. At `catalog`, `resource` is the governed entity itself
   ([The PDP contract](#the-pdp-contract)). An order referencing several offerings sends each
-  offering's policies with the same whole order; a policy that must tell offerings apart names its
-  own offering in a constraint over the items.
+  offering's policies with the same whole order, and nothing tells the policy which item it came
+  from.
 * **The resource is caller-supplied.** Every field of that `entity` comes from the request body:
   `relatedParty`, the items, the prices. Reference validation only checks that a referenced entity
   exists, not that the caller may name it. A `contract.negotiation` policy must therefore decide on
-  the subject alone (`vc:*`, `dspace:membershipType`). `tmf:relatedParty` and constraints over item
-  fields must not grant access there: a caller can name itself `provider` on its own order. The
-  owner exemption of `catalog` policies does not carry over to contract policies.
+  the subject alone (`vc:*`, `dspace:membershipType`): a caller can name itself `provider` on its
+  own order, so the owner exemption of `catalog` policies does not carry over. The check enforces
+  this. A contract policy that is not provably subject-only (one with `odrl:target`, a `tmf:*` or
+  other resource operand, an unknown operand or an untrusted remote context, the same test that
+  decides whether a verdict is cached per subject) is denied without a PDP call, also under
+  `fail-open: true`, as `UNREADABLE_POLICY`; a `WARN` names its uid and offering.
 * **Both offering paths count.** An item references its offering either directly
   (`productOrderItem[].productOffering`, `quoteItem[].productOffering`) or inline on the product
   (`…[].product.productOffering`). Nested `productOrderItem`s and `quoteItem`s are walked. An unknown
   offering referenced directly is still the `400` of reference validation, answered before any PDP
   call; an unknown inline offering is not reference-checked and is skipped, as before.
+  An item that reaches an offering only through another reference (`itemPrice[].productOfferingPrice`,
+  `quoteItem`, `productOfferingQualificationItem`, `product.productSpecification`) and names no
+  `productOffering` is not checked.
 * **Status mapping.** A policy denial, a fail-closed unreadable policy and the default deny of an
   offering without contract policies (only under `default-decision: deny`) answer `403`, naming the
   offering and, when one denied, the policy uid. Without a denying policy the message says that no
@@ -628,9 +634,12 @@ turns a denial into the `403`.
   uid, logged at WARN. A PDP without verdict in `enforce`, unless `fail-open`, is `503`.
   `mode: observe` logs the would-be denial at INFO (`Observe mode admits a write enforce would
   refuse: …`) and permits.
-* **PATCH is checked like POST.** A patch that replaces the items is decided on the offerings of
-  its items, after reference validation and after the `404` of an unknown order or quote. A patch
-  without items asks the PDP nothing.
+* **PATCH decides the offerings it adds.** A TMF patch resends the whole item list, so the check
+  compares it with the stored order or quote and decides only the offerings that are not on it yet,
+  after reference validation and after the `404` of an unknown order or quote. An offering already
+  on the order was decided when it was added; deciding it again for whoever patches would lock e.g.
+  the provider out of answering a quote. A patch without new offerings asks the PDP nothing. An
+  offering added while the feature was off is not decided by a later patch.
 * **The existence oracle stays open.** The `403` names the offering, and the uid of its contract
   policy, even when the offering is invisible at `catalog`. Reference validation already exposes the
   offering's existence (`400` vs. success);
@@ -759,13 +768,13 @@ stop constant rebuilds: past the limit every contained offering and category is 
 |---|---|---|
 | `enabled` | `false` | the feature is opt-in and its beans do not exist when off |
 | `default-decision` | `allow` | an entity no policy governs behaves as it does today; a deployment with no policies makes zero PDP calls |
-| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, both permit, except the unreadables a catalog or category write can cause (see the failure-mode table) |
+| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. A `POST` or `PATCH` of `/productOrder` or `/quote` whose contract check gets no verdict answers `503` the same way, and writes nothing. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, both permit, except the unreadables a catalog or category write can cause (see the failure-mode table) |
 | `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls, including the count `total-count: exact` computes on every page, and on an NGSI-LD broker the uncached stored-node reads (one `get` each) of a list. A page that cannot be filled within it answers `400` instead of a short page, so raise it if clients page deep into large governed collections |
 | `max-concurrent-lists` | `32` | bounds the decided lists in flight across all requests, so list work is at most about this × `max-scan`. One more answers `503` instead of queueing in `enforce`; `observe` returns its page undecided |
 | `max-concurrent-lists-per-subject` | `4` | bounds the decided lists in flight per identity, anonymous callers per client address, so one caller cannot take every slot of `max-concurrent-lists` |
 | `overfetch-factor` | `4` | each storage window is the remaining work × this, so a collection where most entities are hidden needs fewer round trips; higher values read more entities per request (still bounded by `max-scan`) |
 | `max-window` | `1000` | the largest page one storage call asks for. Orion-LD and Scorpio reject a `limit` above 1000, so keep it at or below that on a broker; PostgreSQL has no cap and can take more. Never applied below the client's `limit` |
-| `mode` | `enforce` | `observe` asks the PDP as `enforce` does for reads by id; for a list, only over the one page it returns (see [Scan budget and load bound](#scan-budget-and-load-bound-enforce-mode)), logs each would-be drop at `INFO` and filters nothing — how to measure a policy's impact before it bites |
+| `mode` | `enforce` | `observe` asks the PDP as `enforce` does for reads by id and for the contract check of an order or quote. For a list it asks only over the one page it returns (see [Scan budget and load bound](#scan-budget-and-load-bound-enforce-mode)). It logs each would-be drop or refused write at `INFO`, and filters and refuses nothing. Use it to measure a policy's impact before it bites |
 | `max-container-scan` | `5000` | the most catalogs and categories the container index may scan. More fail the index load, and every offering and category in a container is then denied (`404`), also under `fail-open: true`; the `ERROR` log names this property. Lower it where many containers meet frequent container writes. Raising it? Raise `micronaut.caches.policy-compositions.maximumSize` (in-memory profiles) above the number of catalogs plus categories, with room for the other governed entities, and `index-load-timeout` with it |
 | `index-load-timeout` | `60s` | how long one container index load may take, its scan and one `get` per container included. A slower load fails like a failed scan, so every offering and category in a container is denied (also under `fail-open: true`) until a load succeeds; the `ERROR` log names this property. The default fits 5000 containers at about 190 ms per `get` (`CONTAINER_READ_CONCURRENCY`, 16, in flight); raise it with `max-container-scan` or on a slow broker. Must be positive |
 | `total-count` | `exact` | What an enforced list of a governed type reports as its total. `exact`: the permitted count, so `X-Total-Count`, `last` and `206` are correct. To get it, **every page reads and decides the whole match set, up to `max-scan` entities**, so list latency grows with the collection, not with `limit`, and a PDP outage while counting fails the request with `503` (unless `fail-open` is set) even when the page was already full. It reports no total, as `omit` does, when the storage reports none, reports more than `max-scan`, or the collection grows past `max-scan` while it is counted. `omit`: no `X-Total-Count`, no `last`, always `200`, and each page reads only what it needs. Choose it when list latency matters more than a total. `upstream`: the storage's unfiltered total, which leaks the size of the hidden set, so an enabled deployment logs a `WARN` at startup. A page at or past the total answers `206` under `exact` and `upstream`, and `200` under `omit`. See *`X-Total-Count`* above. |
@@ -794,7 +803,7 @@ Failure modes that are not settings:
 
 | Case | Decision | Source |
 |---|---|---|
-| the PDP is unreachable, times out or answers garbage | deny, or permit with `fail-open: true`; an enforced list ends at the first such deny with `503` and `Retry-After`, the `WARN` log names the policy and the failure | `PDP_FAILURE` |
+| the PDP is unreachable, times out or answers garbage | deny, or permit with `fail-open: true`; an enforced list, or an order or quote write, ends at the first such deny with `503` and `Retry-After`, the `WARN` log names the policy and the failure | `PDP_FAILURE` |
 | a carried policy cannot be read | deny, or permit with `fail-open: true` | `UNREADABLE_POLICY` |
 | a governed entity cannot be rendered for the PDP (no `PolicyResourceView` for its type, or the view or mapper throws) | **deny**, whatever `fail-open` is; the PDP is not called | `ENTITY_UNRENDERABLE` |
 | a list page cannot be filled within `max-scan` storage entities and the match set continues | `400`, `ErrorDetails` asks the caller to narrow the filter or use a smaller offset or limit and does not name the budget; `WARN` log names path, offset, limit, budget | — |

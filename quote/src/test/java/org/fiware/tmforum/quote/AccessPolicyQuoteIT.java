@@ -208,37 +208,45 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 				"The inline offering's contract policy must be decided.");
 	}
 
-	@ParameterizedTest(name = "contract permits: {0} -> {1}")
+	@ParameterizedTest(name = "adds an offering: {0}, contract permits: {1} -> {2}")
 	@MethodSource("patchVerdicts")
-	public void decidesAnItemAddedByAPatch(boolean contractPermits, HttpStatus expected) {
+	public void decidesOnlyTheOfferingsAPatchAdds(boolean addsOffering, boolean contractPermits, HttpStatus expected) {
 		rule(CONTRACT_POLICY_UID, true);
 		String offeringId = createOffering();
 		HttpResponse<String> created = postQuote(quoteReferencing(offeringId));
 		assertEquals(HttpStatus.CREATED, created.getStatus(), created.body());
 		String quoteId = body(created).get(ID).asString();
+		String addedOfferingId = addsOffering ? createOffering() : offeringId;
 		resetDecisions();
 		rule(CONTRACT_POLICY_UID, contractPermits);
+		// a TMF patch resends the stored item next to the added one
 		ObjectNode patch = quoteReferencing(offeringId);
 		ObjectNode added = item(ADDED_ITEM_ID);
-		added.putObject(PRODUCT_OFFERING).put(ID, offeringId);
+		added.putObject(PRODUCT_OFFERING).put(ID, addedOfferingId);
 		((ArrayNode) patch.get(QUOTE_ITEM)).add(added);
 
 		HttpResponse<String> response = exchange(
 				HttpRequest.PATCH(QUOTE_PATH + "/" + quoteId, patch.toString()).bearerAuth(TOKEN));
 
 		assertEquals(expected, response.getStatus(), response.body());
-		Map<String, Object> resource = map(map(map(contractRequest().get(JSON_INPUT)).get(PAYLOAD)).get(RESOURCE));
-		assertEquals(Quote.TYPE_QUOTE, resource.get(TYPE));
-		assertEquals(quoteId, resource.get(ID), "The resource id must be the id of the patched quote.");
 		HttpResponse<String> stored = exchange(HttpRequest.GET(QUOTE_PATH + "/" + quoteId).bearerAuth(TOKEN));
 		int expectedItems = expected == HttpStatus.OK ? 2 : 1;
 		assertEquals(expectedItems, body(stored).get(QUOTE_ITEM).size(), "A denied patch must not be written.");
+		if (!addsOffering) {
+			assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY),
+					"An offering already on the quote must not be decided again.");
+			return;
+		}
+		Map<String, Object> resource = map(map(map(contractRequest().get(JSON_INPUT)).get(PAYLOAD)).get(RESOURCE));
+		assertEquals(Quote.TYPE_QUOTE, resource.get(TYPE));
+		assertEquals(quoteId, resource.get(ID), "The resource id must be the id of the patched quote.");
 	}
 
 	static Stream<Arguments> patchVerdicts() {
 		return Stream.of(
-				Arguments.of(false, HttpStatus.FORBIDDEN),
-				Arguments.of(true, HttpStatus.OK));
+				Arguments.of(true, false, HttpStatus.FORBIDDEN),
+				Arguments.of(true, true, HttpStatus.OK),
+				Arguments.of(false, false, HttpStatus.OK));
 	}
 
 	@Test

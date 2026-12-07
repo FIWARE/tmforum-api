@@ -12,18 +12,24 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
  * Has the PDP decide, at scope {@code contract.negotiation} and action {@code use}, whether the current request may
  * create or patch an order or quote referencing the given entities: their contract policies against the order or quote.
- * Entities are read from the adapter, so one hidden at {@code catalog} is still decided.
+ * Entities are read from the adapter, so one hidden at {@code catalog} is still decided. A contract policy that is not
+ * provably subject-only is denied without asking the PDP, even under {@code fail-open}.
  */
 @Slf4j
 @Singleton
@@ -37,6 +43,9 @@ public class ContractPolicyCheck {
 	private static final String NO_POLICY_UID = "none";
 	static final String UNRENDERABLE_RESOURCE = "The contract check of {} denies {} {}: it cannot be rendered for the "
 			+ "PDP ({}).";
+	static final String RESOURCE_SIDE_POLICY = "Contract policy {} of {} is refused: its verdict may depend on the "
+			+ "order or quote, which the caller writes. Constrain only the subject (vc:*, dspace:membershipType).";
+	private static final String RESOURCE_SIDE_REASON = "a contract policy must constrain only the subject";
 
 	private final EntityRepository delegate;
 	private final PolicyCarriers policyCarriers;
@@ -64,27 +73,57 @@ public class ContractPolicyCheck {
 	 */
 	public <T> Mono<Void> requireContractable(Collection<URI> ids, Class<T> entityClass, String resourceType,
 			URI resourceId, Object tmfResource) {
+		return contractCheckFor(entityClass, resourceType, resourceId, tmfResource).apply(ids);
+	}
+
+	/**
+	 * {@link #requireContractable} with the ids supplied later, for a write that learns them off the request thread.
+	 * Must be called on the request thread, which it reads the subject from.
+	 */
+	public <T> Function<Collection<URI>, Mono<Void>> contractCheckFor(Class<T> entityClass, String resourceType,
+			URI resourceId, Object tmfResource) {
 		// read on the calling thread: the request context is not propagated into the delegate's pipeline
 		Optional<HttpRequest<Object>> request = ServerRequestContext.currentRequest();
 		if (request.isEmpty() || !policyCarriers.isGoverned(entityClass)) {
-			return Mono.empty();
+			return ids -> Mono.empty();
 		}
 		Subject subject = SubjectResolutionFilter.subjectOf(request.get()).orElse(Subject.ANONYMOUS);
-		return Mono.defer(() -> {
+		// one render per write, shared by every offering's decision, and none when no contract policy is carried
+		Supplier<ValidationRequest.Resource> resource = new RenderOnce(() -> new ValidationRequest.Resource(
+				resourceType, resourceId.toString(), renderer.renderTmf(tmfResource)));
+		return ids -> Mono.defer(() -> {
 			Set<URI> distinct = ids.stream().filter(Objects::nonNull)
 					.collect(Collectors.toCollection(LinkedHashSet::new));
-			// one render per call, shared by every offering's decision, and none when no contract policy is carried
-			Supplier<ValidationRequest.Resource> resource = new RenderOnce(() -> new ValidationRequest.Resource(
-					resourceType, resourceId.toString(), renderer.renderTmf(tmfResource)));
 			// sequential, so the first denial ends the check before another PDP call
 			return Flux.fromIterable(distinct)
 					.concatMap(id -> delegate.get(id, entityClass)
 							.flatMap(entity -> decider.decideOn(
-									policyResolver.resolve(entity, id, PolicyScope.CONTRACT_NEGOTIATION),
+									policyResolver.resolve(entity, id, PolicyScope.CONTRACT_NEGOTIATION)
+											.map(resolved -> subjectSideOnly(resolved, id)),
 									PolicyScope.CONTRACT_NEGOTIATION, PolicyDecider.ACTION_USE, resource, subject))
 							.doOnNext(decision -> enforce(decision, id, resourceType, resourceId, subject)))
 					.then();
 		});
+	}
+
+	/**
+	 * Refuses, fail-closed, every policy whose verdict may depend on the resource: here that is the caller's own order
+	 * or quote, so such a policy (an owner clause, an item constraint, an odrl:target) is one the caller can satisfy.
+	 */
+	private static ResolvedPolicies subjectSideOnly(ResolvedPolicies resolved, URI id) {
+		Map<String, Map<String, Object>> subjectSide = new LinkedHashMap<>();
+		List<UnreadablePolicy> refused = new ArrayList<>();
+		resolved.policies().forEach((uid, policy) -> {
+			if (ResourceConstraintDetector.constrainsResource(policy)) {
+				log.warn(RESOURCE_SIDE_POLICY, uid, id);
+				refused.add(new UnreadablePolicy(id.toString(), uid, RESOURCE_SIDE_REASON, true));
+			} else {
+				subjectSide.put(uid, policy);
+			}
+		});
+		return refused.isEmpty() ? resolved
+				: new ResolvedPolicies(subjectSide, resolved.unreadable(), resolved.containerHeldOnly())
+						.withUnreadable(refused);
 	}
 
 	private void enforce(AccessDecision decision, URI id, String resourceType, URI resourceId, Subject subject) {

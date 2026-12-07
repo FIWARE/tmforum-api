@@ -26,6 +26,7 @@ import reactor.core.publisher.Mono;
 import java.net.URI;
 import java.time.Clock;
 import java.util.*;
+import java.util.function.Function;
 
 @Slf4j
 @Controller("${api.quote.basepath:/}")
@@ -58,20 +59,30 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 			throw new TmForumException("Quotes need at least one QuoteItem.", TmForumExceptionReason.INVALID_DATA);
 		}
 
-		// built on the request thread, where the check reads the subject; chained outside getCheckingMono, whose
-		// onErrorMap would turn the 403 into a 400
-		Mono<Void> contractCheck = getContractCheckingMono(quote);
-		return create(getCheckingMono(quote).flatMap(checked -> contractCheck.thenReturn(checked)), Quote.class)
+		// chained outside getCheckingMono, whose onErrorMap would turn the 403 into a 400
+		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(quote);
+		return create(getCheckingMono(quote).flatMap(checked ->
+						contractCheck.apply(getOfferingIds(quote.getQuoteItem())).thenReturn(checked)), Quote.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::created);
 	}
 
-	// a denial answers 403 through common's ContractPolicyDeniedExceptionHandler
-	private Mono<Void> getContractCheckingMono(Quote quote) {
+	// built on the request thread, where the check reads the subject; a denial answers 403 through common's
+	// ContractPolicyDeniedExceptionHandler
+	private Function<Collection<URI>, Mono<Void>> getContractCheck(Quote quote) {
 		return contractPolicyCheck
-				.map(check -> check.requireContractable(getOfferingIds(quote.getQuoteItem()), ProductOffering.class,
-						Quote.TYPE_QUOTE, quote.getId(), tmForumMapper.map(quote)))
-				.orElse(Mono.empty());
+				.map(check -> check.contractCheckFor(ProductOffering.class, Quote.TYPE_QUOTE, quote.getId(),
+						tmForumMapper.map(quote)))
+				.orElse(ids -> Mono.empty());
+	}
+
+	/**
+	 * The offerings a patch adds. A patch resends every item, and one already on the quote was decided when it was
+	 * added; deciding it again for whoever patches would lock e.g. the provider out of answering the quote.
+	 */
+	private List<URI> getAddedOfferingIds(Quote patch, Quote stored) {
+		Set<URI> present = new HashSet<>(getOfferingIds(stored.getQuoteItem()));
+		return getOfferingIds(patch.getQuoteItem()).stream().filter(id -> !present.contains(id)).toList();
 	}
 
 	/**
@@ -188,9 +199,9 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 			quote.setQuoteItem(null);
 		}
 
-		// as on create: an item added by a patch is decided too
-		Mono<Void> contractCheck = getContractCheckingMono(quote);
-		return patch(id, quote, getCheckingMono(quote).flatMap(checked -> contractCheck.thenReturn(checked)), Quote.class)
+		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(quote);
+		return patch(id, quote, stored -> getCheckingMono(quote).flatMap(checked ->
+						contractCheck.apply(getAddedOfferingIds(quote, stored)).thenReturn(checked)), Quote.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::ok);
 	}
