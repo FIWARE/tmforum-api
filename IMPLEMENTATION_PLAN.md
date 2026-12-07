@@ -71,13 +71,23 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
   - `referenceExists` and `findReference`: delegate, then filter through the gate described above.
   - `findReferences`: make **one** `delegate.findReferences(ids)` call, then decide each emitted reference once. The
     delegate already returns each distinct id once. Run the per-reference gates with bounded concurrency through
-    `PageRefill.admitted` if it fits, otherwise a named concurrency constant. Never fan out to `findReference`, which
-    would turn the PostgreSQL adapter's single query into N queries.
+    `PageRefill.admitted` if it fits, otherwise a named concurrency constant. Do not fan out to `findReference`:
+    ungoverned references stay in the delegate's single query, and the delegate keeps its dedupe and version semantics.
+  - **Cost, stated plainly.** Validation does **not** stay at one query. `gated` starts with `delegate.get(id, class)`,
+    and `PolicyResolver.resolve` may read the composition, so N governed references cost one port call plus N entity
+    reads (plus composition reads on a cache miss), the same as N `get`s. This is accepted: reference lists come from
+    one request body and are small, and the reads share `get`'s caches. A bulk `findEntities(ids=…)` per governed
+    class would need a second, list-shaped gate and is not planned. Do not claim the PostgreSQL single-query property
+    in Javadoc, tests or docs.
 - **PDP calls.** Do not add a cache of your own. Decisions go through `DecisionCache` inside `gated`, so references
   that share a policy cost one PDP call per (policy, subject), and repeated validation within `decision-ttl` costs
   none.
-- **PDP outage.** The decorator behaves like `get`. A denial under `enforce` without `fail-open` drops the reference,
-  so it is reported as missing (`400`). Record this explicitly in Step 4's decision.
+- **PDP outage, a stated choice.** The decorator behaves like `get`. A denial under `enforce` without `fail-open`
+  drops the reference, so it is reported as missing (`400`). Failures are never cached, so during an outage each
+  governed reference in a bulk validation costs its own failing PDP call (bounded by the concurrency above and by the
+  size of the body). This is accepted on purpose: `failOnPdpOutage` (the list path's `503`) is **not** applied here,
+  because an unknown id never reaches the PDP and answers `400`, while an existing governed id would answer `503`,
+  which reopens the oracle for the length of an outage. Record this in Step 4's decision.
 - Keep the class Javadoc to the density of `PolicyEnforcingEntityRepository`: a few lines saying what is dropped, why
   (D2 and AP-5) and the pass-through cases.
 - Unit tests in `access-policy/src/test/.../PolicyEnforcingReferenceReadRepositoryTest.java`. Use Mockito for the
@@ -88,6 +98,7 @@ New file `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyEnfo
   - Ungoverned reference: passes without a gate call.
   - No request: pass-through, with no gate and no PDP call.
   - `observe` mode: a denied reference is still emitted.
+  - PDP failure under `enforce` without `fail-open`: the reference is dropped and no error is raised (no `503`).
   - Bulk input with a mix of permitted, denied, ungoverned and unknown ids: exactly the permitted, ungoverned and
     absent-from-delegate set is returned. The delegate is called **once**, and the gate once per governed reference.
   - Bulk input with N governed references sharing one policy uid: `StubPolicyDecisionPoint.requestCount() == 1`.
@@ -122,17 +133,38 @@ and `AccessPolicyCatalogAndCategoryIT`, which provide the fixtures, `AccessPolic
      PDP request per (policy, subject). Repeating the POST within `decision-ttl` costs zero.
   6. **Owner exemption.** The owning party referencing its own hidden offering validates (see
      `AccessPolicyOwnerExemptionIT`).
-- Ordering, which covers the AP-5 consequence: in `product-ordering-management/.../AccessPolicyOrderingIT.java` (or a
-  small sibling IT reusing its setup), add one test. A `POST /productOrder` naming an offering that is hidden at
-  `catalog` now answers `400`, the same as an unknown id. The contract `403` (naming the offering and policy uid) is
-  never reached. Existing AP-16 tests, where the offering is visible but its contract is denied, still answer `403`.
-  - Check whether any existing ordering or quote IT creates an offering that is hidden at `catalog` and expects `403`.
-    Such a test must now expect `400`, or have its access policy permit the subject. Make the same check in
-    `quote/.../AccessPolicyQuoteIT.java`.
-- Port contract: add `product-catalog/src/test/.../storage/PolicyEnforcingReferenceReadRepositoryContractIT.java`. It
-  extends `AbstractReferenceReadRepositoryContractTest` against the injected `ReferenceReadRepository` with the feature
-  enabled, and asserts that it is the decorator. Outside a request the decorator must satisfy the full contract.
-  Mirror `PolicyEnforcingEntityRepositoryContractIT`.
+- Ordering and quote, which covers the AP-5 consequence. The AP-16 ITs **will** break and must be rewritten, in
+  `product-ordering-management/.../AccessPolicyOrderingIT.java` and `quote/.../AccessPolicyQuoteIT.java` alike:
+  - **The `verdicts()` matrix** (`decidesTheContractPolicyAgainstTheOrder` / `…AgainstTheQuote`). Today every row
+    asserts `requestCount(ACCESS_POLICY_UID, IDENTITY) == 0` ("never evaluates catalog"); with the decorator every row
+    evaluates catalog. New rows: `(true, false) -> 403`, `(true, true) -> 201`, `(false, false) -> 400` and
+    `(false, true) -> 400` (the last one was `201`). Replace the invariant with "catalog is evaluated once per
+    (policy, subject)": `requestCount(ACCESS_POLICY_UID, IDENTITY) == 1` on every row. The contract-only assertions
+    (`contractRequest()`, its scope/action/resource, the `403` body through `assertDeniedWithoutWrite`) apply only to
+    `catalogPermits = true` rows. On `catalogPermits = false` rows, assert `400`, the same body as for an unknown id,
+    `requestCount(CONTRACT_POLICY_UID, IDENTITY) == 0` and nothing written.
+  - **Tests that set only the contract rule** (`deniesAnOfferingOfANestedItem`, `deniesAnOfferingNamedInlineOnTheProduct`,
+    `decidesOnlyTheOfferingsAPatchAdds`): the stub denies by default, so their offering is now hidden at `catalog` and
+    they would answer `400`. Add `rule(ACCESS_POLICY_UID, true)` to their setup (or to `resetDecisions`, with the
+    matrix overriding it), so they keep testing the contract check.
+  - **`answersUnavailableWhenThePdpFails`**: `pdp().failWith(...)` fails every call, so the catalog decision fails first
+    and, by the outage choice in Step 2, the order answers `400`, not `503`. Add a per-uid failure to
+    `StubPolicyDecisionPoint` (`failWith(String policyUid, int status)`, next to `failWith(int)`), permit catalog and
+    fail only `CONTRACT_POLICY_UID`, so the test still proves the contract check's `503`. Add one row where catalog
+    fails: `400`, nothing written.
+  - `rejectsAnUnknownOfferingBeforeThePdp` stays as is: an unknown id is never emitted by the delegate, so the PDP is
+    still not asked.
+  - Run each IT once before rewriting it, and list every failure in the PR, so no affected test is missed.
+- Port contract: add `product-catalog/src/test/.../storage/PolicyEnforcingReferenceReadRepositoryContractIT.java`,
+  mirroring `PolicyEnforcingEntityRepositoryContractIT`. Outside a request the decorator is a pure pass-through, so
+  running the contract there would only re-test the adapter. Run it **inside a request** instead:
+  - Add `InRequestReferenceReadRepository` next to `InRequestEntityRepository`. It issues every port call inside a
+    request carrying `SUBJECT`.
+  - The IT's `repository()` wraps the injected `ReferenceReadRepository` in it, with a stub PDP that permits the
+    subject. It asserts that the injected bean is the decorator and its delegate the `@StorageAdapter` bean.
+  - The contract's `CatalogFixture` is a governed type, so the bulk `findReferences` path through the gate (distinct
+    ids, unknown ids skipped, type and version preserved) is what has to satisfy the contract.
+  - Add one assertion that the stub PDP was asked, so a regression to pass-through cannot pass the contract silently.
 - Acceptance:
   - `mvn integration-test -pl product-catalog -Dit.test='AccessPolicyReferenceValidationIT,PolicyEnforcingReferenceReadRepositoryContractIT' -DskipTests`
     is green on `orion-ld`, and with `-Dbroker=postgresql`.
@@ -150,9 +182,15 @@ Docs only. Update `doc/access-policies/`:
     - The oracle and the version label are closed.
     - A pinned reference to a hidden target reads "does not exist".
     - The metric now counts a hidden reference as unresolved.
-    - Cost: one adapter read plus one cached decision per governed reference. Bulk validation keeps one port call.
-    - A PDP outage in `enforce` reads as a missing reference (`400`), like `get`'s `404`.
+    - Cost: one port call plus, per governed reference, one entity read (and composition reads on a cache miss) and
+      one cached decision. Validation is no longer a single query on PostgreSQL.
+    - A PDP outage in `enforce` reads as a missing reference (`400`), like `get`'s `404`, and each governed reference
+      costs its own failing PDP call. A `503` is not answered, because it would separate an existing governed id from
+      an unknown one during the outage.
     - A PATCH that revalidates an order still naming an offering the patcher can no longer see now fails with `400`.
+    - AP-16's "creating an order or quote never evaluates catalog" is superseded: catalog is evaluated once per
+      (policy, subject) during reference validation, and a catalog-hidden offering answers `400` before the contract
+      check.
   - **Alternatives.** Option 2, rejected and with the reason.
 - `DECISIONS.md` AP-3: correct "One seam covers everything … and reads from `ReferenceValidationService`". The entity
   seam covers `get`/`findEntities`/`findEntitiesPolymorphic`, and reference validation is a second port, covered by
@@ -160,6 +198,8 @@ Docs only. Update `doc/access-policies/`:
 - `DECISIONS.md` AP-5: replace "confirms that the offering exists, as reference validation's `400` already does.
   AP-17 is planned to close both." with the closed state. Reference validation runs first and hides the offering, so
   the `403` is only reachable for an offering the caller can see.
+- `DECISIONS.md` and `ARCHITECTURE.md`, AP-16 passages: wherever they state that order or quote creation does not
+  evaluate catalog, point to AP-9 instead.
 - `ARCHITECTURE.md`:
   - Add `PolicyEnforcingReferenceReadRepository.java` to the component list in "Components".
   - Add a short paragraph near "`PolicyEnforcingEntityRepository`" or "Why at the storage port".
@@ -169,5 +209,11 @@ Docs only. Update `doc/access-policies/`:
   the chosen option, and line ~865 ("left to AP-17").
 - `AGENTS.md`: in the `access-policy` entry, mention `PolicyEnforcingReferenceReadRepository` (decorates
   `ReferenceReadRepository`, the only consumer being `ReferenceValidationService`).
+  - In the same edit, fix the `ReferenceReadRepository` entry under "Important Files". Replace its last sentence
+    ("Version pins exist only on `ProductSpecificationRef`, `CategoryRef`, `ProductOfferingPriceRef` and
+    `ConstraintRef`.") with: "Pinnable refs override `ReferencedEntity.getReferenceVersion()` (among the governed
+    types: `ProductSpecificationRef`, `CategoryRef`, `ServiceSpecificationRef`); `ProductOfferingRef` does not." Also
+    drop "`PolicyEnforcingEntityRepository` does not see these reads." from that entry, which this ticket makes
+    obsolete.
 - Acceptance: every link resolves (anchors such as `#ap-9--...`), no remaining text claims the oracle is open or
   planned, and the wording matches the file's existing tone and density.
