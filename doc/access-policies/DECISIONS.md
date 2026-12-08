@@ -13,6 +13,7 @@ Short records of the decisions behind the design: context, decision, consequence
 | [AP-6](#ap-6--optional-default-allow-and-every-decision-the-paps) | Optional, default allow, and every decision the PAP's | Proposed (amended by AP-09) |
 | [AP-7](#ap-7--validate-tokens-with-nimbus-jose-jwt-not-micronaut-security) | Validate tokens with `nimbus-jose-jwt`, not `micronaut-security` | Accepted |
 | [AP-8](#ap-8--a-write-is-gated-by-the-read-before-it) | A write is gated by the read before it | Accepted |
+| [AP-9](#ap-9--hide-references-the-subject-may-not-read) | Hide references the subject may not read | Accepted |
 
 ---
 
@@ -113,8 +114,10 @@ storage port.
   set. A decorator returns a `PagedResult` that is already the caller's view, so every one of those
   follows without modification. A response filter would leave them describing a collection the
   caller cannot see, and would have to reach back and rewrite state an earlier stage computed.
-* **One seam covers everything.** `get`, `findEntities`, `findEntitiesPolymorphic`, and reads from
-  `ReferenceValidationService` — all of them. No controller changes for reads.
+* **One seam covers every entity read.** `get`, `findEntities` and `findEntitiesPolymorphic`. No
+  controller changes for reads. Reference validation reads through a second port,
+  `ReferenceReadRepository`, which this decorator does not see; it is covered by its own decorator
+  ([AP-9](#ap-9--hide-references-the-subject-may-not-read)).
 * **Page refill is possible at all.** The decorator can ask the delegate for more entities to fill a
   page; a filter over a finished response cannot.
 * Cost: the decorator needs the request to find the subject. `ServerRequestContext.currentRequest()`
@@ -208,9 +211,9 @@ uid.
 * Probing ids yields nothing, and the answer matches the Dataspace Protocol side, where a filtered
   asset is simply absent from the catalog.
 * A caller refused an order or quote learns which policy refused it, so it can find out which
-  credential to obtain. The `403` is answered even when the caller cannot see the offering, so it
-  confirms that the offering exists, as reference validation's `400` already does.
-  [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) is planned to close both.
+  credential to obtain. Reference validation runs first and hides an offering the caller cannot see
+  ([AP-9](#ap-9--hide-references-the-subject-may-not-read)), so the `403` is only reachable for an
+  offering the caller can see and confirms nothing new.
 * Cost: an operator debugging a `404` needs the audit log, because the response deliberately does not
   say. That is what [UC-11](./USE_CASES.md#uc-11--a-denied-access-is-auditable) is for.
 
@@ -350,3 +353,68 @@ class its `retrieve`/`patch` uses. The gate *is* that read, so the PDP sees acti
   decorator on both backends, so the gate would never run.
 * *Send action `update`/`delete` to the PDP* (ARCHITECTURE "[Actions](./ARCHITECTURE.md#the-decision-model)").
   Deferred: it needs a write-aware decorator API, and policies would need write rules authored for them.
+
+---
+
+## AP-9 — Hide references the subject may not read
+
+**Context.** [D2](./TICKETS.md#blocking-design-corrections): `ReferenceValidationService` reads through
+[`ReferenceReadRepository`](../../storage-api/src/main/java/org/fiware/tmforum/storage/ReferenceReadRepository.java),
+a second port that the [AP-3](#ap-3--enforce-at-the-storage-port) decorator never sees. Referencing a
+hidden entity answered success where an unknown id answered `400`, an existence oracle over every
+restricted id, and a pinned reference leaked the hidden entity's current version label. Ticket
+[AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) offered two options: decorate the
+port, or document the oracle as a limitation.
+
+**Decision.** Option 1. `PolicyEnforcingReferenceReadRepository`, a `@Primary` decorator of
+`ReferenceReadRepository` injecting the `@StorageAdapter` bean, drops every reference the request's
+subject may not read, so a hidden entity resolves exactly like an unknown id. It reuses the gate of
+`PolicyEnforcingEntityRepository.get` (same cache, same exemptions, same `observe` mode) and keys it on
+the stored type, not on the type the reference claims. Without a request (migration, outbox,
+notifications) it passes through.
+
+**Consequences.**
+* The oracle and the version label are closed. A reference pinned to a hidden target reads "does
+  not exist", like one to a nonexistent entity.
+* The `tmforum.references` metric now counts a hidden reference as unresolved.
+* Cost: one port call plus, per governed reference, one entity read (and composition reads on a cache
+  miss) and one cached decision. Validation is no longer a single query on PostgreSQL.
+* A PDP outage in `enforce` reads as a missing reference (`400`), like `get`'s `404`, and each governed
+  reference costs its own failing PDP call. A `503` is not answered, because it would separate an
+  existing governed id from an unknown one during the outage.
+* A `PATCH` that revalidates an order still naming an offering the patcher can no longer see now fails
+  with `400`. This holds because `AbstractApiController.patch` runs its check under the request's
+  `PropagatedContext`, and the handlers that enter `create`/`patch` after an async step wrap the call
+  in `inRequestContext` with the context captured at handler entry. Without a request the decorator
+  passes through, so a request-driven lookup that loses the context would reopen the oracle.
+* A module without a governed type's carrier cannot decide that type, so it drops such references
+  under `enforce` (`400`, as for an unknown id), even permitted ones. Free-typed refs (`@referredType`)
+  make this reachable, e.g. a `ProductSpecification` named from `document-management`. A module that
+  needs those references gets a dependency on the carrier's shared-models module.
+* [AP-16](./TICKETS.md#ap-16--the-contract-policy-check-on-order-and-quote-creation)'s premise that
+  creating an order or quote never evaluates catalog (it read the offering through the delegate, so an
+  invisible offering still resolved) is superseded: catalog is evaluated once per (policy, subject)
+  during reference validation, and a catalog-hidden offering under a local href answers `400` before
+  the contract check.
+* External references. A hidden id under an href on a `references.external-hosts` host is accepted
+  and counted `external/skipped`, like an unknown external id, where it used to count
+  `external/resolved` (or `unresolved` for a type or version smuggle). `ContractPolicyCheck` reads the
+  offering through the same gate and skips such an offering, so no `403` confirms it.
+* **Contract-policy bypass, accepted** (decided by wistefan on PR #28). A caller can create an order or
+  quote for a catalog-hidden offering by naming it under an href on a `references.external-hosts`
+  host. Its contract policy is not enforced, and the "no smuggling under another type or version, not
+  even as external" guard does not apply to hidden ids. Hiding existence was chosen over enforcing the
+  contract (`403`, which confirms the offering exists). It only affects deployments that configure
+  external hosts.
+* The policy resource views live in the shared-models modules, next to their carriers, so every module
+  that validates a governed reference can render it. Their equivalence to the serving API's
+  representation is tested (`ResourceViewEquivalenceTest`, `ServiceSpecificationViewEquivalenceTest`).
+
+**Alternatives.**
+* *Option 2: leave the port undecorated and document the oracle.* Rejected: it reduces the `404` of
+  [AP-5](#ap-5--a-denied-read-answers-404-a-denied-order-answers-403) to a visibility nicety against
+  any caller that can POST a referencing entity.
+* *Enforce the contract policy on a hidden offering under an external href* (`403`). Rejected: the
+  `403` confirms that the offering exists.
+* *Reject any governed-type reference under an external href whose id is stored locally.* Rejected:
+  that answer differs from an unknown external id's and is itself an oracle.

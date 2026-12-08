@@ -83,7 +83,9 @@ a particular credential may actually order it.
    failing policy uid, so the consumer can work out which credential to obtain.
 
 **Acceptance criteria.**
-* Visibility and orderability are independently decidable; denying one does not deny the other.
+* Visibility and orderability are independently decidable; denying orderability does not deny
+  visibility. An offering hidden at `catalog` cannot be ordered either: reference validation treats it
+  as unknown ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)).
 * The decision happens **before** anything is written — no order in an intermediate state remains.
 
 **Integration test** — `AccessPolicyOrderingIT`: `get` is `200`; `POST /productOrder` is `403`; the

@@ -102,6 +102,14 @@ asking the delegate for more, and returns a `PagedResult` whose `items` and `tot
 the caller's view. Everything above it — the request attributes, the headers, the status — then
 follows without modification.
 
+**Reference validation is a second port.** `ReferenceValidationService` reads through
+[`ReferenceReadRepository`](../../storage-api/src/main/java/org/fiware/tmforum/storage/ReferenceReadRepository.java),
+which the entity decorator does not see. `PolicyEnforcingReferenceReadRepository` decorates it: every
+reference to a governed entity goes through the same gate as `get`, keyed on the stored type, and one
+the subject may not read is dropped, so it resolves like an unknown id, version label included. Without
+a request the lookup passes through. See
+[AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read).
+
 It also keeps the feature honest about [C1](./ANALYSIS.md#constraints-that-shape-any-solution): the
 decorator is one `@Requires`-gated bean. Off, it does not exist, and the active `@StorageAdapter` bean
 is injected directly as it is today.
@@ -329,6 +337,9 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
                                               Source source); Source POLICY | PDP_FAILURE | UNREADABLE_POLICY |
                                               ENTITY_UNRENDERABLE | DEFAULT
   PolicyEnforcingEntityRepository.java @Primary decorator of EntityRepository
+  PolicyEnforcingReferenceReadRepository.java
+                                       @Primary decorator of ReferenceReadRepository: drops references the
+                                              subject may not read, through the `get` gate (AP-9)
   AccessAuditPublisher.java            one record per decision, best-effort
 ```
 
@@ -594,9 +605,13 @@ The read path needs no controller change. The write path does, and that asymmetr
 `POST` and `PATCH` of `/productOrder` and `/quote` reference an offering by id. The check belongs
 where the reference is already resolved — the create and patch paths of `product-ordering-management`
 and `quote`, which run referential integrity through `ReferenceValidationService`. The module loads
-the referenced offering (through the **delegate**, so an invisible offering still resolves), evaluates
-its contract policy at `contract.negotiation`, and fails the write with `403` before anything is
-written. No order in an intermediate state is left behind.
+the referenced offering through the `catalog` gate, evaluates its contract policy at
+`contract.negotiation`, and fails the write with `403` before anything is written. No order in an
+intermediate state is left behind. Reference validation runs first and drops an offering the caller
+may not read ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)), so a
+catalog-hidden offering under a local href answers `400` before the contract check, and catalog is
+evaluated once per (policy, subject) on the way. The check skips an offering its gated read does not
+return, like an unknown one.
 
 Only `product-ordering-management` and `quote` run the check; no other API module is involved. The
 decision loop is `ContractPolicyCheck` in `access-policy`, which both controllers call after
@@ -624,8 +639,8 @@ without a request, it decides as the anonymous subject, so a lost request contex
 * **Both offering paths count.** An item references its offering either directly
   (`productOrderItem[].productOffering`, `quoteItem[].productOffering`) or inline on the product
   (`…[].product.productOffering`). Nested `productOrderItem`s and `quoteItem`s are walked. An unknown
-  offering referenced directly is still the `400` of reference validation, answered before any PDP
-  call; an unknown inline offering is not reference-checked and is skipped, as before. An inline id
+  offering referenced directly, or one the caller may not read, is the `400` of reference validation,
+  answered before any contract-policy PDP call; an unknown inline offering is not reference-checked and is skipped, as before. An inline id
   that is not a `product-offering` URN is skipped without a storage read. More than
   `max-contract-offerings` distinct offerings answer `400` before any read, so a body full of
   fabricated ids cannot cost one storage read each.
@@ -673,12 +688,15 @@ without a request, it decides as the anonymous subject, so a lost request contex
   requiring the customer party to resolve to `subject.identity()`) needs a party-to-identity
   mapping this project does not have; until then, a provider whose fulfilment acts on the customer
   party must not treat that party as contract-checked.
-* **The existence oracle stays open.** The `403` names the offering, and the uid of its contract
-  policy, even when the offering is invisible at `catalog`. Reference validation already exposes the
-  offering's existence (`400` vs. success);
-  [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) is planned to close both;
-  until then, the policy uid is the one extra piece: a deployment whose uids name confidential
-  providers or product lines should use opaque uids.
+* **No existence oracle.** The `403` names the offering and the uid of its contract policy, but it is
+  only reachable for an offering the caller can see at `catalog`: reference validation and the check's
+  own read both hide any other ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)).
+* **Contract-policy bypass under an external href, accepted.** A caller can create an order or quote
+  for a catalog-hidden offering by naming it under an href on a `references.external-hosts` host. The
+  hidden id is accepted like an unknown external id, its contract policy is not enforced, and the "no
+  smuggling under another type or version, not even as external" guard does not apply to hidden ids.
+  Hiding existence was chosen over the `403` (wistefan, PR #28); only deployments that configure
+  external hosts are affected.
 
 ## Bypass: no caller is exempted locally
 
@@ -824,10 +842,9 @@ PostgreSQL adapter always reports a total and needs nothing.
 A denied read answers **`404`**, never `403`: the existence of a restricted entity is itself
 information ([C7](./ANALYSIS.md#constraints-that-shape-any-solution)). A denied **order** or
 **quote** answers `403` and names the offering and, when one denied, the contract policy uid, so the
-caller can tell which credential it lacks. The `403` is answered even when the caller cannot see the
-offering, so it confirms that the offering exists. Reference validation already reveals this (`400`
-for an unknown id), and [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle)
-is planned to close both.
+caller can tell which credential it lacks. Reference validation hides an offering the caller cannot
+see, so the `403` is only answered for a visible one and confirms nothing a `GET` would not
+([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)).
 
 A fail-closed denial must be distinguishable in the audit record from a policy denial. An operator
 hunting for the policy that hid an entity, when the real cause was an unreachable PDP, is a bad
@@ -837,10 +854,11 @@ Failure modes that are not settings:
 
 | Case | Decision | Source |
 |---|---|---|
-| the PDP is unreachable, times out or answers garbage | deny, or permit with `fail-open: true`; an enforced list, or an order or quote write, ends at the first such deny with `503` and `Retry-After`, the `WARN` log names the policy and the failure | `PDP_FAILURE` |
+| the PDP is unreachable, times out or answers garbage | deny, or permit with `fail-open: true`; an enforced list, or an order or quote write, ends at the first such deny with `503` and `Retry-After`, the `WARN` log names the policy and the failure; reference validation reads such a deny as a missing reference (`400`), never `503`, which would tell an existing governed id from an unknown one | `PDP_FAILURE` |
 | a carried policy cannot be read | deny, or permit with `fail-open: true` | `UNREADABLE_POLICY` |
 | a `contract.negotiation` policy that is not provably subject-only (it reads `odrl:target`, a `tmf:*` operand, an item field, an unknown operand, or names an untrusted remote context), checked on an order or quote write | **deny**, whatever `fail-open` is; the PDP is not called; a `WARN` names the policy uid and the offering | `UNREADABLE_POLICY` |
 | a governed entity cannot be rendered for the PDP (no `PolicyResourceView` for its type, or the view or mapper throws) | **deny**, whatever `fail-open` is; the PDP is not called | `ENTITY_UNRENDERABLE` |
+| a reference names a governed type whose carrier is not on this module's classpath | the reference is dropped in `enforce`, permitted or not, and validation answers `400` as for an unknown id; the module needs a dependency on the carrier's shared-models module | `ENTITY_UNRENDERABLE` |
 | a list page cannot be filled within `max-scan` storage entities and the match set continues | `400`, `ErrorDetails` asks the caller to narrow the filter or use a smaller offset or limit and does not name the budget; `WARN` log names path, offset, limit, budget | — |
 | more than `max-concurrent-lists`, or `max-concurrent-lists-per-subject` for one identity (or one anonymous client address), decided lists in flight | `503` with `Retry-After`; `WARN` log names the cap to raise | — |
 | the catalog/category container index cannot be loaded: more than `max-container-scan` catalogs and categories, a scan whose pages disagree with the broker's total count (also caused by a catalog or category created or deleted during the scan), or a storage error | every offering and category that a catalog or category could list is **denied**, whatever `fail-open` is; catalogs themselves are unaffected. The `ERROR` log starts with *The container index cannot be loaded*, names the cause and what to change. A load running longer than `index-load-timeout` fails too, with an `ERROR` of the same start that names that property. The load is retried after 5 s, doubling with each further failure up to 60 s, or at once after a catalog or category write | `UNREADABLE_POLICY` |
