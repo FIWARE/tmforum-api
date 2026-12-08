@@ -66,6 +66,11 @@ The `href` is read through `ReferencedEntity#getReferenceHref`, which every `Ref
 For an id that does not exist locally, validation only guarantees that it does not point at a local entity of the
 wrong type. Everything else is the operator's trust in the hosts of `references.external-hosts`.
 
+With [access policies](../doc/access-policies/README.md) enabled, a local entity the caller may not read is treated as
+if it did not exist: under an external `href` it is skipped like an unknown external id, so the type and version
+checks above do not apply to it, and an order or quote naming it is not contract-checked. See
+[DECISIONS.md AP-9](../doc/access-policies/DECISIONS.md#ap-9--hide-references-the-subject-may-not-read).
+
 Every validated reference is counted in the Micrometer counter `tmforum.references` (Prometheus:
 `tmforum_references_total`) with the tags `scope` (`local`, `external`) and `result` (`resolved`, `unresolved`,
 `skipped`), when a `MeterRegistry` is present. The scope is the classification, so an external reference whose id

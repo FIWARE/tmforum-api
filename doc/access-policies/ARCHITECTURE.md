@@ -107,8 +107,11 @@ follows without modification.
 which the entity decorator does not see. `PolicyEnforcingReferenceReadRepository` decorates it: every
 reference to a governed entity goes through the same gate as `get`, keyed on the stored type, and one
 the subject may not read is dropped, so it resolves like an unknown id, version label included. Without
-a request the lookup passes through. See
-[AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read).
+a request (migration, outbox, notifications) the lookup passes through unfiltered. A controller handler
+that enters `create` or `patch` after an async step (a storage read, an attachment upload) must
+therefore capture `PropagatedContext.getOrEmpty()` at handler entry and wrap that call in
+`AbstractApiController.inRequestContext`. Otherwise its references are validated without a decision.
+See [AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read).
 
 It also keeps the feature honest about [C1](./ANALYSIS.md#constraints-that-shape-any-solution): the
 decorator is one `@Requires`-gated bean. Off, it does not exist, and the active `@StorageAdapter` bean
@@ -619,7 +622,9 @@ intermediate state is left behind. Reference validation runs first and drops an 
 may not read ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)), so a
 catalog-hidden offering under a local href answers `400` before the contract check, and catalog is
 evaluated once per (policy, subject) on the way. The check skips an offering its gated read does not
-return, like an unknown one.
+return, like an unknown one, but a `catalog` decision that gets no verdict answers `503`: skipping it
+would write the order unchecked while the PDP is down. More than `max-contract-offerings` distinct
+offerings in the body answer `400` when the handler is entered, before any reference is read.
 
 Only `product-ordering-management` and `quote` run the check; no other API module is involved. The
 decision loop is `ContractPolicyCheck` in `access-policy`, which both controllers call after
@@ -708,14 +713,13 @@ without a request, it decides as the anonymous subject, so a lost request contex
   for an offering it cannot see at `catalog` by naming it under an href on a `references.external-hosts`
   host. The id is accepted like an unknown external id: the offering's contract policy is not checked,
   and the usual rejection of a local id named under another type or version does not apply. Hiding
-  existence was chosen over answering `403` (wistefan, PR #28). Only deployments that set
+  existence was chosen over answering `403` ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)). Only deployments that set
   `references.external-hosts` are affected. If you cannot accept this, leave that setting empty while
   access policies are enforced.
-* **The same bypass during a PDP outage.** A failing `catalog` decision hides the offering like a
-  denial, so while the PDP is unavailable any offering named under an external href, a visible one
-  included, is written without its contract check, where it used to answer `503`. A `503` here would
-  tell a stored id from an unknown external one. It needs external hosts and an uncached `catalog`
-  decision for that (policy, subject), so leaving `references.external-hosts` empty avoids it too.
+* **No bypass during a PDP outage.** The check's own `catalog` decision does not hide an offering when
+  it fails: the write answers `503` and nothing is written. During an outage this tells a stored id
+  under an external href from an unknown external one; that was accepted to keep every visible
+  offering contract-checked ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)).
 
 ## Bypass: no caller is exempted locally
 
@@ -846,7 +850,7 @@ stop constant rebuilds: past the limit every contained offering and category is 
 | `max-window` | `1000` | the largest page one storage call asks for. Orion-LD and Scorpio reject a `limit` above 1000, so keep it at or below that on a broker; PostgreSQL has no cap and can take more. Never applied below the client's `limit` |
 | `mode` | `enforce` | `observe` asks the PDP as `enforce` does for reads by id and for the contract check of an order or quote. For a list it asks only over the one page it returns (see [Scan budget and load bound](#scan-budget-and-load-bound-enforce-mode)). It logs each would-be drop or refused write at `INFO`, and filters and refuses nothing. Use it to measure a policy's impact before it bites |
 | `max-container-scan` | `5000` | the most catalogs and categories the container index may scan. More fail the index load, and every offering and category in a container is then denied (`404`), also under `fail-open: true`; the `ERROR` log names this property. Lower it where many containers meet frequent container writes. Raising it? Raise `micronaut.caches.policy-compositions.maximumSize` (in-memory profiles) above the number of catalogs plus categories, with room for the other governed entities, and `index-load-timeout` with it |
-| `max-references` | `1000` | the most distinct ids one reference list of a request may name; each governed one costs a storage read and possibly a PDP call. More answer `400` before anything is read, in `observe` too, so the answer depends on the body alone. Lookups outside a request are not limited. Must be positive |
+| `max-references` | `1000` | the most ids the reference lookups of one request may name, summed over its reference lists (distinct within each); each governed one costs a storage read and possibly a PDP call. The lookup that passes it answers `400` before it reads, in `observe` too, so the answer depends on the request alone. Lookups outside a request are not limited. Must be positive |
 | `max-contract-offerings` | `100` | the most distinct product offerings one `POST` or `PATCH` of `/productOrder` or `/quote` may reference; each costs a storage read and possibly a PDP call. More answer `400` before anything is read, in `observe` too. Must be positive |
 | `index-load-timeout` | `60s` | how long one container index load may take, its scan and one `get` per container included. A slower load fails like a failed scan, so every offering and category in a container is denied (also under `fail-open: true`) until a load succeeds; the `ERROR` log names this property. The default fits 5000 containers at about 190 ms per `get` (`CONTAINER_READ_CONCURRENCY`, 16, in flight); raise it with `max-container-scan` or on a slow broker. Must be positive |
 | `total-count` | `exact` | What an enforced list of a governed type reports as its total. `exact`: the permitted count, so `X-Total-Count`, `last` and `206` are correct. To get it, **every page reads and decides the whole match set, up to `max-scan` entities**, so list latency grows with the collection, not with `limit`, and a PDP outage while counting fails the request with `503` (unless `fail-open` is set) even when the page was already full. It reports no total, as `omit` does, when the storage reports none, reports more than `max-scan`, or the collection grows past `max-scan` while it is counted. `omit`: no `X-Total-Count`, no `last`, always `200`, and each page reads only what it needs. Choose it when list latency matters more than a total. `upstream`: the storage's unfiltered total, which leaks the size of the hidden set, so an enabled deployment logs a `WARN` at startup. A page at or past the total answers `206` under `exact` and `upstream`, and `200` under `omit`. See *`X-Total-Count`* above. |
@@ -874,11 +878,11 @@ Failure modes that are not settings:
 
 | Case | Decision | Source |
 |---|---|---|
-| the PDP is unreachable, times out or answers garbage | deny, or permit with `fail-open: true`; an enforced list, or an order or quote write, ends at the first such deny with `503` and `Retry-After`, the `WARN` log names the policy and the failure; reference validation reads such a deny as a missing reference (`400`), never `503`, which would tell an existing governed id from an unknown one. A failing `catalog` decision also hides an offering from the contract check, so one named under an external href is written without its contract check ([the outage bypass](#writes-ordering-and-quoting)) | `PDP_FAILURE` |
+| the PDP is unreachable, times out or answers garbage | deny, or permit with `fail-open: true`; an enforced list, or an order or quote write, ends at the first such deny with `503` and `Retry-After`, the `WARN` log names the policy and the failure; reference validation reads such a deny as a missing reference (`400`), never `503`, which would tell an existing governed id from an unknown one. With `fail-open: false` every write referencing a governed entity therefore fails while the PDP is down. In the contract check a failing `catalog` decision answers `503` like a failing contract decision, so an offering under an external href is never written unchecked ([Writes: ordering and quoting](#writes-ordering-and-quoting)) | `PDP_FAILURE` |
 | a carried policy cannot be read | deny, or permit with `fail-open: true` | `UNREADABLE_POLICY` |
 | a `contract.negotiation` policy that is not provably subject-only (it reads `odrl:target`, a `tmf:*` operand, an item field, an unknown operand, or names an untrusted remote context), checked on an order or quote write | **deny**, whatever `fail-open` is; the PDP is not called; a `WARN` names the policy uid and the offering | `UNREADABLE_POLICY` |
 | a governed entity cannot be rendered for the PDP (no `PolicyResourceView` for its type, or the view or mapper throws) | **deny**, whatever `fail-open` is; the PDP is not called | `ENTITY_UNRENDERABLE` |
-| a reference names a governed type whose carrier is not on this module's classpath | the reference is dropped in `enforce`, even when the caller may read the entity, and validation answers `400` as for an unknown id; `observe` admits it and logs it at `INFO`. Affected today: an `entitySpecRelationship` with `@referredType` `ProductSpecification` on document-management, service-catalog, service-inventory and service-order-management. No setting changes this. If your clients need such references, stay in `observe` and report it, since lifting the restriction needs a code change | `ENTITY_UNRENDERABLE` |
+| a reference names a governed type whose carrier is not on this module's classpath | the reference is dropped in `enforce`, even when the caller may read the entity, and validation answers `400` as for an unknown id; `observe` admits it and logs it at `INFO`. No module is affected today: every module whose refs may name a governed type depends on that type's shared-models module (document-management, service-catalog, service-inventory and service-order-management on `product-shared-models`, for `entitySpecRelationship`). The branch is a safety net for a type added without that dependency | `ENTITY_UNRENDERABLE` |
 | a list page cannot be filled within `max-scan` storage entities and the match set continues | `400`, `ErrorDetails` asks the caller to narrow the filter or use a smaller offset or limit and does not name the budget; `WARN` log names path, offset, limit, budget | — |
 | more than `max-concurrent-lists`, or `max-concurrent-lists-per-subject` for one identity (or one anonymous client address), decided lists in flight | `503` with `Retry-After`; `WARN` log names the cap to raise | — |
 | the catalog/category container index cannot be loaded: more than `max-container-scan` catalogs and categories, a scan whose pages disagree with the broker's total count (also caused by a catalog or category created or deleted during the scan), or a storage error | every offering and category that a catalog or category could list is **denied**, whatever `fail-open` is; catalogs themselves are unaffected. The `ERROR` log starts with *The container index cannot be loaded*, names the cause and what to change. A load running longer than `index-load-timeout` fails too, with an `ERROR` of the same start that names that property. The load is retried after 5 s, doubling with each further failure up to 60 s, or at once after a catalog or category write | `UNREADABLE_POLICY` |
@@ -929,7 +933,7 @@ access-policy:
   max-container-scan: 5000      # catalogs + categories the container index may scan; more denies contained entities
   index-load-timeout: 60s       # one container index load; raise it with max-container-scan
   max-contract-offerings: 100   # distinct offerings one order or quote write may reference; more answer 400
-  max-references: 1000          # distinct ids one reference list of a request may name; more answer 400
+  max-references: 1000          # ids the reference lookups of one request may name in total; more answer 400
   max-concurrent-lists: 32      # decided lists in flight process-wide; one more answers 503
   max-concurrent-lists-per-subject: 4  # decided lists in flight per identity, anonymous counting as one
   decision-ttl: 60s             # a unit is mandatory, a unit-less value is silently dropped

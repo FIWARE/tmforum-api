@@ -91,8 +91,8 @@ referenced, so creating an entity that references it answers the same `400` as a
 * **Do not combine external hosts with confidential offerings unless you accept the bypass.** With
   `references.external-hosts` set, a caller can order or quote an offering it cannot see by naming it
   under an href on such a host: the order is created and the offering's contract policy is not checked.
-  During a PDP outage this holds for every offering named that way. Leave `references.external-hosts`
-  empty while access policies are enforced if that is not acceptable. See
+  During a PDP outage such a write answers `503` instead. Leave `references.external-hosts` empty while
+  access policies are enforced if that is not acceptable. See
   [ARCHITECTURE.md § Writes: ordering and quoting](./ARCHITECTURE.md#writes-ordering-and-quoting).
 * **Restrict who may write catalogs and categories.** A catalog or category passes its
   `accessPolicy` to every entity it lists, whoever owns that entity, and this project does not

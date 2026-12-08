@@ -102,8 +102,8 @@ public class AccessPolicyReferenceValidationIT extends AbstractApiIT implements 
 	/** Every NGSI-LD id the bodies carry: the referenced one and the offering being created or patched. */
 	private static final Pattern NGSI_LD_ID = Pattern.compile("urn:ngsi-ld:[a-z-]+:[0-9a-fA-F-]{36}");
 
-	private static final String OFFERING_NAME = "AP-17 offering";
-	private static final String TARGET_NAME = "AP-17 reference target";
+	private static final String OFFERING_NAME = "Referencing offering";
+	private static final String TARGET_NAME = "Reference target";
 	private static final String NAME = "name";
 	private static final String ID = "id";
 	private static final String HREF = "href";
@@ -233,7 +233,7 @@ public class AccessPolicyReferenceValidationIT extends AbstractApiIT implements 
 	}
 
 	/**
-	 * Rows 1, 2 and 8: a hidden target answers like an unknown id, version pins included, and is neither confirmed by
+	 * A hidden target answers like an unknown id, version pins included, and is neither confirmed by
 	 * "version mismatch" nor by its current version. The same reference from A behaves as without policies.
 	 */
 	@ParameterizedTest(name = "{0} {1}")
@@ -278,7 +278,7 @@ public class AccessPolicyReferenceValidationIT extends AbstractApiIT implements 
 	}
 
 	/**
-	 * Rows 3, 4 and 7: the {@code tmforum.references} count of a hidden reference is that of an unknown id, locally
+	 * The {@code tmforum.references} count of a hidden reference is that of an unknown id, locally
 	 * and under an external href; an ungoverned reference never reaches the PDP and counts as before.
 	 */
 	@ParameterizedTest(name = "{0}")
@@ -346,7 +346,7 @@ public class AccessPolicyReferenceValidationIT extends AbstractApiIT implements 
 	}
 
 	/**
-	 * Row 5. Valid only for the UC-1 policy, which constrains the subject alone (no owner clause, no
+	 * Valid only for the UC-1 policy, which constrains the subject alone (no owner clause, no
 	 * {@code odrl:target}): its decision key leaves the resource out. A resource-constrained policy is decided once
 	 * per referenced entity, so do not reuse this assertion with another fixture.
 	 */
@@ -370,7 +370,7 @@ public class AccessPolicyReferenceValidationIT extends AbstractApiIT implements 
 				"A repeated POST within the decision TTL must not ask the PDP again.");
 	}
 
-	/** Row 6: the owning party may reference its own specification that hides from everyone else. */
+	/** The owning party may reference its own specification that hides from everyone else. */
 	@Test
 	public void ownerReferencesItsHiddenSpecification() throws Exception {
 		String owned = AccessPolicyTestSupport.createOwnedSpecification(entityRepository, jsonMapper, TARGET_NAME,

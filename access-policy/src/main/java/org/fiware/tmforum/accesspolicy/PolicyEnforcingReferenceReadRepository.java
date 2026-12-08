@@ -17,13 +17,15 @@ import java.net.URISyntaxException;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Drops every reference to a governed entity the request's subject may not read, decided like
  * {@link PolicyEnforcingEntityRepository#get}, so a hidden entity resolves like an unknown id, version label included
  * (D2, AP-5). A governed type whose carrier is not on this classpath cannot be decided and is dropped. Ungoverned
  * types, and every lookup outside a request (migration, outbox, notifications), pass through unfiltered. Inside a
- * request a list naming more than {@code max-references} distinct ids is refused before any lookup.
+ * request, the lookup that takes the request past {@code max-references} ids, summed over all its lookups, is refused
+ * before it reads.
  */
 @Slf4j
 @Singleton
@@ -34,6 +36,10 @@ public class PolicyEnforcingReferenceReadRepository implements ReferenceReadRepo
 	static final String NO_CARRIER_REASON = "no carrier of its type is on this classpath";
 	static final String UNUSABLE_ID_REASON = "its id is not a URI";
 	private static final String UNDECIDABLE_LOG = "The reference {} of type {} cannot be decided here ({}).";
+	// one counter per request, shared by every lookup it makes, concurrent ones included
+	static final String REFERENCE_BUDGET_ATTRIBUTE = PolicyEnforcingReferenceReadRepository.class.getName()
+			+ ".referenced";
+	private static final int SINGLE_REFERENCE = 1;
 
 	private final ReferenceReadRepository delegate;
 	private final PolicyEnforcingEntityRepository entityDecorator;
@@ -57,15 +63,22 @@ public class PolicyEnforcingReferenceReadRepository implements ReferenceReadRepo
 	@Override
 	public Mono<StoredReference> referenceExists(String id, List<String> acceptedTypes) {
 		Optional<HttpRequest<Object>> request = ServerRequestContext.currentRequest();
-		Mono<StoredReference> found = delegate.referenceExists(id, acceptedTypes);
-		return request.isEmpty() ? found : found.filterWhen(ref -> readable(request.get(), ref));
+		if (request.isEmpty()) {
+			return delegate.referenceExists(id, acceptedTypes);
+		}
+		return overBudget(request.get(), SINGLE_REFERENCE).<Mono<StoredReference>>map(Mono::error)
+				.orElseGet(() -> delegate.referenceExists(id, acceptedTypes)
+						.filterWhen(ref -> readable(request.get(), ref)));
 	}
 
 	@Override
 	public Mono<StoredReference> findReference(String id) {
 		Optional<HttpRequest<Object>> request = ServerRequestContext.currentRequest();
-		Mono<StoredReference> found = delegate.findReference(id);
-		return request.isEmpty() ? found : found.filterWhen(ref -> readable(request.get(), ref));
+		if (request.isEmpty()) {
+			return delegate.findReference(id);
+		}
+		return overBudget(request.get(), SINGLE_REFERENCE).<Mono<StoredReference>>map(Mono::error)
+				.orElseGet(() -> delegate.findReference(id).filterWhen(ref -> readable(request.get(), ref)));
 	}
 
 	/** One delegate lookup for all ids, then one gate per governed reference it emits. */
@@ -76,12 +89,28 @@ public class PolicyEnforcingReferenceReadRepository implements ReferenceReadRepo
 		if (request.isEmpty()) {
 			return delegate.findReferences(ids);
 		}
-		// counted on the body alone, before the lookup, so the refusal says nothing about what is stored
-		long distinct = ids.stream().distinct().count();
-		if (distinct > properties.getMaxReferences()) {
-			return Flux.error(new ReferenceLimitExceededException((int) distinct, properties.getMaxReferences()));
+		return overBudget(request.get(), (int) ids.stream().distinct().count())
+				.<Flux<StoredReference>>map(Flux::error)
+				.orElseGet(() -> delegate.findReferences(ids).collectList().flatMapMany(refs -> PageRefill.admitted(refs, ref -> readable(request.get(), ref))));
+	}
+
+	/**
+	 * Adds {@code ids} to the request's count and returns the refusal once the count passes {@code max-references}.
+	 * Counted on the body alone, before the lookup, so the refusal says nothing about what is stored.
+	 */
+	private Optional<ReferenceLimitExceededException> overBudget(HttpRequest<?> request, int ids) {
+		AtomicInteger spent;
+		synchronized (request) {
+			spent = request.getAttribute(REFERENCE_BUDGET_ATTRIBUTE, AtomicInteger.class).orElseGet(() -> {
+				AtomicInteger fresh = new AtomicInteger();
+				request.setAttribute(REFERENCE_BUDGET_ATTRIBUTE, fresh);
+				return fresh;
+			});
 		}
-		return delegate.findReferences(ids).collectList().flatMapMany(refs -> PageRefill.admitted(refs, ref -> readable(request.get(), ref)));
+		int total = spent.addAndGet(ids);
+		return total > properties.getMaxReferences()
+				? Optional.of(new ReferenceLimitExceededException(total, properties.getMaxReferences()))
+				: Optional.empty();
 	}
 
 	private Mono<Boolean> readable(HttpRequest<?> request, StoredReference ref) {

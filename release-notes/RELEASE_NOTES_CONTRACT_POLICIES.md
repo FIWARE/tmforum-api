@@ -58,6 +58,12 @@ item field or any operand the API cannot prove subject-side is denied without a 
 
 * The `403` names the offering's contract policy uid. It is only answered for an offering the caller
   can see at `catalog`, so it confirms nothing a `GET` would not.
+* If `references.external-hosts` is set, a caller can order or quote an offering it cannot see at
+  `catalog` by naming it under an `href` on such a host. The order is created and the offering's
+  contract policy is not checked. While the PDP is unavailable such a write answers `503`, so a
+  visible offering is never written unchecked. Leave `references.external-hosts` empty while access
+  policies are enforced if that is not acceptable. See
+  [ARCHITECTURE.md § Writes: ordering and quoting](../doc/access-policies/ARCHITECTURE.md#writes-ordering-and-quoting).
 * An item that reaches an offering only through another reference (a `productOfferingPrice`, a
   `quoteItem`, a `productOfferingQualificationItem`, a `productSpecification`, an existing
   `product.id`) and names no `productOffering` is not contract-checked. The `403` therefore only

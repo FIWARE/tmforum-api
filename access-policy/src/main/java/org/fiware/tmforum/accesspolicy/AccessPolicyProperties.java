@@ -97,8 +97,9 @@ public class AccessPolicyProperties {
 	private int maxContractOfferings = DEFAULT_MAX_CONTRACT_OFFERINGS;
 
 	/**
-	 * Most distinct ids one reference list of a request may name, each governed one a storage read and possibly a PDP
-	 * call; past it the write answers {@code 400} before any lookup, so the answer depends on the body alone.
+	 * Most ids the reference checks of one request may name, summed over its reference lists (distinct within each),
+	 * each governed one a storage read and possibly a PDP call; past it the write answers {@code 400} before the
+	 * lookup that passes it, so the answer depends on the body alone.
 	 */
 	private int maxReferences = DEFAULT_MAX_REFERENCES;
 

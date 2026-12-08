@@ -303,6 +303,24 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 	}
 
 	@Test
+	void theLimitCountsEveryLookupOfOneRequest() {
+		properties.setMaxReferences(REFERENCE_LIMIT);
+		stores(PERMITTED);
+		HttpRequest<Object> request = HttpRequest.GET(PATH).setAttribute(SubjectResolutionFilter.SUBJECT_ATTR,
+				CONSUMER);
+
+		for (Method method : List.of(Method.FIND_REFERENCES, Method.REFERENCE_EXISTS)) {
+			StepVerifier.create(ServerRequestContext.with(request, (Supplier<Flux<StoredReference>>) () -> method.call(repository,
+					PERMITTED.id())))
+					.expectNext(PERMITTED).verifyComplete();
+		}
+		StepVerifier.create(ServerRequestContext.with(request,
+				(Supplier<Mono<StoredReference>>) () -> repository.findReference(PERMITTED.id())))
+				.expectError(ReferenceLimitExceededException.class).verify();
+		verify(delegate, never()).findReference(anyString());
+	}
+
+	@Test
 	void withoutARequestTheLimitDoesNotApply() {
 		properties.setMaxReferences(REFERENCE_LIMIT);
 		stores(PERMITTED, DENIED);

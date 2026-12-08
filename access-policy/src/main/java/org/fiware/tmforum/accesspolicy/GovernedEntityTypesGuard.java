@@ -12,7 +12,8 @@ import java.util.TreeSet;
 
 /**
  * Fails the boot when a registered carrier governs a type missing from {@link GovernedEntityTypes#ALL}: a module
- * without that carrier would pass references to such a type through undecided.
+ * without that carrier would pass references to such a type through undecided. The shared-models build checks
+ * cover this project's carriers; the guard covers any carrier on the deployed classpath, a third-party one included.
  * A startup listener rather than {@code @Context}: Micronaut creates every {@code @Context} bean even when replaced.
  */
 @Singleton

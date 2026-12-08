@@ -111,6 +111,18 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	 * read it or {@code observe} admits it, else empty. An ungoverned class passes through.
 	 */
 	<T> Mono<T> gated(HttpRequest<?> request, URI id, Class<T> entityClass) {
+		return gated(request, id, entityClass, false);
+	}
+
+	/**
+	 * As {@link #gated}, but an enforced PDP failure errors with {@link PolicyDecisionPointUnavailableException}
+	 * instead of hiding the entity: for a caller that must not go on without a verdict.
+	 */
+	<T> Mono<T> gatedOrUnavailable(HttpRequest<?> request, URI id, Class<T> entityClass) {
+		return gated(request, id, entityClass, true);
+	}
+
+	private <T> Mono<T> gated(HttpRequest<?> request, URI id, Class<T> entityClass, boolean failOnOutage) {
 		if (!policyCarriers.isGoverned(entityClass)) {
 			return delegate.get(id, entityClass);
 		}
@@ -121,8 +133,12 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		String method = request.getMethodName();
 		// the one outcome per entity: AP-18 audits it here
 		return delegate.get(id, entityClass)
-				.filterWhen(entity -> decide(entity, type, id, subject).map(decision -> admits(decision, method, type,
-						id, subject)));
+				.filterWhen(entity -> decide(entity, type, id, subject).map(decision -> {
+					if (failOnOutage) {
+						failOnPdpOutage(decision);
+					}
+					return admits(decision, method, type, id, subject);
+				}));
 	}
 
 	/** Enforces the outcome, or in {@code observe} admits it whatever it is and logs a would-be drop. */

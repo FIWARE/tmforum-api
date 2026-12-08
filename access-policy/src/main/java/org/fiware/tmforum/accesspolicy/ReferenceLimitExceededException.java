@@ -1,13 +1,13 @@
 package org.fiware.tmforum.accesspolicy;
 
 /**
- * A reference list naming more distinct ids than {@code max-references}, refused before any storage read or PDP call;
- * {@code common} maps it to {@code 400}.
+ * A request whose reference lookups name more ids, summed over all of them, than {@code max-references}; refused
+ * before the lookup that passes it reads anything. {@code common} maps it to {@code 400}.
  */
 public class ReferenceLimitExceededException extends RuntimeException {
 
-	private static final String MESSAGE = "A reference list names %d distinct entities, more than the %d this API "
-			+ "checks per list.";
+	private static final String MESSAGE = "The request references at least %d entities, more than the %d this API "
+			+ "checks per request.";
 
 	private final int referenced;
 	private final int limit;

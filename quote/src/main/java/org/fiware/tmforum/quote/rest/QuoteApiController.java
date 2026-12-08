@@ -72,8 +72,10 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 	}
 
 	// built on the request thread, where the check reads the subject; a denial answers 403 through common's
-	// ContractPolicyDeniedExceptionHandler
+	// ContractPolicyDeniedExceptionHandler. Too many offerings in the body answer 400 here, before any read.
 	private Function<Collection<URI>, Mono<Void>> getContractCheck(Quote quote) {
+		contractPolicyCheck.ifPresent(check -> check.refuseExcessOfferings(ProductOffering.class,
+				OFFERINGS.offeringIds(quote.getQuoteItem())));
 		return contractPolicyCheck
 				.map(check -> check.contractCheckFor(ProductOffering.class, Quote.TYPE_QUOTE, quote.getId(),
 						tmForumMapper.map(quote)))

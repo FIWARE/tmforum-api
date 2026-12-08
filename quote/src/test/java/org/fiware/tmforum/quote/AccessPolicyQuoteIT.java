@@ -347,6 +347,26 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 				"The contract policy of a hidden offering must not be asked.");
 	}
 
+	@Test
+	public void aFailingCatalogDecisionUnderAnExternalHrefAnswers503() {
+		rule(ACCESS_POLICY_UID, true);
+		rule(CONTRACT_POLICY_UID, false);
+		pdp().failWith(ACCESS_POLICY_UID, PDP_FAILURE_STATUS);
+		String offeringId = createOffering();
+		int quotesBefore = quoteCount();
+		ObjectNode quote = quoteReferencing(offeringId);
+		((ObjectNode) quote.get(QUOTE_ITEM).get(0).get(PRODUCT_OFFERING))
+				.put(HREF, EXTERNAL_OFFERING_BASE_URL + offeringId);
+
+		HttpResponse<String> response = postQuote(quote);
+
+		// skipped instead, the offering would be written unchecked while the PDP is down (AP-9)
+		assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatus(), response.body());
+		assertEquals(quotesBefore, quoteCount(), "Nothing may be written without a verdict.");
+		assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY),
+				"The contract policy must not be asked without a catalog verdict.");
+	}
+
 	private void assertDeniedWithoutWrite(HttpResponse<String> response, String offeringId, int quotesBefore) {
 		assertEquals(HttpStatus.FORBIDDEN, response.getStatus(), response.body());
 		String message = body(response).get(MESSAGE).asString();

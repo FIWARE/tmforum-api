@@ -130,8 +130,10 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 	}
 
 	// built on the request thread, where the check reads the subject; a denial answers 403 through common's
-	// ContractPolicyDeniedExceptionHandler
+	// ContractPolicyDeniedExceptionHandler. Too many offerings in the body answer 400 here, before any read.
 	private Function<Collection<URI>, Mono<Void>> getContractCheck(ProductOrder productOrder) {
+		contractPolicyCheck.ifPresent(check -> check.refuseExcessOfferings(ProductOffering.class,
+				OFFERINGS.offeringIds(productOrder.getProductOrderItem())));
 		return contractPolicyCheck
 				.map(check -> check.contractCheckFor(ProductOffering.class, ProductOrder.TYPE_PRODUCT_ORDER,
 						productOrder.getId(), tmForumMapper.map(productOrder)))

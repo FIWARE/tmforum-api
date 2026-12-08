@@ -1,9 +1,5 @@
 package org.fiware.tmforum.documentmanagement;
 
-import io.github.wistefan.mapping.annotations.AttributeGetter;
-import io.github.wistefan.mapping.annotations.AttributeSetter;
-import io.github.wistefan.mapping.annotations.AttributeType;
-import io.github.wistefan.mapping.annotations.MappingEnabled;
 import io.micronaut.cache.CacheManager;
 import io.micronaut.context.annotation.Property;
 import io.micronaut.http.HttpRequest;
@@ -24,6 +20,8 @@ import org.fiware.tmforum.common.domain.EntityWithId;
 import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.documentmanagement.domain.DocumentSpecification;
+import org.fiware.tmforum.product.ProductSpecification;
+import org.fiware.tmforum.product.ProductSpecificationCharacteristic;
 import org.fiware.tmforum.service.CharacteristicPolicyValues;
 import org.fiware.tmforum.service.CharacteristicSpecification;
 import org.fiware.tmforum.service.CharacteristicValueSpecification;
@@ -35,7 +33,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -45,12 +44,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -58,9 +59,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * AP-9 end to end on {@code POST} and {@code PATCH /documentSpecification}: both enter the reference check after
  * an async step ({@code offloadAttachments}, the stored-entity read), so this proves the request still reaches
- * {@code PolicyEnforcingReferenceReadRepository}. A service specification the caller may not read, and a product
- * specification, whose carrier is not on this module's classpath, answer exactly like an unknown id. Uses the real
- * S3 attachment service against the IT cluster's MinIO. Runs on every storage backend.
+ * {@code PolicyEnforcingReferenceReadRepository}. A service or product specification the caller may not read answers
+ * exactly like an unknown id, a permitted one validates. Uses the real S3 attachment service against the IT
+ * cluster's MinIO. Runs on every storage backend.
  */
 @MicronautTest(packages = {"org.fiware.tmforum.documentmanagement"}, contextBuilder = FirstMatchConfigContextBuilder.class)
 @Property(name = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
@@ -77,20 +78,17 @@ public class AccessPolicyDocumentSpecificationIT extends AbstractApiIT implement
     private static final String STUB_DENY_REASON = "stub: denied by the IT";
     private static final String POLICY_CHARACTERISTIC_NAME = "access";
 
-    // ProductSpecification is governed, but product-shared-models (its carrier) is not on this module's classpath
-    private static final String PRODUCT_SPECIFICATION_TYPE = "product-specification";
     private static final String ENTITY_TYPES = String.join(",", DocumentSpecification.TYPE_DOCUMENT_SPECIFICATION,
-            ServiceSpecification.TYPE_SERVICE_SPECIFICATION, PRODUCT_SPECIFICATION_TYPE);
+            ServiceSpecification.TYPE_SERVICE_SPECIFICATION, ProductSpecification.TYPE_PRODUCT_SPECIFICATION);
 
-    private static final String TARGET_NAME = "AP-17 patch target";
-    private static final String CREATED_NAME = "AP-17 created";
-    private static final String SERVICE_SPECIFICATION_NAME = "AP-17 service specification";
-    private static final String PRODUCT_SPECIFICATION_NAME = "AP-17 product specification";
+    private static final String TARGET_NAME = "Patch target";
+    private static final String CREATED_NAME = "Created specification";
+    private static final String SPECIFICATION_NAME = "Reference target";
     private static final String RELATIONSHIP_TYPE = "dependency";
-    private static final String ATTACHMENT_NAME = "ap-196.txt";
+    private static final String ATTACHMENT_NAME = "attachment.txt";
     private static final String ATTACHMENT_MIME_TYPE = "text/plain";
     private static final String ATTACHMENT_CONTENT = Base64.getEncoder()
-            .encodeToString("AP-17 attachment".getBytes(StandardCharsets.UTF_8));
+            .encodeToString("Attachment content".getBytes(StandardCharsets.UTF_8));
 
     private static final String ID = "id";
     private static final String NAME = "name";
@@ -125,6 +123,18 @@ public class AccessPolicyDocumentSpecificationIT extends AbstractApiIT implement
 
         HttpStatus success() {
             return patch ? HttpStatus.OK : HttpStatus.CREATED;
+        }
+    }
+
+    /** The governed specification the written relationship references, stored carrying the IT's access policy. */
+    enum Referenced {
+        SERVICE_SPECIFICATION(ServiceSpecification.TYPE_SERVICE_SPECIFICATION),
+        PRODUCT_SPECIFICATION(ProductSpecification.TYPE_PRODUCT_SPECIFICATION);
+
+        private final String type;
+
+        Referenced(String type) {
+            this.type = type;
         }
     }
 
@@ -171,60 +181,46 @@ public class AccessPolicyDocumentSpecificationIT extends AbstractApiIT implement
         pdp().reset();
     }
 
-    @ParameterizedTest(name = "{0}")
-    @EnumSource(Operation.class)
-    public void hiddenServiceSpecificationAnswersLikeAnUnknownId(Operation operation) {
+    static Stream<Arguments> writesAndReferences() {
+        return Arrays.stream(Operation.values())
+                .flatMap(operation -> Arrays.stream(Referenced.values()).map(referenced -> Arguments.of(operation,
+                        referenced)));
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("writesAndReferences")
+    public void hiddenSpecificationAnswersLikeAnUnknownId(Operation operation, Referenced referenced) {
         pdp().deny(ACCESS_POLICY_UID, IDENTITY, STUB_DENY_REASON);
         String targetId = createTarget();
-        String hiddenId = createServiceSpecification();
-        assertStored(hiddenId, ServiceSpecification.TYPE_SERVICE_SPECIFICATION);
+        String hiddenId = createSpecification(referenced);
+        assertStored(hiddenId, referenced.type);
         Map<String, JsonNode> before = storedSpecifications();
 
-        HttpResponse<String> hidden = write(operation, targetId, hiddenId,
-                ServiceSpecification.TYPE_SERVICE_SPECIFICATION);
+        HttpResponse<String> hidden = write(operation, targetId, hiddenId, referenced.type);
 
         assertEquals(HttpStatus.BAD_REQUEST, hidden.getStatus(), hidden.body());
         assertEquals(before, storedSpecifications(), "A rejected write must not be stored.");
         assertTrue(pdp().requestCount(ACCESS_POLICY_UID, IDENTITY) >= 1,
-                "The hidden service specification must be decided for the caller.");
+                "The hidden specification must be decided for the caller.");
         assertTrue(pdp().forwardedEntityIds(ACCESS_POLICY_UID, IDENTITY).contains(hiddenId),
-                "The PDP must see the hidden service specification.");
-        assertLikeUnknownId(operation, targetId, hidden, hiddenId, ServiceSpecification.TYPE_SERVICE_SPECIFICATION,
-                before);
+                "The PDP must see the hidden specification.");
+        assertLikeUnknownId(operation, targetId, hidden, hiddenId, referenced.type, before);
     }
 
-    @ParameterizedTest(name = "{0}")
-    @EnumSource(Operation.class)
-    public void permittedServiceSpecificationValidates(Operation operation) {
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("writesAndReferences")
+    public void permittedSpecificationValidates(Operation operation, Referenced referenced) {
         pdp().permit(ACCESS_POLICY_UID, IDENTITY);
         String targetId = createTarget();
-        String permittedId = createServiceSpecification();
+        String permittedId = createSpecification(referenced);
 
-        HttpResponse<String> response = write(operation, targetId, permittedId,
-                ServiceSpecification.TYPE_SERVICE_SPECIFICATION);
+        HttpResponse<String> response = write(operation, targetId, permittedId, referenced.type);
 
         assertEquals(operation.success(), response.getStatus(), response.body());
         assertEquals(permittedId, body(response).get(ENTITY_SPEC_RELATIONSHIP).get(0).get(ID).asString(),
                 "The permitted relationship must be stored.");
         assertTrue(pdp().requestCount(ACCESS_POLICY_UID, IDENTITY) >= 1,
-                "The permitted service specification must be decided for the caller.");
-    }
-
-    @ParameterizedTest(name = "{0}")
-    @EnumSource(Operation.class)
-    public void productSpecificationWithoutCarrierAnswersLikeAnUnknownId(Operation operation) {
-        String targetId = createTarget();
-        String productSpecificationId = createProductSpecification();
-        assertStored(productSpecificationId, PRODUCT_SPECIFICATION_TYPE);
-        Map<String, JsonNode> before = storedSpecifications();
-
-        HttpResponse<String> response = write(operation, targetId, productSpecificationId,
-                PRODUCT_SPECIFICATION_TYPE);
-
-        assertEquals(HttpStatus.BAD_REQUEST, response.getStatus(), response.body());
-        assertEquals(before, storedSpecifications(), "A rejected write must not be stored.");
-        assertEquals(0, pdp().requestCount(), "A type without a carrier here is dropped without asking the PDP.");
-        assertLikeUnknownId(operation, targetId, response, productSpecificationId, PRODUCT_SPECIFICATION_TYPE, before);
+                "The permitted specification must be decided for the caller.");
     }
 
     /** Sends the same write naming an unknown id of {@code type} and compares both 400s with the ids replaced. */
@@ -276,25 +272,33 @@ public class AccessPolicyDocumentSpecificationIT extends AbstractApiIT implement
         return body(response).get(ID).asString();
     }
 
-    /** Stores a service specification carrying the IT's access policy, through the repository. */
-    private String createServiceSpecification() {
+    /** Stores a specification carrying the IT's access policy, through the repository. */
+    private String createSpecification(Referenced referenced) {
         CharacteristicValueSpecification value = new CharacteristicValueSpecification();
         value.setIsDefault(true);
         value.setTmfValue(policy());
-        CharacteristicSpecification characteristic = new CharacteristicSpecification();
-        characteristic.setName(POLICY_CHARACTERISTIC_NAME);
-        characteristic.setValueType(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE);
-        characteristic.setCharacteristicValueSpecification(List.of(value));
-        ServiceSpecification specification = new ServiceSpecification(UUID.randomUUID().toString());
-        specification.setName(SERVICE_SPECIFICATION_NAME);
-        specification.setSpecCharacteristic(List.of(characteristic));
-        entityRepository.createDomainEntity(specification).block();
-        return specification.getId().toString();
-    }
-
-    private String createProductSpecification() {
-        StoredProductSpecification specification = new StoredProductSpecification(UUID.randomUUID().toString());
-        specification.setName(PRODUCT_SPECIFICATION_NAME);
+        EntityWithId specification = switch (referenced) {
+            case SERVICE_SPECIFICATION -> {
+                CharacteristicSpecification characteristic = new CharacteristicSpecification();
+                characteristic.setName(POLICY_CHARACTERISTIC_NAME);
+                characteristic.setValueType(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE);
+                characteristic.setCharacteristicValueSpecification(List.of(value));
+                ServiceSpecification service = new ServiceSpecification(UUID.randomUUID().toString());
+                service.setName(SPECIFICATION_NAME);
+                service.setSpecCharacteristic(List.of(characteristic));
+                yield service;
+            }
+            case PRODUCT_SPECIFICATION -> {
+                ProductSpecificationCharacteristic characteristic = new ProductSpecificationCharacteristic();
+                characteristic.setName(POLICY_CHARACTERISTIC_NAME);
+                characteristic.setAtValueType(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE);
+                characteristic.setProductSpecCharacteristicValue(List.of(value));
+                ProductSpecification product = new ProductSpecification(UUID.randomUUID().toString());
+                product.setName(SPECIFICATION_NAME);
+                product.setProductSpecCharacteristic(List.of(characteristic));
+                yield product;
+            }
+        };
         entityRepository.createDomainEntity(specification).block();
         return specification.getId().toString();
     }
@@ -348,29 +352,5 @@ public class AccessPolicyDocumentSpecificationIT extends AbstractApiIT implement
 
     private StubPolicyDecisionPoint pdp() {
         return environment.pdp();
-    }
-
-    /**
-     * A stored product specification. This module has no {@code ProductSpecification} class, since product-shared-models
-     * is not on its classpath; id and type are all a reference check reads.
-     */
-    @MappingEnabled(entityType = PRODUCT_SPECIFICATION_TYPE)
-    public static class StoredProductSpecification extends EntityWithId {
-
-        private String name;
-
-        public StoredProductSpecification(String id) {
-            super(PRODUCT_SPECIFICATION_TYPE, id);
-        }
-
-        @AttributeGetter(value = AttributeType.PROPERTY, targetName = "name")
-        public String getName() {
-            return name;
-        }
-
-        @AttributeSetter(value = AttributeType.PROPERTY, targetName = "name")
-        public void setName(String name) {
-            this.name = name;
-        }
     }
 }

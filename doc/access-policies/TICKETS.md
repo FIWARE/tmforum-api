@@ -930,7 +930,9 @@ passes through. `ContractPolicyCheck` reads the offering through the same gate, 
 views moved to the shared-models modules so every validating module can render a governed type, and a
 module without a type's carrier drops such references. A hidden offering under an external href is
 accepted like an unknown external id, so its contract policy is not enforced: a contract-policy
-bypass, accepted by wistefan on PR #28 because the `403` would confirm the offering exists. Besides
+bypass, accepted by the product owner because the `403` would confirm the offering exists. A failing
+`catalog` decision in the contract check answers `503`, so no offering skips it during a PDP outage.
+Besides
 `AccessPolicyReferenceValidationIT` (product-catalog), `AccessPolicyDocumentSpecificationIT`,
 `AccessPolicyOrderingIT`, `AccessPolicyQuoteIT` and `PolicyEnforcingReferenceReadRepositoryContractIT`
 cover it.

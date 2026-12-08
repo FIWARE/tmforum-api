@@ -378,13 +378,20 @@ notifications) it passes through.
   not exist", like one to a nonexistent entity.
 * The `tmforum.references` metric now counts a hidden reference as unresolved.
 * Cost: one port call plus, per governed reference, one entity read (and composition reads on a cache
-  miss) and one cached decision. Validation is no longer a single query on PostgreSQL. A reference list
-  naming more than `max-references` distinct ids answers `400` before any lookup, so one body cannot
-  turn into an unbounded number of reads and PDP calls; the limit depends on the body alone and opens
-  no oracle.
+  miss) and one cached decision. Validation is no longer a single query on PostgreSQL. The reference
+  lookups of one request may name at most `max-references` ids in total (distinct within each list,
+  summed over all of them); the lookup that passes it answers `400` before it reads, so one body cannot
+  turn into an unbounded number of reads and PDP calls. The count depends on the request alone and opens
+  no oracle. `max-contract-offerings` is checked on the body when the order or quote handler is entered,
+  before any reference is read.
 * A PDP outage in `enforce` reads as a missing reference (`400`), like `get`'s `404`, and each governed
   reference costs its own failing PDP call. A `503` is not answered, because it would separate an
-  existing governed id from an unknown one during the outage.
+  existing governed id from an unknown one during the outage. With the default `fail-open: false`, every
+  write referencing a governed entity therefore fails with that `400` while the PDP is down; before this
+  decision such writes succeeded. The `WARN` log of the failing PDP call names the policy.
+* Timing is not hidden. A hidden reference costs an entity read and, on a cache miss, a PDP call, while
+  an unknown id costs neither, so latency can still tell them apart. `get`'s `404` has the same channel
+  ([AP-5](#ap-5--a-denied-read-answers-404-a-denied-order-answers-403)).
 * A `PATCH` that revalidates an order still naming an offering the patcher can no longer see now fails
   with `400`. This holds because `AbstractApiController.patch` runs its check under the request's
   `PropagatedContext`, and the handlers that enter `create`/`patch` after an async step wrap the call
@@ -392,8 +399,10 @@ notifications) it passes through.
   passes through, so a request-driven lookup that loses the context would reopen the oracle.
 * A module without a governed type's carrier cannot decide that type, so it drops such references
   under `enforce` (`400`, as for an unknown id), even permitted ones. Free-typed refs (`@referredType`)
-  make this reachable, e.g. a `ProductSpecification` named from `document-management`. A module that
-  needs those references gets a dependency on the carrier's shared-models module.
+  make this reachable, so every module whose refs may name a governed type depends on the carrier's
+  shared-models module: document-management, service-catalog, service-inventory and
+  service-order-management depend on `product-shared-models` for `ProductSpecification`
+  (`entitySpecRelationship`). The fail-closed branch stays as a safety net for a future type.
 * [AP-16](./TICKETS.md#ap-16--the-contract-policy-check-on-order-and-quote-creation)'s premise that
   creating an order or quote never evaluates catalog (it read the offering through the delegate, so an
   invisible offering still resolved) is superseded: catalog is evaluated once per (policy, subject)
@@ -406,19 +415,20 @@ notifications) it passes through.
 * External references. A hidden id under an href on a `references.external-hosts` host is accepted
   and counted `external/skipped`, like an unknown external id, where it used to count
   `external/resolved` (or `unresolved` for a type or version smuggle). `ContractPolicyCheck` reads the
-  offering through the same gate and skips such an offering, so no `403` confirms it.
-* **Contract-policy bypass, accepted** (decided by wistefan on PR #28). A caller can create an order or
+  offering through the same gate and skips such an offering, so no `403` confirms it. A `catalog`
+  decision that fails there answers `503` instead (see below).
+* **Contract-policy bypass, accepted** (decided by the product owner). A caller can create an order or
   quote for a catalog-hidden offering by naming it under an href on a `references.external-hosts`
   host. Its contract policy is not enforced, and the "no smuggling under another type or version, not
   even as external" guard does not apply to hidden ids. Hiding existence was chosen over enforcing the
   contract (`403`, which confirms the offering exists). It only affects deployments that configure
   external hosts.
-* **The same bypass during a PDP outage.** A failing `catalog` decision hides an offering like a
-  denial, so while the PDP is unavailable an order or quote naming any offering under an external href,
-  one the caller can normally see included, is written without its contract check, where it used to
-  answer `503`. It follows from the same choice: a `503` would separate a stored id from an unknown
-  external one. Like the bypass above, it needs `references.external-hosts`, and only an uncached
-  `catalog` decision for that (policy, subject) is affected.
+* **No bypass during a PDP outage** (decided by the product owner). In `ContractPolicyCheck` a failing
+  `catalog` decision answers `503`, as a failing contract decision does, instead of hiding the offering.
+  Hidden, every offering named under an external href, a visible one included, would be written without
+  its contract check while the PDP is down. The `503` tells a stored id under an external href from an
+  unknown external one, but only during an outage; that was accepted. A local href never gets that far:
+  reference validation already answered `400`.
 * The policy resource views live in the shared-models modules, next to their carriers, so every module
   that validates a governed reference can render it. Their equivalence to the serving API's
   representation is tested (`ResourceViewEquivalenceTest`, `ServiceSpecificationViewEquivalenceTest`).
@@ -431,5 +441,5 @@ notifications) it passes through.
   `403` confirms that the offering exists.
 * *Reject any governed-type reference under an external href whose id is stored locally.* Rejected:
   that answer differs from an unknown external id's and is itself an oracle.
-* *Answer `503` from the contract check when the `catalog` decision of an external-href offering fails.*
-  Rejected for the same reason: during an outage it tells a stored id from an unknown external one.
+* *Skip the offering when the contract check's `catalog` decision fails, like a denial.* Rejected: it
+  writes an order or quote without its contract check whenever the PDP is down.
