@@ -282,13 +282,19 @@ class ContractPolicyCheckTest {
 	enum CatalogCase {
 		HIDDEN,
 		READABLE,
-		HIDDEN_WITHOUT_REQUEST
+		HIDDEN_WITHOUT_REQUEST,
+		// only an offering under an external href reaches the check unvalidated, so only it is written (AP-9)
+		CATALOG_PDP_FAILURE
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@EnumSource(CatalogCase.class)
 	void readsTheOfferingThroughTheCatalogGate(CatalogCase catalogCase) {
-		realCatalogGate(catalogCase != CatalogCase.READABLE);
+		realCatalogGate(switch (catalogCase) {
+			case READABLE -> AccessDecision.policy(true, PDP_REASON, CATALOG_UID);
+			case HIDDEN, HIDDEN_WITHOUT_REQUEST -> AccessDecision.policy(false, PDP_REASON, CATALOG_UID);
+			case CATALOG_PDP_FAILURE -> AccessDecision.failure(CATALOG_UID, PDP_REASON, false);
+		});
 		carries(OFFERING, OFFERING_ID, CONTRACT_UID, CONTRACT_POLICY);
 		decides(CONTRACT_UID, AccessDecision.policy(false, PDP_REASON, CONTRACT_UID));
 
@@ -296,8 +302,8 @@ class ContractPolicyCheckTest {
 				? check.contractCheckFor(Offering.class, ORDER_TYPE, ORDER_ID, ORDER).apply(List.of(OFFERING_ID))
 				: checkAsConsumer(List.of(OFFERING_ID));
 
-		if (catalogCase == CatalogCase.HIDDEN) {
-			// skipped like an unknown id: a 403 would confirm that the offering exists
+		if (catalogCase == CatalogCase.HIDDEN || catalogCase == CatalogCase.CATALOG_PDP_FAILURE) {
+			// skipped like an unknown id: a 403, or a 503 on a failing catalog decision, would confirm that it exists
 			StepVerifier.create(checked).verifyComplete();
 			verify(decisionCache, never()).decide(eq(CONTRACT_UID), any(), anyString(), anyString(), any(), any());
 		} else {
@@ -306,11 +312,11 @@ class ContractPolicyCheckTest {
 		}
 	}
 
-	/** Builds the check on a real catalog gate over the same mocks, which permits or hides the offering. */
-	private void realCatalogGate(boolean hidden) {
+	/** Builds the check on a real catalog gate over the same mocks, which decides the offering as {@code catalog}. */
+	private void realCatalogGate(AccessDecision catalog) {
 		when(policyResolver.resolve(OFFERING, OFFERING_ID, PolicyScope.CATALOG)).thenReturn(Mono.just(
 				new ResolvedPolicies(Map.of(CATALOG_UID, CATALOG_POLICY), List.of())));
-		decides(CATALOG_UID, AccessDecision.policy(!hidden, PDP_REASON, CATALOG_UID));
+		decides(CATALOG_UID, catalog);
 		when(views.find(Offering.class)).thenReturn(Optional.of(new PolicyResourceView<Offering>() {
 			@Override
 			public Class<Offering> viewedType() {

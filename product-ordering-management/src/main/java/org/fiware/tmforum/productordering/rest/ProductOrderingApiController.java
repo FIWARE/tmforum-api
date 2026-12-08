@@ -63,10 +63,12 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 						IdHelper.toNgsiLd(UUID.randomUUID().toString(), ProductOrder.TYPE_PRODUCT_ORDER)));
 		productOrder.setOrderDate(clock.instant());
 
-		// chained outside getCheckingMono, whose onErrorMap would turn the 403 into a 400
+		// chained outside getOrderCheckingMono, whose onErrorMap would turn the 403 into a 400
 		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(productOrder);
-		return create(getCheckingMono(productOrder).flatMap(checked -> contractCheck.apply(
-						OFFERINGS.offeringIds(productOrder.getProductOrderItem())).thenReturn(checked)),
+		return create(getOrderCheckingMono(productOrder,
+						contractOfferings(OFFERINGS.offeringsToValidate(productOrder.getProductOrderItem())))
+						.flatMap(checked -> contractCheck.apply(
+								OFFERINGS.offeringIds(productOrder.getProductOrderItem())).thenReturn(checked)),
 				ProductOrder.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::created);
@@ -106,8 +108,10 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 		}
 
 		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(productOrder);
-		return patch(id, productOrder, stored -> getCheckingMono(productOrder).flatMap(checked ->
-						contractCheck.apply(OFFERINGS.offeringIdsToDecide(
+		return patch(id, productOrder, stored -> getOrderCheckingMono(productOrder, contractOfferings(
+						OFFERINGS.offeringsToValidate(productOrder.getProductOrderItem(), productOrder.getRelatedParty(),
+								stored.getProductOrderItem(), stored.getRelatedParty())))
+						.flatMap(checked -> contractCheck.apply(OFFERINGS.offeringIdsToDecide(
 								productOrder.getProductOrderItem(), productOrder.getRelatedParty(),
 								stored.getProductOrderItem(), stored.getRelatedParty())).thenReturn(checked)),
 				ProductOrder.class)
@@ -134,9 +138,16 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 				.orElse(ids -> Mono.empty());
 	}
 
-	private Mono<ProductOrder> getCheckingMono(ProductOrder productOrder) {
+	// validated only with the contract check, which skips an offering the caller may not see: unvalidated, a hidden
+	// one would skip it too, where it now answers 400 like an unknown id (AP-9)
+	private List<ReferencedEntity> contractOfferings(List<ReferencedEntity> offerings) {
+		return contractPolicyCheck.isPresent() ? offerings : List.of();
+	}
+
+	private Mono<ProductOrder> getOrderCheckingMono(ProductOrder productOrder, List<ReferencedEntity> contractOfferings) {
 
 		List<List<? extends ReferencedEntity>> references = new ArrayList<>();
+		references.add(contractOfferings);
 		references.add(productOrder.getAgreement());
 		Optional.ofNullable(productOrder.getBillingAccount()).map(List::of).ifPresent(references::add);
 		references.add(productOrder.getChannel());

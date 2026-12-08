@@ -15,22 +15,35 @@ import java.util.stream.Collectors;
 
 /**
  * The product offerings that order or quote items reference, and the ones a write of them must have contract-checked.
- * Items name an offering directly or inline on the product, nested items included; the inline one is not
- * reference-checked, so the contract check must see it.
+ * Items name an offering directly or inline on the product, nested items included. The items' own reference check
+ * covers only the direct one, so with access policies the rest is validated through {@code offeringsToValidate}.
  */
 public record OfferingReferences<I>(Function<I, ? extends ReferencedEntity> offering,
 		Function<I, ProductRefOrValue> product, Function<I, List<I>> children) {
 
 	/** The offering ids of the items and their nested items, in item order; empty for null items. */
 	public List<URI> offeringIds(List<I> items) {
-		List<URI> offeringIds = new ArrayList<>();
-		Optional.ofNullable(items).orElse(List.of()).forEach(item -> {
-			Optional.ofNullable(offering.apply(item)).map(ReferencedEntity::getEntityId).ifPresent(offeringIds::add);
-			Optional.ofNullable(product.apply(item)).map(ProductRefOrValue::getProductOffering)
-					.map(ProductOfferingRef::getEntityId).ifPresent(offeringIds::add);
-			offeringIds.addAll(offeringIds(children.apply(item)));
-		});
-		return offeringIds;
+		return offerings(items, true).stream().map(ReferencedEntity::getEntityId).toList();
+	}
+
+	/**
+	 * The offerings a create decides that its items' reference check does not cover: the inline ones. Validating them
+	 * first makes a hidden one answer like an unknown id instead of skipping the contract check.
+	 */
+	public List<ReferencedEntity> offeringsToValidate(List<I> items) {
+		return offerings(items, false);
+	}
+
+	/**
+	 * As {@link #offeringsToValidate(List)} for a patch: a patch that repoints the order or quote without replacing its
+	 * items has every stored offering decided, so all of them are validated.
+	 */
+	public List<ReferencedEntity> offeringsToValidate(List<I> patchItems, List<RelatedParty> patchParties,
+			List<I> storedItems, List<RelatedParty> storedParties) {
+		if (patchItems != null) {
+			return offeringsToValidate(patchItems);
+		}
+		return repoints(patchParties, storedParties) ? offerings(storedItems, true) : List.of();
 	}
 
 	/**
@@ -42,11 +55,30 @@ public record OfferingReferences<I>(Function<I, ? extends ReferencedEntity> offe
 			List<RelatedParty> storedParties) {
 		List<URI> stored = offeringIds(storedItems);
 		List<URI> resulting = patchItems == null ? stored : offeringIds(patchItems);
-		if (patchParties != null && !partyRoles(patchParties).equals(partyRoles(storedParties))) {
+		if (repoints(patchParties, storedParties)) {
 			return resulting;
 		}
 		Set<URI> present = new HashSet<>(stored);
 		return resulting.stream().filter(id -> !present.contains(id)).toList();
+	}
+
+	// item order, nested items included; references without an id are left out
+	private List<ReferencedEntity> offerings(List<I> items, boolean withDirect) {
+		List<ReferencedEntity> offerings = new ArrayList<>();
+		Optional.ofNullable(items).orElse(List.of()).forEach(item -> {
+			if (withDirect) {
+				Optional.ofNullable(offering.apply(item)).filter(ref -> ref.getEntityId() != null)
+						.ifPresent(offerings::add);
+			}
+			Optional.ofNullable(product.apply(item)).map(ProductRefOrValue::getProductOffering)
+					.filter(ref -> ref.getEntityId() != null).ifPresent(offerings::add);
+			offerings.addAll(offerings(children.apply(item), withDirect));
+		});
+		return offerings;
+	}
+
+	private static boolean repoints(List<RelatedParty> patchParties, List<RelatedParty> storedParties) {
+		return patchParties != null && !partyRoles(patchParties).equals(partyRoles(storedParties));
 	}
 
 	private static Set<PartyRole> partyRoles(List<RelatedParty> parties) {

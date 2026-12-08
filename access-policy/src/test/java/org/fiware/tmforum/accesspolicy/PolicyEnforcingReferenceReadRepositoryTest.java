@@ -21,7 +21,6 @@ import reactor.core.scheduler.Schedulers;
 import reactor.test.StepVerifier;
 
 import java.net.URI;
-import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
@@ -29,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -63,7 +63,8 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 	private static final String DENIED_UID = "urn:policy:denied";
 	private static final String SHARED_UID = "urn:policy:shared";
 	private static final String PATH = "/productOrder";
-	private static final Subject CONSUMER = Subject.of("did:web:consumer", Map.of(), Instant.EPOCH,
+	// unexpired at TestTokens.CLOCK, so a real DecisionCache keeps its verdicts
+	private static final Subject CONSUMER = Subject.of("did:web:consumer", Map.of(), TestTokens.EXPIRY,
 			TestTokens.UNVALIDATED_TOKEN);
 	private static final JsonMapper JSON_MAPPER = JsonMapper.createDefault();
 
@@ -238,6 +239,9 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 		StepVerifier.FirstStep<StoredReference> verifier = StepVerifier.create(callAsConsumer(method, carrierless.id()));
 		(mode == Mode.OBSERVE ? verifier.expectNext(carrierless) : verifier).verifyComplete();
 		verify(entityDecorator, never()).gated(any(), any(), any());
+		// the observe log names the reference, so an operator can tell which one enforce would drop
+		verify(entityDecorator).admits(any(), anyString(), eq(CARRIERLESS_TYPE), eq(URI.create(carrierless.id())),
+				any());
 	}
 
 	@ParameterizedTest
@@ -279,7 +283,7 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 		PolicyDecisionPoint pdp = mock(PolicyDecisionPoint.class);
 		when(pdp.decide(eq(SHARED_UID), any())).thenReturn(Mono.just(AccessDecision.policy(true, "verdict",
 				SHARED_UID)));
-		build(new DecisionCache(properties, pdp, TestCaches.mapBacked(DecisionCache.CACHE_NAME, new HashMap<>()),
+		build(new DecisionCache(properties, pdp, TestCaches.mapBacked(DecisionCache.CACHE_NAME, new ConcurrentHashMap<>()),
 				TestTokens.CLOCK));
 		List<StoredReference> shared = Stream.of("first", "second", "third")
 				.map(PolicyEnforcingReferenceReadRepositoryTest::governed).toList();

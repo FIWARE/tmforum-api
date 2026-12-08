@@ -78,17 +78,27 @@ public class PolicyEnforcingReferenceReadRepository implements ReferenceReadRepo
 
 	private Mono<Boolean> readable(HttpRequest<?> request, StoredReference ref) {
 		Optional<Class<?>> carried = policyCarriers.governedTypeOf(ref.type());
+		Optional<URI> id = parsed(ref.id());
 		if (carried.isEmpty()) {
-			return Mono.just(!isGovernedAnywhere(ref.type()) || admitsUndecidable(request, ref, NO_CARRIER_REASON));
+			return Mono.just(!isGovernedAnywhere(ref.type())
+					|| admitsUndecidable(request, ref, id.orElse(null), NO_CARRIER_REASON));
 		}
-		URI id;
-		try {
-			id = new URI(ref.id());
-		} catch (URISyntaxException e) {
-			return Mono.just(admitsUndecidable(request, ref, UNUSABLE_ID_REASON));
+		if (id.isEmpty()) {
+			return Mono.just(admitsUndecidable(request, ref, null, UNUSABLE_ID_REASON));
 		}
 		// an empty gate is a denial, or an entity gone since the lookup: either way it does not exist for the caller
-		return entityDecorator.gated(request, id, carried.get()).hasElement();
+		return entityDecorator.gated(request, id.get(), carried.get()).hasElement();
+	}
+
+	private static Optional<URI> parsed(String id) {
+		if (id == null) {
+			return Optional.empty();
+		}
+		try {
+			return Optional.of(new URI(id));
+		} catch (URISyntaxException e) {
+			return Optional.empty();
+		}
 	}
 
 	// Set.of rejects a null lookup
@@ -97,10 +107,11 @@ public class PolicyEnforcingReferenceReadRepository implements ReferenceReadRepo
 	}
 
 	// fails closed like an unrenderable entity: enforce drops it, observe admits it with the usual log
-	private boolean admitsUndecidable(HttpRequest<?> request, StoredReference ref, String reason) {
+	// id is null only when the stored id is not a URI; observe mode's INFO line then reads it as absent
+	private boolean admitsUndecidable(HttpRequest<?> request, StoredReference ref, URI id, String reason) {
 		log.debug(UNDECIDABLE_LOG, ref.id(), ref.type(), reason);
 		Subject subject = SubjectResolutionFilter.subjectOf(request).orElse(Subject.ANONYMOUS);
 		return entityDecorator.admits(AccessDecision.entityUnrenderable(reason), request.getMethodName(), ref.type(),
-				null, subject);
+				id, subject);
 	}
 }

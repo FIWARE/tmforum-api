@@ -73,8 +73,9 @@ public class ContractPolicyCheck {
 	/**
 	 * Completes empty when every id's contract policies permit the write, else errors with
 	 * {@link ContractPolicyDeniedException} or {@link PolicyDecisionPointUnavailableException}. Ids not stored as
-	 * {@code entityClass}, or hidden from the caller at {@code catalog}, are skipped. Call on the request thread:
-	 * without a request it reads unfiltered and decides as anonymous.
+	 * {@code entityClass}, or hidden from the caller at {@code catalog} (a failing catalog decision included), are
+	 * skipped. Callers reference-validate every id first, so only one under an external href is skipped and written
+	 * (AP-9). Call on the request thread: without a request it reads unfiltered and decides as anonymous.
 	 */
 	public <T> Function<Collection<URI>, Mono<Void>> contractCheckFor(Class<T> entityClass, String resourceType,
 			URI resourceId, Object tmfResource) {
@@ -87,7 +88,7 @@ public class ContractPolicyCheck {
 			log.warn(NO_REQUEST, resourceType, resourceId);
 		}
 		Subject subject = request.flatMap(SubjectResolutionFilter::subjectOf).orElse(Subject.ANONYMOUS);
-		// the catalog decision is the one reference validation just cached, so the gate costs no PDP call
+		// reference validation of the same request has usually cached the catalog decision; a miss costs a PDP call
 		Function<URI, Mono<T>> read = request.<Function<URI, Mono<T>>>map(
 				r -> id -> entityDecorator.gated(r, id, entityClass))
 				.orElse(id -> delegate.get(id, entityClass));
