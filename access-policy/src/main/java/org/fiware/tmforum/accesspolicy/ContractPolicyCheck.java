@@ -28,8 +28,10 @@ import java.util.stream.Collectors;
 /**
  * Has the PDP decide, at scope {@code contract.negotiation} and action {@code use}, whether the current request may
  * create or patch an order or quote referencing the given entities: their contract policies against the order or quote.
- * Entities are read from the adapter, so one hidden at {@code catalog} is still decided. A contract policy that is not
- * provably subject-only is denied without asking the PDP, even under {@code fail-open}.
+ * Entities are read through the {@code catalog} gate, so one the caller may not read is skipped like an unknown id
+ * instead of confirming its existence with a {@code 403}; a catalog decision the PDP fails answers {@code 503}, as the
+ * contract decision would. A contract policy that is not provably subject-only is
+ * denied without asking the PDP, even under {@code fail-open}.
  */
 @Slf4j
 @Singleton
@@ -49,16 +51,19 @@ public class ContractPolicyCheck {
 	private static final String RESOURCE_SIDE_REASON = "a contract policy must constrain only the subject";
 
 	private final EntityRepository delegate;
+	private final PolicyEnforcingEntityRepository entityDecorator;
 	private final PolicyCarriers policyCarriers;
 	private final PolicyResolver policyResolver;
 	private final PolicyDecider decider;
 	private final PolicyResourceRenderer renderer;
 	private final AccessPolicyProperties properties;
 
-	public ContractPolicyCheck(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
+	public ContractPolicyCheck(@StorageAdapter EntityRepository delegate,
+			PolicyEnforcingEntityRepository entityDecorator, PolicyCarriers policyCarriers,
 			PolicyResolver policyResolver, PolicyDecider decider, PolicyResourceRenderer renderer,
 			AccessPolicyProperties properties) {
 		this.delegate = delegate;
+		this.entityDecorator = entityDecorator;
 		this.policyCarriers = policyCarriers;
 		this.policyResolver = policyResolver;
 		this.decider = decider;
@@ -68,8 +73,11 @@ public class ContractPolicyCheck {
 
 	/**
 	 * Completes empty when every id's contract policies permit the write, else errors with
-	 * {@link ContractPolicyDeniedException} or {@link PolicyDecisionPointUnavailableException}. Ids not stored as
-	 * {@code entityClass} are skipped. Call on the request thread: without a request it decides as anonymous.
+	 * {@link ContractPolicyDeniedException} or {@link PolicyDecisionPointUnavailableException}, the latter also when the
+	 * {@code catalog} decision fails. Ids not stored as {@code entityClass}, or denied to the caller at {@code catalog},
+	 * are skipped. Callers reference-validate every id first, and a governed id is validated as local under any href,
+	 * so no skipped id is written (AP-9). Call on the request thread: without a request it reads unfiltered and decides
+	 * as anonymous.
 	 */
 	public <T> Function<Collection<URI>, Mono<Void>> contractCheckFor(Class<T> entityClass, String resourceType,
 			URI resourceId, Object tmfResource) {
@@ -82,21 +90,20 @@ public class ContractPolicyCheck {
 			log.warn(NO_REQUEST, resourceType, resourceId);
 		}
 		Subject subject = request.flatMap(SubjectResolutionFilter::subjectOf).orElse(Subject.ANONYMOUS);
+		// reference validation of the same request has usually cached the catalog decision; a miss costs a PDP call.
+		// A failing one answers 503 instead of skipping, so a decision expiring between validation and this check
+		// cannot leave the offering unchecked.
+		Function<URI, Mono<T>> read = request.<Function<URI, Mono<T>>>map(
+				r -> id -> entityDecorator.gatedOrUnavailable(r, id, entityClass))
+				.orElse(id -> delegate.get(id, entityClass));
 		// one render per write, shared by every offering's decision, and none when no contract policy is carried
 		Supplier<ValidationRequest.Resource> resource = new RenderOnce(() -> new ValidationRequest.Resource(
 				resourceType, resourceId.toString(), renderer.renderTmf(tmfResource)));
 		return ids -> Mono.defer(() -> {
-			// an id of another type is never stored as entityClass, and reading it could fail rather than come back empty
-			Set<URI> distinct = ids.stream().filter(Objects::nonNull)
-					.filter(id -> policyCarriers.isIdOf(entityClass, id.toString()))
-					.collect(Collectors.toCollection(LinkedHashSet::new));
-			if (distinct.size() > properties.getMaxContractOfferings()) {
-				return Mono.error(new ContractOfferingLimitExceededException(distinct.size(),
-						properties.getMaxContractOfferings()));
-			}
+			Set<URI> distinct = withinLimit(entityClass, ids);
 			// sequential, so the first denial ends the check before another PDP call
 			return Flux.fromIterable(distinct)
-					.concatMap(id -> delegate.get(id, entityClass)
+					.concatMap(id -> read.apply(id)
 							.flatMap(entity -> decider.decideOn(
 									policyResolver.resolve(entity, id, PolicyScope.CONTRACT_NEGOTIATION)
 											.map(resolved -> subjectSideOnly(resolved, id)),
@@ -104,6 +111,27 @@ public class ContractPolicyCheck {
 							.doOnNext(decision -> enforce(decision, id, resourceType, resourceId, subject)))
 					.then();
 		});
+	}
+
+	/**
+	 * Throws {@link ContractOfferingLimitExceededException} when {@code ids} name more than {@code max-contract-offerings}
+	 * distinct {@code entityClass} ids. Synchronous and on the body alone, so callers run it before any read.
+	 */
+	public void refuseExcessOfferings(Class<?> entityClass, Collection<URI> ids) {
+		if (policyCarriers.isGoverned(entityClass)) {
+			withinLimit(entityClass, ids);
+		}
+	}
+
+	private Set<URI> withinLimit(Class<?> entityClass, Collection<URI> ids) {
+		// an id of another type is never stored as entityClass, and reading it could fail rather than come back empty
+		Set<URI> distinct = ids.stream().filter(Objects::nonNull)
+				.filter(id -> policyCarriers.isIdOf(entityClass, id.toString()))
+				.collect(Collectors.toCollection(LinkedHashSet::new));
+		if (distinct.size() > properties.getMaxContractOfferings()) {
+			throw new ContractOfferingLimitExceededException(distinct.size(), properties.getMaxContractOfferings());
+		}
+		return distinct;
 	}
 
 	/**

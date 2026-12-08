@@ -9,6 +9,9 @@ import io.micronaut.http.server.exceptions.ExceptionHandler;
 import lombok.extern.slf4j.Slf4j;
 
 import jakarta.inject.Singleton;
+import org.fiware.tmforum.accesspolicy.ReferenceLimitExceededException;
+
+import java.util.Optional;
 
 @Produces
 @Singleton
@@ -21,6 +24,14 @@ public class TmForumExceptionHandler implements ExceptionHandler<TmForumExceptio
     @Override
     public HttpResponse<ErrorDetails> handle(HttpRequest request, TmForumException exception) {
         log.debug("Got TMForum  Exception:", exception);
+        // a controller's onErrorMap wraps the request's reference limit like a missing reference; answer it as itself
+        Optional<ReferenceLimitExceededException> referenceLimit = referenceLimitCause(exception);
+        if (referenceLimit.isPresent()) {
+            log.info(ReferenceLimitExceededExceptionHandler.LOG_MESSAGE, referenceLimit.get().referenced(),
+                    referenceLimit.get().limit());
+            return handle(request,
+                    new TmForumException(referenceLimit.get().getMessage(), TmForumExceptionReason.INVALID_DATA));
+        }
         return switch (exception.getExceptionReason()) {
             case CONFLICT -> HttpResponse.status(HttpStatus.CONFLICT).body(new ErrorDetails(HttpStatus.CONFLICT.toString(),
                     HttpStatus.CONFLICT.getReason(),
@@ -53,6 +64,15 @@ public class TmForumExceptionHandler implements ExceptionHandler<TmForumExceptio
                     HttpStatus.INTERNAL_SERVER_ERROR.toString(),
                     null));
         };
+    }
+
+    private static Optional<ReferenceLimitExceededException> referenceLimitCause(TmForumException exception) {
+        for (Throwable cause = exception.getCause(); cause != null; cause = cause.getCause()) {
+            if (cause instanceof ReferenceLimitExceededException referenceLimit) {
+                return Optional.of(referenceLimit);
+            }
+        }
+        return Optional.empty();
     }
 
     // controllers wrap the validation failure in their own message; keep the unresolved references visible

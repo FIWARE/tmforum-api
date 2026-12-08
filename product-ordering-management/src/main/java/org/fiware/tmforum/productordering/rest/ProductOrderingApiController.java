@@ -20,18 +20,16 @@ import org.fiware.tmforum.common.rest.AbstractApiController;
 import org.fiware.tmforum.common.validation.ReferenceValidationService;
 import org.fiware.tmforum.common.validation.ReferencedEntity;
 import org.fiware.tmforum.product.PriceAlteration;
+import org.fiware.tmforum.product.OfferingContractCheck;
 import org.fiware.tmforum.product.OfferingReferences;
-import org.fiware.tmforum.product.ProductOffering;
 import org.fiware.tmforum.product.ProductRefOrValue;
 import org.fiware.tmforum.productordering.TMForumMapper;
 import org.fiware.tmforum.productordering.domain.ProductOrder;
 import org.fiware.tmforum.productordering.domain.ProductOrderItem;
 import reactor.core.publisher.Mono;
 
-import java.net.URI;
 import java.time.Clock;
 import java.util.*;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -63,10 +61,11 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 						IdHelper.toNgsiLd(UUID.randomUUID().toString(), ProductOrder.TYPE_PRODUCT_ORDER)));
 		productOrder.setOrderDate(clock.instant());
 
-		// chained outside getCheckingMono, whose onErrorMap would turn the 403 into a 400
-		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(productOrder);
-		return create(getCheckingMono(productOrder).flatMap(checked -> contractCheck.apply(
-						OFFERINGS.offeringIds(productOrder.getProductOrderItem())).thenReturn(checked)),
+		OfferingContractCheck contractCheck = prepareContractCheck(productOrder);
+		return create(getOrderCheckingMono(productOrder,
+						contractCheck.offeringsToValidate(OFFERINGS.offeringsToValidate(productOrder.getProductOrderItem())))
+						.flatMap(checked -> contractCheck.check(
+								OFFERINGS.offeringIds(productOrder.getProductOrderItem())).thenReturn(checked)),
 				ProductOrder.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::created);
@@ -105,9 +104,11 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 			productOrder.setProductOrderItem(null);
 		}
 
-		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(productOrder);
-		return patch(id, productOrder, stored -> getCheckingMono(productOrder).flatMap(checked ->
-						contractCheck.apply(OFFERINGS.offeringIdsToDecide(
+		OfferingContractCheck contractCheck = prepareContractCheck(productOrder);
+		return patch(id, productOrder, stored -> getOrderCheckingMono(productOrder, contractCheck.offeringsToValidate(
+						OFFERINGS.offeringsToValidate(productOrder.getProductOrderItem(), productOrder.getRelatedParty(),
+								stored.getProductOrderItem(), stored.getRelatedParty())))
+						.flatMap(checked -> contractCheck.check(OFFERINGS.offeringIdsToDecide(
 								productOrder.getProductOrderItem(), productOrder.getRelatedParty(),
 								stored.getProductOrderItem(), stored.getRelatedParty())).thenReturn(checked)),
 				ProductOrder.class)
@@ -125,18 +126,15 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 				.map(HttpResponse::ok);
 	}
 
-	// built on the request thread, where the check reads the subject; a denial answers 403 through common's
-	// ContractPolicyDeniedExceptionHandler
-	private Function<Collection<URI>, Mono<Void>> getContractCheck(ProductOrder productOrder) {
-		return contractPolicyCheck
-				.map(check -> check.contractCheckFor(ProductOffering.class, ProductOrder.TYPE_PRODUCT_ORDER,
-						productOrder.getId(), tmForumMapper.map(productOrder)))
-				.orElse(ids -> Mono.empty());
+	private OfferingContractCheck prepareContractCheck(ProductOrder productOrder) {
+		return OfferingContractCheck.prepare(contractPolicyCheck, ProductOrder.TYPE_PRODUCT_ORDER, productOrder.getId(),
+				tmForumMapper.map(productOrder), OFFERINGS.offeringIds(productOrder.getProductOrderItem()));
 	}
 
-	private Mono<ProductOrder> getCheckingMono(ProductOrder productOrder) {
+	private Mono<ProductOrder> getOrderCheckingMono(ProductOrder productOrder, List<ReferencedEntity> contractOfferings) {
 
 		List<List<? extends ReferencedEntity>> references = new ArrayList<>();
+		references.add(contractOfferings);
 		references.add(productOrder.getAgreement());
 		Optional.ofNullable(productOrder.getBillingAccount()).map(List::of).ifPresent(references::add);
 		references.add(productOrder.getChannel());

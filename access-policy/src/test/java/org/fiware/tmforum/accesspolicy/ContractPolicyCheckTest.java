@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
@@ -31,7 +32,9 @@ import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -106,6 +109,7 @@ class ContractPolicyCheckTest {
 	}
 
 	private EntityRepository delegate;
+	private PolicyEnforcingEntityRepository entityDecorator;
 	private PolicyCarriers policyCarriers;
 	private PolicyResolver policyResolver;
 	private DecisionCache decisionCache;
@@ -124,6 +128,10 @@ class ContractPolicyCheckTest {
 		// no view for Offering: rendering the offering instead of the order would end unrenderable
 		views = mock(PolicyResourceViews.class);
 		renderer = spy(new PolicyResourceRenderer(JSON_MAPPER, views));
+		// admits every offering at catalog; the gate's own decisions are covered by realCatalogGate
+		entityDecorator = mock(PolicyEnforcingEntityRepository.class);
+		when(entityDecorator.gatedOrUnavailable(any(), any(), any())).thenAnswer(call -> delegate.get(call.getArgument(1),
+				call.getArgument(2)));
 		check = newCheck(decisionCache);
 		when(policyCarriers.isGoverned(Offering.class)).thenReturn(true);
 		when(policyCarriers.isIdOf(eq(Offering.class), anyString()))
@@ -133,8 +141,8 @@ class ContractPolicyCheckTest {
 	}
 
 	private ContractPolicyCheck newCheck(DecisionCache cache) {
-		return new ContractPolicyCheck(delegate, policyCarriers, policyResolver, new PolicyDecider(cache, properties),
-				renderer, properties);
+		return new ContractPolicyCheck(delegate, entityDecorator, policyCarriers, policyResolver,
+				new PolicyDecider(cache, properties), renderer, properties);
 	}
 
 	private static Map<String, Object> order(URI id) {
@@ -272,13 +280,48 @@ class ContractPolicyCheckTest {
 		verify(renderer, never()).render(any());
 	}
 
-	@Test
-	void anOfferingHiddenAtCatalogIsStillDecided() {
-		when(policyResolver.resolve(OFFERING, OFFERING_ID, PolicyScope.CATALOG)).thenReturn(Mono.just(
-				new ResolvedPolicies(Map.of(CATALOG_UID, CATALOG_POLICY), List.of())));
-		decides(CATALOG_UID, AccessDecision.policy(false, PDP_REASON, CATALOG_UID));
+	/** How the catalog gate answers for the offering, and whether the check runs inside a request. */
+	enum CatalogCase {
+		HIDDEN,
+		READABLE,
+		HIDDEN_WITHOUT_REQUEST,
+		// answers 503 rather than skipping, so no offering goes unchecked during an outage (AP-9)
+		CATALOG_PDP_FAILURE
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(CatalogCase.class)
+	void readsTheOfferingThroughTheCatalogGate(CatalogCase catalogCase) {
+		realCatalogGate(switch (catalogCase) {
+			case READABLE -> AccessDecision.policy(true, PDP_REASON, CATALOG_UID);
+			case HIDDEN, HIDDEN_WITHOUT_REQUEST -> AccessDecision.policy(false, PDP_REASON, CATALOG_UID);
+			case CATALOG_PDP_FAILURE -> AccessDecision.failure(CATALOG_UID, PDP_REASON, false);
+		});
 		carries(OFFERING, OFFERING_ID, CONTRACT_UID, CONTRACT_POLICY);
 		decides(CONTRACT_UID, AccessDecision.policy(false, PDP_REASON, CONTRACT_UID));
+
+		Mono<Void> checked = catalogCase == CatalogCase.HIDDEN_WITHOUT_REQUEST
+				? check.contractCheckFor(Offering.class, ORDER_TYPE, ORDER_ID, ORDER).apply(List.of(OFFERING_ID))
+				: checkAsConsumer(List.of(OFFERING_ID));
+
+		if (catalogCase == CatalogCase.HIDDEN) {
+			// skipped like an unknown id: a 403 would confirm that it exists
+			StepVerifier.create(checked).verifyComplete();
+			verify(decisionCache, never()).decide(eq(CONTRACT_UID), any(), anyString(), anyString(), any(), any());
+		} else if (catalogCase == CatalogCase.CATALOG_PDP_FAILURE) {
+			StepVerifier.create(checked).verifyError(PolicyDecisionPointUnavailableException.class);
+			verify(decisionCache, never()).decide(eq(CONTRACT_UID), any(), anyString(), anyString(), any(), any());
+		} else {
+			StepVerifier.create(checked).verifyErrorSatisfies(error -> assertEquals(CONTRACT_UID,
+					assertInstanceOf(ContractPolicyDeniedException.class, error).policyUid()));
+		}
+	}
+
+	/** Builds the check on a real catalog gate over the same mocks, which decides the offering as {@code catalog}. */
+	private void realCatalogGate(AccessDecision catalog) {
+		when(policyResolver.resolve(OFFERING, OFFERING_ID, PolicyScope.CATALOG)).thenReturn(Mono.just(
+				new ResolvedPolicies(Map.of(CATALOG_UID, CATALOG_POLICY), List.of())));
+		decides(CATALOG_UID, catalog);
 		when(views.find(Offering.class)).thenReturn(Optional.of(new PolicyResourceView<Offering>() {
 			@Override
 			public Class<Offering> viewedType() {
@@ -290,14 +333,10 @@ class ContractPolicyCheckTest {
 				return Map.of("id", entity.id());
 			}
 		}));
-		PolicyEnforcingEntityRepository decorator = new PolicyEnforcingEntityRepository(delegate, policyCarriers,
-				policyResolver, new PolicyDecider(decisionCache, properties), TestCaches.compositionCache(new HashMap<>()), properties, renderer,
-				request -> null);
-
-		StepVerifier.create(asConsumer(() -> decorator.get(OFFERING_ID, Offering.class))).verifyComplete();
-		StepVerifier.create(checkAsConsumer(List.of(OFFERING_ID)))
-				.verifyErrorSatisfies(error -> assertEquals(CONTRACT_UID,
-						assertInstanceOf(ContractPolicyDeniedException.class, error).policyUid()));
+		entityDecorator = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver,
+				new PolicyDecider(decisionCache, properties), TestCaches.compositionCache(new HashMap<>()), properties,
+				renderer, request -> null);
+		check = newCheck(decisionCache);
 	}
 
 	@Test
@@ -393,6 +432,18 @@ class ContractPolicyCheckTest {
 			assertEquals(OFFERING_LIMIT, exceeded.limit());
 		}).verify();
 
+		verifyNoInteractions(delegate, policyResolver, decisionCache);
+	}
+
+	@Test
+	void refusesExcessOfferingsSynchronouslyOnTheBodyAlone() {
+		properties.setMaxContractOfferings(OFFERING_LIMIT);
+		List<URI> ids = List.of(OFFERING_ID, OTHER_OFFERING_ID, URI.create(OFFERING_ID_PREFIX + "offering-3"));
+
+		assertThrows(ContractOfferingLimitExceededException.class,
+				() -> check.refuseExcessOfferings(Offering.class, ids));
+		assertDoesNotThrow(() -> check.refuseExcessOfferings(Offering.class, List.of(OFFERING_ID, OFFERING_ID,
+				OTHER_OFFERING_ID)));
 		verifyNoInteractions(delegate, policyResolver, decisionCache);
 	}
 

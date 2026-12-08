@@ -1,0 +1,12 @@
+redis:
+  uri: redis://localhost:6379
+  caches:
+    # no entities cache: this module reads uncached
+    # access-policy PDP verdicts (DecisionCache); entries also carry min(token exp, decision-ttl)
+    decisions:
+      expire-after-write: ${access-policy.decision-ttl:60s}
+      value-serializer: io.micronaut.jackson.serialize.JacksonObjectSerializer
+    # access-policy composition walk: one node per governed entity read, plus the catalog/category container index (CompositionCache)
+    policy-compositions:
+      expire-after-write: ${access-policy.decision-ttl:60s}
+      value-serializer: io.micronaut.jackson.serialize.JacksonObjectSerializer

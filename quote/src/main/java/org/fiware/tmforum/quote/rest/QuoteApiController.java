@@ -23,10 +23,8 @@ import org.fiware.tmforum.product.*;
 import org.fiware.tmforum.quote.TMForumMapper;
 import reactor.core.publisher.Mono;
 
-import java.net.URI;
 import java.time.Clock;
 import java.util.*;
-import java.util.function.Function;
 
 @Slf4j
 @Controller("${api.quote.basepath:/}")
@@ -62,25 +60,23 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 			throw new TmForumException("Quotes need at least one QuoteItem.", TmForumExceptionReason.INVALID_DATA);
 		}
 
-		// chained outside getCheckingMono, whose onErrorMap would turn the 403 into a 400
-		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(quote);
-		return create(getCheckingMono(quote).flatMap(checked ->
-						contractCheck.apply(OFFERINGS.offeringIds(quote.getQuoteItem())).thenReturn(checked)), Quote.class)
+		OfferingContractCheck contractCheck = prepareContractCheck(quote);
+		return create(getQuoteCheckingMono(quote,
+						contractCheck.offeringsToValidate(OFFERINGS.offeringsToValidate(quote.getQuoteItem())))
+						.flatMap(checked -> contractCheck.check(OFFERINGS.offeringIds(quote.getQuoteItem()))
+								.thenReturn(checked)), Quote.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::created);
 	}
 
-	// built on the request thread, where the check reads the subject; a denial answers 403 through common's
-	// ContractPolicyDeniedExceptionHandler
-	private Function<Collection<URI>, Mono<Void>> getContractCheck(Quote quote) {
-		return contractPolicyCheck
-				.map(check -> check.contractCheckFor(ProductOffering.class, Quote.TYPE_QUOTE, quote.getId(),
-						tmForumMapper.map(quote)))
-				.orElse(ids -> Mono.empty());
+	private OfferingContractCheck prepareContractCheck(Quote quote) {
+		return OfferingContractCheck.prepare(contractPolicyCheck, Quote.TYPE_QUOTE, quote.getId(),
+				tmForumMapper.map(quote), OFFERINGS.offeringIds(quote.getQuoteItem()));
 	}
 
-	private Mono<Quote> getCheckingMono(Quote quote) {
+	private Mono<Quote> getQuoteCheckingMono(Quote quote, List<ReferencedEntity> contractOfferings) {
 		List<List<? extends ReferencedEntity>> references = new ArrayList<>();
+		references.add(contractOfferings);
 		references.add(quote.getAgreement());
 		references.add(quote.getBillingAccount());
 		references.add(quote.getProductOfferingQualification());
@@ -177,8 +173,11 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 			quote.setQuoteItem(null);
 		}
 
-		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(quote);
-		return patch(id, quote, stored -> getCheckingMono(quote).flatMap(checked -> contractCheck.apply(
+		OfferingContractCheck contractCheck = prepareContractCheck(quote);
+		return patch(id, quote, stored -> getQuoteCheckingMono(quote, contractCheck.offeringsToValidate(
+						OFFERINGS.offeringsToValidate(quote.getQuoteItem(), quote.getRelatedParty(), stored.getQuoteItem(),
+								stored.getRelatedParty())))
+						.flatMap(checked -> contractCheck.check(
 						OFFERINGS.offeringIdsToDecide(quote.getQuoteItem(), quote.getRelatedParty(),
 								stored.getQuoteItem(), stored.getRelatedParty())).thenReturn(checked)),
 				Quote.class)

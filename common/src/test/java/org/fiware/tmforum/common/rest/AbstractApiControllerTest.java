@@ -1,5 +1,6 @@
 package org.fiware.tmforum.common.rest;
 
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
@@ -29,16 +30,19 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.InOrder;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.net.URI;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
@@ -280,6 +284,79 @@ class AbstractApiControllerTest {
 		assertEquals(TmForumExceptionReason.NOT_FOUND, error.getExceptionReason());
 		assertFalse(checked.get(), "The checking mono must not run for an unreadable entity.");
 		verify(publisher, never()).updateWithEvent(any(), any(), any());
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("providePatchOverloads")
+	public void patchChecksInTheRequestContextAfterAnOffThreadRead(String overload, boolean withStored) {
+		EntityRepository repository = mock(EntityRepository.class);
+		EntityEventPublisher publisher = mock(EntityEventPublisher.class);
+		TestController controller = controllerWithPublisher(repository, publisher);
+		MyPojo patch = new MyPojo(PATCH_ID);
+		when(repository.get(PATCH_URI, MyPojo.class))
+				.thenReturn(Mono.just(new MyPojo(PATCH_ID)).publishOn(Schedulers.boundedElastic()));
+		when(publisher.updateWithEvent(PATCH_ID, patch, MyPojo.class)).thenReturn(Mono.just(patch));
+		AtomicBoolean requestWhenBuilt = new AtomicBoolean(!withStored);
+		AtomicBoolean requestWhenSubscribed = new AtomicBoolean();
+		Mono<Object> checkingMono = Mono.fromCallable(() -> {
+			requestWhenSubscribed.set(ServerRequestContext.currentRequest().isPresent());
+			return patch;
+		});
+
+		// built in the request, blocked outside it: only the propagation can carry the request into the check
+		Mono<MyPojo> patched = ServerRequestContext.with(HttpRequest.PATCH("/resource", patch),
+				(Supplier<Mono<MyPojo>>) () -> withStored
+						? controller.patch(PATCH_ID, patch, stored -> {
+					requestWhenBuilt.set(ServerRequestContext.currentRequest().isPresent());
+					return checkingMono;
+				}, MyPojo.class)
+						: controller.patch(PATCH_ID, patch, checkingMono, MyPojo.class));
+		patched.block();
+
+		assertTrue(requestWhenBuilt.get(), "The checking function must see the request.");
+		assertTrue(requestWhenSubscribed.get(), "The check must be subscribed with the request.");
+	}
+
+	private static Stream<Arguments> providePatchOverloads() {
+		return Stream.of(
+				Arguments.of("Mono check", false),
+				Arguments.of("Function check", true));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("provideWritesEnteredOffThread")
+	public void inRequestContextRestoresTheRequestForAWriteEnteredOffThread(String write,
+			BiFunction<TestController, Mono<MyPojo>, Mono<MyPojo>> enter) {
+		EntityRepository repository = mock(EntityRepository.class);
+		EntityEventPublisher publisher = mock(EntityEventPublisher.class);
+		TestController controller = controllerWithPublisher(repository, publisher);
+		MyPojo entity = new MyPojo(PATCH_ID);
+		when(repository.get(PATCH_URI, MyPojo.class)).thenReturn(Mono.just(entity));
+		when(publisher.createWithEvent(entity)).thenReturn(Mono.empty());
+		when(publisher.updateWithEvent(eq(PATCH_ID), any(MyPojo.class), eq(MyPojo.class))).thenReturn(Mono.just(entity));
+		AtomicBoolean requestWhenChecked = new AtomicBoolean();
+		Mono<MyPojo> checkingMono = Mono.fromCallable(() -> {
+			requestWhenChecked.set(ServerRequestContext.currentRequest().isPresent());
+			return entity;
+		});
+		PropagatedContext captured = ServerRequestContext.with(HttpRequest.POST("/resource", entity),
+				(Supplier<PropagatedContext>) PropagatedContext::getOrEmpty);
+
+		Mono.just(entity)
+				.publishOn(Schedulers.boundedElastic())
+				.flatMap(e -> controller.inRequestContext(captured, () -> enter.apply(controller, checkingMono)))
+				.block();
+
+		assertTrue(requestWhenChecked.get(), "The check must see the request restored by inRequestContext.");
+	}
+
+	private static Stream<Arguments> provideWritesEnteredOffThread() {
+		return Stream.of(
+				Arguments.of("create", (BiFunction<TestController, Mono<MyPojo>, Mono<MyPojo>>)
+						(controller, check) -> controller.create(check, MyPojo.class)),
+				Arguments.of("patch", (BiFunction<TestController, Mono<MyPojo>, Mono<MyPojo>>)
+						(controller, check) -> controller.patch(PATCH_ID, new MyPojo(PATCH_ID), check,
+								MyPojo.class)));
 	}
 
 	@ParameterizedTest

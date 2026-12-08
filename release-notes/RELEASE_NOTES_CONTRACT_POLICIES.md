@@ -7,8 +7,10 @@ With `access-policy.enabled: true`, `POST` of `/productOrder` and `/quote` asks 
 reference (`productOffering`, or inline as `product.productOffering`, nested items included). `PATCH`
 asks only about offerings the patch adds to the stored order or quote, or about all of them when the
 patch changes `relatedParty`. The decision is for the caller (the token's subject), not for the
-party the order names as customer. The check runs even when the
-caller cannot see the offering at `catalog`. Reads are unchanged. With the feature off, nothing
+party the order names as customer. An offering the caller cannot see at `catalog` is not
+contract-checked: reference validation treats it as unknown (`400`), see
+[DECISIONS.md AP-9](../doc/access-policies/DECISIONS.md#ap-9--hide-references-the-subject-may-not-read).
+Reads are unchanged. With the feature off, nothing
 changes. Design: [ARCHITECTURE.md § Writes: ordering and quoting](../doc/access-policies/ARCHITECTURE.md#writes-ordering-and-quoting).
 
 ## New responses
@@ -54,10 +56,8 @@ item field or any operand the API cannot prove subject-side is denied without a 
 
 ## Known gaps
 
-* The `403` confirms that a hidden offering exists, as reference validation's `400` already does, and
-  names its contract policy uid. A later change is planned to close both; see
-  [TICKETS.md § AP-17](../doc/access-policies/TICKETS.md#ap-17--close-the-reference-port-existence-oracle).
-  Until then, use opaque policy uids if your uids name confidential providers or product lines.
+* The `403` names the offering's contract policy uid. It is only answered for an offering the caller
+  can see at `catalog`, so it confirms nothing a `GET` would not.
 * An item that reaches an offering only through another reference (a `productOfferingPrice`, a
   `quoteItem`, a `productOfferingQualificationItem`, a `productSpecification`, an existing
   `product.id`) and names no `productOffering` is not contract-checked. The `403` therefore only

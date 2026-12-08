@@ -179,7 +179,8 @@ public class ReferenceValidationService {
                     ? skipExternal(entityId)
                     : count(scope, Resolution.MISSING);
         }
-        // a local entity with that id must not be smuggled in under another type or version, not even as external
+        // a local entity with that id must not be smuggled in under another type or version, not even as external;
+        // with access policies enforced, a governed id is classified local, so a hidden one is missing above (AP-9)
         if (!ref.getReferencedTypes().contains(stored.type())) {
             return count(scope, Resolution.MISSING);
         }

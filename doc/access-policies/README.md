@@ -67,8 +67,11 @@ APIs behave exactly as they did before. With the feature on, a `GET` of a restri
 list omits it and still returns a full page, with `X-Total-Count`, the `Link` relations and the `206` status
 describing only what the caller may see (see `access-policy.total-count` in
 [ARCHITECTURE.md § Configuration](./ARCHITECTURE.md#configuration)), and a `ProductOrder` or `Quote` referencing an
-offering whose contract policy does not permit the caller is refused with `403` before anything is written,
-whether or not the caller may see that offering.
+offering whose contract policy does not permit the caller is refused with `403` before anything is written. A
+product offering, product specification, catalog, category or service specification the caller may not see is
+treated as unknown wherever it is referenced, under any `href`: a `POST` or `PATCH` that references it answers
+the same `400` as an unknown id. While the PDP is unreachable (and `fail-open` is `false`), every such reference
+answers that `400` too, so writes referencing governed entities fail until the PDP is back.
 
 ## Prerequisites outside this project
 
@@ -87,6 +90,10 @@ whether or not the caller may see that offering.
   header: without it the startup fails, or, if the broker ignores the header, every offering and
   category in a catalog answers `404`, also under `fail-open: true`. See
   [ARCHITECTURE.md § Defaults and failure modes](./ARCHITECTURE.md#defaults-and-failure-modes).
+* **Governed entities of another deployment are not referenceable unvalidated.** In `enforce`, a
+  reference whose id names a governed type is validated as local even under an href on a
+  `references.external-hosts` host, so it answers `400` unless the entity exists here and the caller
+  may read it. See [DECISIONS.md AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read).
 * **Restrict who may write catalogs and categories.** A catalog or category passes its
   `accessPolicy` to every entity it lists, whoever owns that entity, and this project does not
   authorize writes: neither the API nor its PDP calls check who may `POST` or `PATCH` a `/catalog`

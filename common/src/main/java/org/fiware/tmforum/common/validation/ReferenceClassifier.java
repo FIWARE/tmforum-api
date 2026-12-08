@@ -1,7 +1,10 @@
 package org.fiware.tmforum.common.validation;
 
+import io.micronaut.core.annotation.Nullable;
+import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
+import org.fiware.tmforum.accesspolicy.GovernedExternalReferences;
 import org.fiware.tmforum.common.configuration.GeneralProperties;
 import org.fiware.tmforum.common.configuration.ReferenceProperties;
 
@@ -16,7 +19,8 @@ import java.util.stream.Collectors;
  * Classifies references as local or external, based on an operator-configured allow-list. A reference is external
  * when its href is absolute and names a host of {@code references.external-hosts} that is not one of this
  * deployment's own ({@code general.serverHost}, {@code references.local-hosts}); otherwise it is local. The href is
- * client-supplied, so an unconfigured deployment classifies everything as local and validates it.
+ * client-supplied, so an unconfigured deployment classifies everything as local and validates it. With access policies
+ * enforced, an id of a governed type is local under any href, so a hidden entity cannot be skipped as external (AP-9).
  */
 @Slf4j
 @Singleton
@@ -25,11 +29,21 @@ public class ReferenceClassifier {
 	private final GeneralProperties generalProperties;
 	private final Set<String> localHosts;
 	private final Set<String> externalHosts;
+	// present only with access-policy.enabled
+	@Nullable
+	private final GovernedExternalReferences governedExternalReferences;
 	// last seen general.serverHost and its parsed host, so a bad value is parsed and warned about once
 	private volatile ParsedServerHost parsedServerHost;
 
 	public ReferenceClassifier(ReferenceProperties referenceProperties, GeneralProperties generalProperties) {
+		this(referenceProperties, generalProperties, null);
+	}
+
+	@Inject
+	public ReferenceClassifier(ReferenceProperties referenceProperties, GeneralProperties generalProperties,
+			@Nullable GovernedExternalReferences governedExternalReferences) {
 		this.generalProperties = generalProperties;
+		this.governedExternalReferences = governedExternalReferences;
 		this.localHosts = normalize(referenceProperties.getLocalHosts());
 		this.externalHosts = normalize(referenceProperties.getExternalHosts());
 		logConfiguration();
@@ -47,6 +61,9 @@ public class ReferenceClassifier {
 		}
 		String normalizedHost = host.toLowerCase(Locale.ROOT);
 		if (isLocalHost(normalizedHost) || !externalHosts.contains(normalizedHost)) {
+			return ReferenceScope.LOCAL;
+		}
+		if (governedExternalReferences != null && governedExternalReferences.validatesLocally(ref.getEntityId(), href)) {
 			return ReferenceScope.LOCAL;
 		}
 		return ReferenceScope.EXTERNAL;

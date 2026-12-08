@@ -170,7 +170,9 @@ general:
 A reference whose `href` names one of the hosts in `references.external-hosts` (`REFERENCES_EXTERNAL_HOSTS`) is
 external and is not validated against local storage. The list is empty by default, so every reference is validated.
 This deployment's own hosts (`general.serverHost`, `references.local-hosts`/`REFERENCES_LOCAL_HOSTS`) stay local
-even when they are listed. See [common/README.md](common/README.md#local-and-external-references).
+even when they are listed. With access policies enforced, a reference whose id names a governed type is validated
+locally under any `href` ([AP-9](doc/access-policies/DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)).
+See [common/README.md](common/README.md#local-and-external-references).
 
 ## Extension with @schemaLocation
 

@@ -13,6 +13,7 @@ Short records of the decisions behind the design: context, decision, consequence
 | [AP-6](#ap-6--optional-default-allow-and-every-decision-the-paps) | Optional, default allow, and every decision the PAP's | Proposed (amended by AP-09) |
 | [AP-7](#ap-7--validate-tokens-with-nimbus-jose-jwt-not-micronaut-security) | Validate tokens with `nimbus-jose-jwt`, not `micronaut-security` | Accepted |
 | [AP-8](#ap-8--a-write-is-gated-by-the-read-before-it) | A write is gated by the read before it | Accepted |
+| [AP-9](#ap-9--hide-references-the-subject-may-not-read) | Hide references the subject may not read | Accepted |
 
 ---
 
@@ -113,8 +114,10 @@ storage port.
   set. A decorator returns a `PagedResult` that is already the caller's view, so every one of those
   follows without modification. A response filter would leave them describing a collection the
   caller cannot see, and would have to reach back and rewrite state an earlier stage computed.
-* **One seam covers everything.** `get`, `findEntities`, `findEntitiesPolymorphic`, and reads from
-  `ReferenceValidationService` — all of them. No controller changes for reads.
+* **One seam covers every entity read.** `get`, `findEntities` and `findEntitiesPolymorphic`. No
+  controller changes for reads. Reference validation reads through a second port,
+  `ReferenceReadRepository`, which this decorator does not see; it is covered by its own decorator
+  ([AP-9](#ap-9--hide-references-the-subject-may-not-read)).
 * **Page refill is possible at all.** The decorator can ask the delegate for more entities to fill a
   page; a filter over a finished response cannot.
 * Cost: the decorator needs the request to find the subject. `ServerRequestContext.currentRequest()`
@@ -208,9 +211,9 @@ uid.
 * Probing ids yields nothing, and the answer matches the Dataspace Protocol side, where a filtered
   asset is simply absent from the catalog.
 * A caller refused an order or quote learns which policy refused it, so it can find out which
-  credential to obtain. The `403` is answered even when the caller cannot see the offering, so it
-  confirms that the offering exists, as reference validation's `400` already does.
-  [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) is planned to close both.
+  credential to obtain. Reference validation runs first and hides an offering the caller cannot see
+  ([AP-9](#ap-9--hide-references-the-subject-may-not-read)), so the `403` is only reachable for an
+  offering the caller can see and confirms nothing new.
 * Cost: an operator debugging a `404` needs the audit log, because the response deliberately does not
   say. That is what [UC-11](./USE_CASES.md#uc-11--a-denied-access-is-auditable) is for.
 
@@ -350,3 +353,93 @@ class its `retrieve`/`patch` uses. The gate *is* that read, so the PDP sees acti
   decorator on both backends, so the gate would never run.
 * *Send action `update`/`delete` to the PDP* (ARCHITECTURE "[Actions](./ARCHITECTURE.md#the-decision-model)").
   Deferred: it needs a write-aware decorator API, and policies would need write rules authored for them.
+
+---
+
+## AP-9 — Hide references the subject may not read
+
+**Context.** [D2](./TICKETS.md#blocking-design-corrections): `ReferenceValidationService` reads through
+[`ReferenceReadRepository`](../../storage-api/src/main/java/org/fiware/tmforum/storage/ReferenceReadRepository.java),
+a second port that the [AP-3](#ap-3--enforce-at-the-storage-port) decorator never sees. Referencing a
+hidden entity answered success where an unknown id answered `400`, an existence oracle over every
+restricted id, and a pinned reference leaked the hidden entity's current version label. Ticket
+[AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) offered two options: decorate the
+port, or document the oracle as a limitation.
+
+**Decision.** Option 1. `PolicyEnforcingReferenceReadRepository`, a `@Primary` decorator of
+`ReferenceReadRepository` injecting the `@StorageAdapter` bean, drops every reference the request's
+subject may not read, so a hidden entity resolves exactly like an unknown id. It reuses the gate of
+`PolicyEnforcingEntityRepository.get` (same cache, same exemptions, same `observe` mode) and keys it on
+the stored type, not on the type the reference claims. Without a request (migration, outbox,
+notifications) it passes through.
+
+**Consequences.**
+* The oracle and the version label are closed. A reference pinned to a hidden target reads "does
+  not exist", like one to a nonexistent entity.
+* The `tmforum.references` metric now counts a hidden reference as unresolved.
+* Cost: one port call plus, per governed reference, one entity read (and composition reads on a cache
+  miss) and one cached decision. Validation is no longer a single query on PostgreSQL. The reference
+  lookups of one request may name at most `max-references` ids in total (distinct within each list,
+  summed over all of them); the lookup that passes it answers `400` before it reads, so one body cannot
+  turn into an unbounded number of reads and PDP calls. The count depends on the request alone and opens
+  no oracle. `max-contract-offerings` is checked on the body when the order or quote handler is entered,
+  before any reference is read.
+* A PDP outage in `enforce` reads as a missing reference (`400`), like `get`'s `404`, and each governed
+  reference costs its own failing PDP call. A `503` is not answered, because it would separate an
+  existing governed id from an unknown one during the outage. With the default `fail-open: false`, every
+  write referencing a governed entity therefore fails with that `400` while the PDP is down; before this
+  decision such writes succeeded. The `WARN` log of the failing PDP call names the policy.
+* Timing is not hidden. A hidden reference costs an entity read and, on a cache miss, a PDP call, while
+  an unknown id costs neither, so latency can still tell them apart. `get`'s `404` has the same channel
+  ([AP-5](#ap-5--a-denied-read-answers-404-a-denied-order-answers-403)).
+* A `PATCH` that revalidates an order still naming an offering the patcher can no longer see now fails
+  with `400`. This holds because `AbstractApiController.patch` runs its check under the request's
+  `PropagatedContext`, and the handlers that enter `create`/`patch` after an async step wrap the call
+  in `inRequestContext` with the context captured at handler entry. Without a request the decorator
+  passes through, so a request-driven lookup that loses the context would reopen the oracle.
+* A module without a governed type's carrier cannot decide that type, so it drops such references
+  under `enforce` (`400`, as for an unknown id), even permitted ones. Free-typed refs (`@referredType`)
+  make this reachable, so every module whose refs may name a governed type depends on the carrier's
+  shared-models module: document-management, service-catalog, service-inventory and
+  service-order-management depend on `product-shared-models` for `ProductSpecification`
+  (`entitySpecRelationship`). The fail-closed branch stays as a safety net for a future type.
+* [AP-16](./TICKETS.md#ap-16--the-contract-policy-check-on-order-and-quote-creation)'s premise that
+  creating an order or quote never evaluates catalog (it read the offering through the delegate, so an
+  invisible offering still resolved) is superseded: catalog is evaluated once per (policy, subject)
+  during reference validation, and a catalog-hidden offering under a local href answers `400` before
+  the contract check.
+* Inline offerings (`…[].product.productOffering`) are reference-validated on order and quote writes
+  when access policies are enabled, like direct ones. An order or quote naming an unknown inline
+  offering used to be created and is now rejected with `400`. This is what keeps a hidden inline
+  offering from skipping the contract check.
+* **No external-href bypass** (decided by the product owner). In `enforce`, a reference whose id names
+  a governed type (`GovernedEntityTypes.ALL` plus `additional-governed-types`) is validated as local
+  under any href, a `references.external-hosts` one included (`ReferenceClassifier` through
+  `GovernedExternalReferences`). A hidden or unknown id there answers the same `400` and counts
+  `local/unresolved`; a visible one resolves, keeps the type and version guard and is contract-checked
+  (`403` on a denial). The decision depends on the body alone, so it opens no oracle. The cost: a
+  reference to another deployment's entity of a governed type, named by its NGSI-LD id under that
+  deployment's href, is no longer accepted unvalidated. `observe` keeps the external classification and
+  logs `Observe mode skips the external reference …` at `INFO`.
+* A `catalog` decision that fails in `ContractPolicyCheck` answers `503`, as a failing contract
+  decision does, instead of hiding the offering (decided by the product owner). Reference validation
+  has usually answered `400` for that offering already; the `503` covers a decision that expired
+  between the two.
+* The policy resource views live in the shared-models modules, next to their carriers, so every module
+  that validates a governed reference can render it. Their equivalence to the serving API's
+  representation is tested (`ResourceViewEquivalenceTest`, `ServiceSpecificationViewEquivalenceTest`).
+
+**Alternatives.**
+* *Option 2: leave the port undecorated and document the oracle.* Rejected: it reduces the `404` of
+  [AP-5](#ap-5--a-denied-read-answers-404-a-denied-order-answers-403) to a visibility nicety against
+  any caller that can POST a referencing entity.
+* *Skip a hidden offering under an external href like an unknown external id.* Rejected by the product
+  owner: an order or quote could be written for an offering the caller may neither see nor contract for.
+* *Enforce the contract policy on a hidden offering under an external href* (`403`). Rejected: the
+  `403` confirms that the offering exists.
+* *Reject any governed-type reference under an external href whose id is stored locally.* Rejected:
+  that answer differs from an unknown external id's and is itself an oracle.
+* *Reject every governed-type reference under an external href, behind a flag.* Not taken: validating
+  it as local closes the bypass as well and still accepts a visible one; a flag would reopen it.
+* *Skip the offering when the contract check's `catalog` decision fails, like a denial.* Rejected: it
+  writes an order or quote without its contract check whenever the PDP is down.

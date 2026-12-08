@@ -102,6 +102,17 @@ asking the delegate for more, and returns a `PagedResult` whose `items` and `tot
 the caller's view. Everything above it — the request attributes, the headers, the status — then
 follows without modification.
 
+**Reference validation is a second port.** `ReferenceValidationService` reads through
+[`ReferenceReadRepository`](../../storage-api/src/main/java/org/fiware/tmforum/storage/ReferenceReadRepository.java),
+which the entity decorator does not see. `PolicyEnforcingReferenceReadRepository` decorates it: every
+reference to a governed entity goes through the same gate as `get`, keyed on the stored type, and one
+the subject may not read is dropped, so it resolves like an unknown id, version label included. Without
+a request (migration, outbox, notifications) the lookup passes through unfiltered. A controller handler
+that enters `create` or `patch` after an async step (a storage read, an attachment upload) must
+therefore capture `PropagatedContext.getOrEmpty()` at handler entry and wrap that call in
+`AbstractApiController.inRequestContext`. Otherwise its references are validated without a decision.
+See [AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read).
+
 It also keeps the feature honest about [C1](./ANALYSIS.md#constraints-that-shape-any-solution): the
 decorator is one `@Requires`-gated bean. Off, it does not exist, and the active `@StorageAdapter` bean
 is injected directly as it is today.
@@ -320,7 +331,7 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
   CompositionCache.java                cache `policy-compositions`: one walked node per composed entity id, plus the
                                               container index and its stamp; single-flight, generation guard
   PolicyResourceView.java              SPI: viewedType() + view(entity), the TMF object GET returns; implemented in
-                                              the API module serving the type
+                                              the shared-models module holding the type's carrier
   PolicyResourceViews.java             registry of the view beans, same subclass lookup as PolicyCarriers
   PolicyResourceRenderer.java          view + the HTTP codec's JsonMapper -> Map, outside the request's `fields`
   PolicyDecisionPoint.java             @Client-backed, reactive, @Cacheable
@@ -329,8 +340,23 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
                                               Source source); Source POLICY | PDP_FAILURE | UNREADABLE_POLICY |
                                               ENTITY_UNRENDERABLE | DEFAULT
   PolicyEnforcingEntityRepository.java @Primary decorator of EntityRepository
+  PolicyEnforcingReferenceReadRepository.java
+                                       @Primary decorator of ReferenceReadRepository: drops references the
+                                              subject may not read, through the `get` gate (AP-9)
+  GovernedEntityTypes.java             literal set of every governed NGSI-LD type, so a module without a carrier
+                                              still knows a type is governed and drops references to it
+  GovernedEntityTypesGuard.java        fails the boot when a registered carrier names a type missing from
+                                              GovernedEntityTypes.ALL and additional-governed-types
+  GovernedExternalReferences.java      in enforce, has a governed-type reference under an external href
+                                              validated as local (AP-9)
   AccessAuditPublisher.java            one record per decision, best-effort
 ```
+
+Adding a governed type takes three changes: in its shared-models module, the `PolicyCarrier` and a
+`PolicyResourceView` next to it (`PolicyViewCoverageTest` fails the build otherwise); in `access-policy`,
+an entry for its NGSI-LD type in `GovernedEntityTypes.ALL` (`GovernedEntityTypesGuard` fails the boot of
+an enabled deployment otherwise, and `GovernedEntityTypesContextTest` in `all-in-one` fails the build).
+A third-party carrier lists its types in `additional-governed-types` instead.
 
 ### `PolicyEnforcingEntityRepository`
 
@@ -436,8 +462,10 @@ the token and forwards two things, extracting nothing from either:
 
 * **`resource.entity`** is the governed entity whole, in its TMF representation: field for field the
   body `GET /<resource>/{id}` returns without `fields` (TMF names such as `@referredType` and
-  `@schemaLocation`, extension fields as top-level keys). The API module serving the type renders it
-  through a `PolicyResourceView`, which returns the VO the controller's `retrieve` returns, and the
+  `@schemaLocation`, extension fields as top-level keys). The shared-models module holding the type's
+  carrier renders it through a `PolicyResourceView`, so every module that carries the type can decide it.
+  The view returns the VO the serving controller's `retrieve` returns (an equivalence test in the serving
+  module keeps the two equal), and the
   HTTP codec's `JsonMapper` turns that into the map. The render runs outside the request context, so
   the caller's `?fields=` never cuts what the policy sees (the response itself is still cut). The API
   picks, drops and resolves no field: `relatedParty`, the catalog and the categories are read by the
@@ -592,9 +620,15 @@ The read path needs no controller change. The write path does, and that asymmetr
 `POST` and `PATCH` of `/productOrder` and `/quote` reference an offering by id. The check belongs
 where the reference is already resolved — the create and patch paths of `product-ordering-management`
 and `quote`, which run referential integrity through `ReferenceValidationService`. The module loads
-the referenced offering (through the **delegate**, so an invisible offering still resolves), evaluates
-its contract policy at `contract.negotiation`, and fails the write with `403` before anything is
-written. No order in an intermediate state is left behind.
+the referenced offering through the `catalog` gate, evaluates its contract policy at
+`contract.negotiation`, and fails the write with `403` before anything is written. No order in an
+intermediate state is left behind. Reference validation runs first and drops an offering the caller
+may not read ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)), so a
+catalog-hidden offering answers `400` before the contract check, under any href, and catalog is
+evaluated once per (policy, subject) on the way. The check skips an offering its gated read does not
+return, like an unknown one, but a `catalog` decision that gets no verdict answers `503`: skipping it
+would write the order unchecked while the PDP is down. More than `max-contract-offerings` distinct
+offerings in the body answer `400` when the handler is entered, before any reference is read.
 
 Only `product-ordering-management` and `quote` run the check; no other API module is involved. The
 decision loop is `ContractPolicyCheck` in `access-policy`, which both controllers call after
@@ -621,12 +655,18 @@ without a request, it decides as the anonymous subject, so a lost request contex
   `fail-open: true`, as `UNREADABLE_POLICY`; a `WARN` names its uid and offering.
 * **Both offering paths count.** An item references its offering either directly
   (`productOrderItem[].productOffering`, `quoteItem[].productOffering`) or inline on the product
-  (`…[].product.productOffering`). Nested `productOrderItem`s and `quoteItem`s are walked. An unknown
-  offering referenced directly is still the `400` of reference validation, answered before any PDP
-  call; an unknown inline offering is not reference-checked and is skipped, as before. An inline id
-  that is not a `product-offering` URN is skipped without a storage read. More than
-  `max-contract-offerings` distinct offerings answer `400` before any read, so a body full of
-  fabricated ids cannot cost one storage read each.
+  (`…[].product.productOffering`). Nested `productOrderItem`s and `quoteItem`s are walked. With the
+  feature on, inline offerings are reference-validated like direct ones
+  (`OfferingReferences.offeringsToValidate`), so an unknown offering on either path, or one the caller
+  may not read, is the `400` of reference validation, answered before any contract-policy PDP call. A
+  patch validates the inline offerings of the items it sends; one that repoints the order or quote
+  without sending items validates every stored offering. An inline id that is not an absolute URI, or
+  that names a stored entity of another type, is the same `400`. Only an id accepted as external
+  (in `enforce` never a `product-offering` id) reaches the contract check without being stored, and
+  an id there that is not a `product-offering` URN is skipped without a storage read. More than
+  `max-contract-offerings` distinct offerings answer `400` before any contract-policy read. Reference
+  validation runs first: fabricated ids cost its one bulk lookup, and each stored governed offering
+  one gated read.
   An item that reaches an offering only through another reference (`itemPrice[].productOfferingPrice`,
   `quoteItem`, `productOfferingQualificationItem`, `product.productSpecification`, an existing
   `product.id`) and names no `productOffering` is not checked.
@@ -671,12 +711,18 @@ without a request, it decides as the anonymous subject, so a lost request contex
   requiring the customer party to resolve to `subject.identity()`) needs a party-to-identity
   mapping this project does not have; until then, a provider whose fulfilment acts on the customer
   party must not treat that party as contract-checked.
-* **The existence oracle stays open.** The `403` names the offering, and the uid of its contract
-  policy, even when the offering is invisible at `catalog`. Reference validation already exposes the
-  offering's existence (`400` vs. success);
-  [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) is planned to close both;
-  until then, the policy uid is the one extra piece: a deployment whose uids name confidential
-  providers or product lines should use opaque uids.
+* **No existence oracle.** The `403` names the offering and the uid of its contract policy, but it is
+  only reachable for an offering the caller can see at `catalog`: reference validation and the check's
+  own read both hide any other ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)).
+* **No bypass under an external href.** In `enforce`, a reference whose id names a governed type is
+  validated as local under any href, a `references.external-hosts` one included, so an offering the
+  caller cannot see at `catalog` answers the same `400` as an unknown id, and a visible one is
+  contract-checked ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)). The cost:
+  another deployment's offering, named by its NGSI-LD id under that deployment's href, must exist
+  locally and be readable.
+* **No bypass during a PDP outage.** The check's own `catalog` decision does not hide an offering when
+  it fails: the write answers `503` and nothing is written. Reference validation has usually answered
+  `400` already; the `503` covers a decision that expires in between.
 
 ## Bypass: no caller is exempted locally
 
@@ -807,6 +853,8 @@ stop constant rebuilds: past the limit every contained offering and category is 
 | `max-window` | `1000` | the largest page one storage call asks for. Orion-LD and Scorpio reject a `limit` above 1000, so keep it at or below that on a broker; PostgreSQL has no cap and can take more. Never applied below the client's `limit` |
 | `mode` | `enforce` | `observe` asks the PDP as `enforce` does for reads by id and for the contract check of an order or quote. For a list it asks only over the one page it returns (see [Scan budget and load bound](#scan-budget-and-load-bound-enforce-mode)). It logs each would-be drop or refused write at `INFO`, and filters and refuses nothing. Use it to measure a policy's impact before it bites |
 | `max-container-scan` | `5000` | the most catalogs and categories the container index may scan. More fail the index load, and every offering and category in a container is then denied (`404`), also under `fail-open: true`; the `ERROR` log names this property. Lower it where many containers meet frequent container writes. Raising it? Raise `micronaut.caches.policy-compositions.maximumSize` (in-memory profiles) above the number of catalogs plus categories, with room for the other governed entities, and `index-load-timeout` with it |
+| `max-references` | `1000` | the most ids the reference lookups of one request may name, summed over its reference lists (distinct within each); each governed one costs a storage read and possibly a PDP call. The lookup that passes it answers `400` before it reads, in `observe` too, so the answer depends on the request alone. Lookups outside a request are not limited. Must be positive |
+| `additional-governed-types` | empty | NGSI-LD types a third-party `PolicyCarrier` governs besides `GovernedEntityTypes.ALL`. Every module of the deployment must list them, so a module without that carrier still drops references to them, and in `enforce` such a reference is validated as local under any href. An enabled deployment whose carriers govern a type in neither list fails the boot |
 | `max-contract-offerings` | `100` | the most distinct product offerings one `POST` or `PATCH` of `/productOrder` or `/quote` may reference; each costs a storage read and possibly a PDP call. More answer `400` before anything is read, in `observe` too. Must be positive |
 | `index-load-timeout` | `60s` | how long one container index load may take, its scan and one `get` per container included. A slower load fails like a failed scan, so every offering and category in a container is denied (also under `fail-open: true`) until a load succeeds; the `ERROR` log names this property. The default fits 5000 containers at about 190 ms per `get` (`CONTAINER_READ_CONCURRENCY`, 16, in flight); raise it with `max-container-scan` or on a slow broker. Must be positive |
 | `total-count` | `exact` | What an enforced list of a governed type reports as its total. `exact`: the permitted count, so `X-Total-Count`, `last` and `206` are correct. To get it, **every page reads and decides the whole match set, up to `max-scan` entities**, so list latency grows with the collection, not with `limit`, and a PDP outage while counting fails the request with `503` (unless `fail-open` is set) even when the page was already full. It reports no total, as `omit` does, when the storage reports none, reports more than `max-scan`, or the collection grows past `max-scan` while it is counted. `omit`: no `X-Total-Count`, no `last`, always `200`, and each page reads only what it needs. Choose it when list latency matters more than a total. `upstream`: the storage's unfiltered total, which leaks the size of the hidden set, so an enabled deployment logs a `WARN` at startup. A page at or past the total answers `206` under `exact` and `upstream`, and `200` under `omit`. See *`X-Total-Count`* above. |
@@ -822,10 +870,9 @@ PostgreSQL adapter always reports a total and needs nothing.
 A denied read answers **`404`**, never `403`: the existence of a restricted entity is itself
 information ([C7](./ANALYSIS.md#constraints-that-shape-any-solution)). A denied **order** or
 **quote** answers `403` and names the offering and, when one denied, the contract policy uid, so the
-caller can tell which credential it lacks. The `403` is answered even when the caller cannot see the
-offering, so it confirms that the offering exists. Reference validation already reveals this (`400`
-for an unknown id), and [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle)
-is planned to close both.
+caller can tell which credential it lacks. Reference validation hides an offering the caller cannot
+see, so the `403` is only answered for a visible one and confirms nothing a `GET` would not
+([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)).
 
 A fail-closed denial must be distinguishable in the audit record from a policy denial. An operator
 hunting for the policy that hid an entity, when the real cause was an unreachable PDP, is a bad
@@ -835,10 +882,11 @@ Failure modes that are not settings:
 
 | Case | Decision | Source |
 |---|---|---|
-| the PDP is unreachable, times out or answers garbage | deny, or permit with `fail-open: true`; an enforced list, or an order or quote write, ends at the first such deny with `503` and `Retry-After`, the `WARN` log names the policy and the failure | `PDP_FAILURE` |
+| the PDP is unreachable, times out or answers garbage | deny, or permit with `fail-open: true`; an enforced list, or an order or quote write, ends at the first such deny with `503` and `Retry-After`, the `WARN` log names the policy and the failure; reference validation reads such a deny as a missing reference (`400`), never `503`, which would tell an existing governed id from an unknown one. With `fail-open: false` every write referencing a governed entity therefore fails while the PDP is down. In the contract check a failing `catalog` decision answers `503` like a failing contract decision, so an offering is never written unchecked ([Writes: ordering and quoting](#writes-ordering-and-quoting)) | `PDP_FAILURE` |
 | a carried policy cannot be read | deny, or permit with `fail-open: true` | `UNREADABLE_POLICY` |
 | a `contract.negotiation` policy that is not provably subject-only (it reads `odrl:target`, a `tmf:*` operand, an item field, an unknown operand, or names an untrusted remote context), checked on an order or quote write | **deny**, whatever `fail-open` is; the PDP is not called; a `WARN` names the policy uid and the offering | `UNREADABLE_POLICY` |
 | a governed entity cannot be rendered for the PDP (no `PolicyResourceView` for its type, or the view or mapper throws) | **deny**, whatever `fail-open` is; the PDP is not called | `ENTITY_UNRENDERABLE` |
+| a reference names a governed type whose carrier is not on this module's classpath | the reference is dropped in `enforce`, even when the caller may read the entity, and validation answers `400` as for an unknown id; `observe` admits it and logs it at `INFO`. No module is affected today: every module whose refs may name a governed type depends on that type's shared-models module (document-management, service-catalog, service-inventory and service-order-management on `product-shared-models`, for `entitySpecRelationship`). The branch is a safety net for a type added without that dependency | `ENTITY_UNRENDERABLE` |
 | a list page cannot be filled within `max-scan` storage entities and the match set continues | `400`, `ErrorDetails` asks the caller to narrow the filter or use a smaller offset or limit and does not name the budget; `WARN` log names path, offset, limit, budget | — |
 | more than `max-concurrent-lists`, or `max-concurrent-lists-per-subject` for one identity (or one anonymous client address), decided lists in flight | `503` with `Retry-After`; `WARN` log names the cap to raise | — |
 | the catalog/category container index cannot be loaded: more than `max-container-scan` catalogs and categories, a scan whose pages disagree with the broker's total count (also caused by a catalog or category created or deleted during the scan), or a storage error | every offering and category that a catalog or category could list is **denied**, whatever `fail-open` is; catalogs themselves are unaffected. The `ERROR` log starts with *The container index cannot be loaded*, names the cause and what to change. A load running longer than `index-load-timeout` fails too, with an `ERROR` of the same start that names that property. The load is retried after 5 s, doubling with each further failure up to 60 s, or at once after a catalog or category write | `UNREADABLE_POLICY` |
@@ -889,6 +937,8 @@ access-policy:
   max-container-scan: 5000      # catalogs + categories the container index may scan; more denies contained entities
   index-load-timeout: 60s       # one container index load; raise it with max-container-scan
   max-contract-offerings: 100   # distinct offerings one order or quote write may reference; more answer 400
+  max-references: 1000          # ids the reference lookups of one request may name in total; more answer 400
+  additional-governed-types: [] # NGSI-LD types a third-party PolicyCarrier governs; list them in every module
   max-concurrent-lists: 32      # decided lists in flight process-wide; one more answers 503
   max-concurrent-lists-per-subject: 4  # decided lists in flight per identity, anonymous counting as one
   decision-ttl: 60s             # a unit is mandatory, a unit-less value is silently dropped

@@ -71,6 +71,8 @@ class AccessPolicyPropertiesTest {
 						AccessPolicyProperties::getMaxConcurrentListsPerSubject, 4),
 				Arguments.of("max-container-scan",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxContainerScan, 5000),
+				Arguments.of("max-references",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxReferences, 1000),
 				Arguments.of("index-load-timeout",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getIndexLoadTimeout,
 						Duration.ofSeconds(60)),
@@ -146,6 +148,8 @@ class AccessPolicyPropertiesTest {
 						AccessPolicyProperties::getMaxConcurrentListsPerSubject, 2),
 				Arguments.of("max-container-scan", "50",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxContainerScan, 50),
+				Arguments.of("max-references", "20",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getMaxReferences, 20),
 				Arguments.of("index-load-timeout", "3m",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getIndexLoadTimeout,
 						Duration.ofMinutes(3)),
@@ -192,7 +196,7 @@ class AccessPolicyPropertiesTest {
 
 	private static Stream<Arguments> invalidValues() {
 		Stream<Arguments> belowOne = Stream.of("max-scan", "overfetch-factor", "max-window", "max-concurrent-lists",
-				"max-concurrent-lists-per-subject")
+				"max-concurrent-lists-per-subject", "max-references")
 				.flatMap(property -> Stream.of("0", "-1")
 						.map(value -> Arguments.of(Map.of(key(property), value), property)));
 		return Stream.concat(belowOne, Stream.of(
@@ -213,6 +217,7 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("max-concurrent-lists-per-subject"), "many"),
 						"max-concurrent-lists-per-subject"),
 				Arguments.of(Map.of(key("max-container-scan"), "many"), "max-container-scan"),
+				Arguments.of(Map.of(key("max-references"), "many"), "max-references"),
 				Arguments.of(Map.of(key("enabled"), "false", key("decision-ttl"), "60"), "decision-ttl")));
 	}
 
