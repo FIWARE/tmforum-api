@@ -396,6 +396,10 @@ notifications) it passes through.
   invisible offering still resolved) is superseded: catalog is evaluated once per (policy, subject)
   during reference validation, and a catalog-hidden offering under a local href answers `400` before
   the contract check.
+* Inline offerings (`…[].product.productOffering`) are reference-validated on order and quote writes
+  when access policies are enabled, like direct ones. An order or quote naming an unknown inline
+  offering used to be created and is now rejected with `400`. This is what keeps a hidden inline
+  offering from skipping the contract check outside the external-href bypass below.
 * External references. A hidden id under an href on a `references.external-hosts` host is accepted
   and counted `external/skipped`, like an unknown external id, where it used to count
   `external/resolved` (or `unresolved` for a type or version smuggle). `ContractPolicyCheck` reads the

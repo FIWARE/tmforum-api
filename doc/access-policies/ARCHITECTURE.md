@@ -638,12 +638,17 @@ without a request, it decides as the anonymous subject, so a lost request contex
   `fail-open: true`, as `UNREADABLE_POLICY`; a `WARN` names its uid and offering.
 * **Both offering paths count.** An item references its offering either directly
   (`productOrderItem[].productOffering`, `quoteItem[].productOffering`) or inline on the product
-  (`…[].product.productOffering`). Nested `productOrderItem`s and `quoteItem`s are walked. An unknown
-  offering referenced directly, or one the caller may not read, is the `400` of reference validation,
-  answered before any contract-policy PDP call; an unknown inline offering is not reference-checked and is skipped, as before. An inline id
-  that is not a `product-offering` URN is skipped without a storage read. More than
-  `max-contract-offerings` distinct offerings answer `400` before any read, so a body full of
-  fabricated ids cannot cost one storage read each.
+  (`…[].product.productOffering`). Nested `productOrderItem`s and `quoteItem`s are walked. With the
+  feature on, inline offerings are reference-validated like direct ones
+  (`OfferingReferences.offeringsToValidate`), so an unknown offering on either path, or one the caller
+  may not read, is the `400` of reference validation, answered before any contract-policy PDP call. A
+  patch validates the inline offerings of the items it sends; one that repoints the order or quote
+  without sending items validates every stored offering. An inline id that is not an absolute URI, or
+  that names a stored entity of another type, is the same `400`. Only an id accepted as external
+  reaches the contract check without being stored, and an id there that is not a `product-offering`
+  URN is skipped without a storage read. More than `max-contract-offerings` distinct offerings answer
+  `400` before any contract-policy read. Reference validation runs first: fabricated ids cost its one
+  bulk lookup, and each stored governed offering one gated read.
   An item that reaches an offering only through another reference (`itemPrice[].productOfferingPrice`,
   `quoteItem`, `productOfferingQualificationItem`, `product.productSpecification`, an existing
   `product.id`) and names no `productOffering` is not checked.
