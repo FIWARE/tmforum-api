@@ -1,5 +1,6 @@
 package org.fiware.tmforum.productcatalog;
 
+import io.github.wistefan.mapping.UnmappedProperty;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
@@ -9,6 +10,9 @@ import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import org.fiware.tmforum.accesspolicy.AccessPolicyTestEnvironment;
 import org.fiware.tmforum.accesspolicy.StubPolicyDecisionPoint;
 import org.fiware.tmforum.common.domain.RelatedParty;
+import org.fiware.tmforum.product.ProductOffering;
+import org.fiware.tmforum.product.ProductOfferingPolicyCarrier;
+import org.fiware.tmforum.product.ProductOfferingTerm;
 import org.fiware.tmforum.product.ProductSpecification;
 import org.fiware.tmforum.product.ProductSpecificationCharacteristic;
 import org.fiware.tmforum.service.CharacteristicPolicyValues;
@@ -23,7 +27,9 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -141,6 +147,14 @@ final class AccessPolicyTestSupport implements AutoCloseable {
 	 */
 	static String createSpecification(EntityRepository entityRepository, String name, Map<String, Object> policy,
 			List<RelatedParty> parties, List<ServiceSpecificationRef> services) {
+		ProductSpecification specification = specification(name, policy, parties, services);
+		entityRepository.createDomainEntity(specification).block();
+		return specification.getId().toString();
+	}
+
+	/** The unsaved specification {@link #createSpecification} stores. */
+	static ProductSpecification specification(String name, Map<String, Object> policy, List<RelatedParty> parties,
+			List<ServiceSpecificationRef> services) {
 		ProductSpecification specification = new ProductSpecification(UUID.randomUUID().toString());
 		specification.setName(name);
 		if (!parties.isEmpty()) {
@@ -156,8 +170,7 @@ final class AccessPolicyTestSupport implements AutoCloseable {
 			characteristic.setProductSpecCharacteristicValue(List.of(policyValue(policy)));
 			specification.setProductSpecCharacteristic(List.of(characteristic));
 		}
-		entityRepository.createDomainEntity(specification).block();
-		return specification.getId().toString();
+		return specification;
 	}
 
 	/** The default characteristic value carrying {@code policy}. */
@@ -198,6 +211,33 @@ final class AccessPolicyTestSupport implements AutoCloseable {
 		}
 		assertEquals(HttpStatus.CREATED, created.getStatus(), "The offering must be created: " + created.body());
 		return jsonMapper.readTree(created.body()).get(ID).asString();
+	}
+
+	/** {@link #uc1Term()} as a domain term, for offerings stored through the repository. */
+	static ProductOfferingTerm uc1DomainTerm(ObjectMapper jsonMapper) {
+		ObjectNode json = uc1Term();
+		ProductOfferingTerm term = new ProductOfferingTerm();
+		term.setName(json.get(NAME).asString());
+		term.setAtSchemaLocation(URI.create(TERM_SCHEMA_LOCATION));
+		List<UnmappedProperty> policies = new ArrayList<>();
+		for (String policy : List.of(ProductOfferingPolicyCarrier.ACCESS_POLICY,
+				ProductOfferingPolicyCarrier.CONTRACT_POLICY)) {
+			policies.add(new UnmappedProperty(policy, jsonMapper.convertValue(json.get(policy), Map.class)));
+		}
+		term.setAdditionalProperties(policies);
+		return term;
+	}
+
+	/**
+	 * Stores an offering named {@code name} through the repository, after {@code shape} filled it, and returns its id.
+	 * Unlike a POST, no reference on it is validated, so no decision gates the fixture.
+	 */
+	static String storeOffering(EntityRepository entityRepository, String name, UnaryOperator<ProductOffering> shape) {
+		ProductOffering offering = new ProductOffering(UUID.randomUUID().toString());
+		offering.setName(name);
+		ProductOffering shaped = shape.apply(offering);
+		entityRepository.createDomainEntity(shaped).block();
+		return shaped.getId().toString();
 	}
 
 	/** Adds {@link #uc1Term()} to an offering body. */

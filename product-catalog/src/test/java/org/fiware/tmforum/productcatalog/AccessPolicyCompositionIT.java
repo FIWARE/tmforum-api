@@ -25,6 +25,7 @@ import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.product.ProductOffering;
 import org.fiware.tmforum.product.ProductSpecification;
+import org.fiware.tmforum.product.ProductSpecificationRef;
 import org.fiware.tmforum.service.CharacteristicPolicyValues;
 import org.fiware.tmforum.service.CharacteristicSpecification;
 import org.fiware.tmforum.service.ServiceSpecificationRef;
@@ -48,7 +49,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.UnaryOperator;
 
 import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.PRODUCT_OFFERING_PATH;
 import static org.fiware.tmforum.productcatalog.AccessPolicyTestSupport.UC1_ACCESS_POLICY_UID;
@@ -87,8 +87,6 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 	private static final String NAME = "name";
 	private static final String SPECIFICATION_NAME = "AP-11 specification";
 	private static final String OFFERING_NAME = "AP-11 offering";
-	private static final String ID = "id";
-	private static final String PRODUCT_SPECIFICATION = "productSpecification";
 	private static final String PRODUCT_SPEC_CHARACTERISTIC = "productSpecCharacteristic";
 	private static final String PRODUCT_SPEC_CHARACTERISTIC_VALUE = "productSpecCharacteristicValue";
 	private static final String VALUE_TYPE = "valueType";
@@ -339,13 +337,18 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 				List.of(new ServiceSpecificationRef(service.getId().toString())));
 	}
 
-	/** POSTs an offering on {@code specificationId}, with the UC-1 term when {@code withTerm}; returns its id. */
+	/**
+	 * Stores an offering on {@code specificationId}, with the UC-1 term when {@code withTerm}; returns its id. Through
+	 * the repository, since a POST would have the reference to a specification the caller may not read rejected.
+	 */
 	private String createOffering(String specificationId, boolean withTerm) {
-		return AccessPolicyTestSupport.createOffering(httpClient, jsonMapper, OFFERING_NAME, UnaryOperator.identity(),
-				offering -> {
-					offering.putObject(PRODUCT_SPECIFICATION).put(ID, specificationId);
-					return withTerm ? AccessPolicyTestSupport.withUc1Term(offering) : offering;
-				});
+		return AccessPolicyTestSupport.storeOffering(entityRepository, OFFERING_NAME, offering -> {
+			offering.setProductSpecification(new ProductSpecificationRef(specificationId));
+			if (withTerm) {
+				offering.setProductOfferingTerm(List.of(AccessPolicyTestSupport.uc1DomainTerm(jsonMapper)));
+			}
+			return offering;
+		});
 	}
 
 	/** A PATCH body putting {@code policy} on a product specification. */
