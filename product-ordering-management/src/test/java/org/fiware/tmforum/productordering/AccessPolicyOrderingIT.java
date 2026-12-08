@@ -45,6 +45,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -53,12 +56,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * AP-16 on {@code POST /productOrder}: every referenced offering's contract policy is decided at
- * {@code contract.negotiation} against the order being created; a denial answers 403 and writes nothing.
+ * {@code contract.negotiation} against the order being created; a denial answers 403 and writes nothing. Reference
+ * validation reads the offering through the {@code catalog} gate first, so one the caller may not read answers 400
+ * like an unknown id and its contract policy is never asked. The offering renders for the PDP through the views of
+ * product-shared-models, since this module has none of its own.
  */
 @MicronautTest(packages = {"org.fiware.tmforum.productordering"}, contextBuilder = FirstMatchConfigContextBuilder.class)
 @Property(name = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
+// only a ref whose href names this host is external; the refs of every other test carry no href
+@Property(name = "references.external-hosts", value = AccessPolicyOrderingIT.EXTERNAL_HOST)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropertyProvider {
+
+	static final String EXTERNAL_HOST = "external-tmf.example.org";
+	private static final String EXTERNAL_OFFERING_BASE_URL =
+			"https://" + EXTERNAL_HOST + "/tmf-api/productCatalog/v4/productOffering/";
 
 	private static final String PRODUCT_ORDER_PATH = "/productOrder";
 	private static final String UC1_TERM_FIXTURE = "/access-policy/uc1-product-offering-term.json";
@@ -71,13 +83,22 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	private static final String CONTRACT_NEGOTIATION_SCOPE = "contract.negotiation";
 	private static final String USE_ACTION = "use";
 	private static final int PDP_FAILURE_STATUS = 500;
+	private static final int ONE_CATALOG_DECISION = 1;
+
+	// the 400 names the offering and the order's generated id, so bodies are compared with both replaced
+	private static final String OFFERING_PLACEHOLDER = "<offering>";
+	private static final String ORDER_PLACEHOLDER = "<order>";
+	private static final Pattern ORDER_ID = Pattern.compile(
+			Pattern.quote("urn:ngsi-ld:" + ProductOrder.TYPE_PRODUCT_ORDER + ":") + "[^\\s\"]+");
 
 	private static final String OFFERING_NAME = "AP-16 offering";
 	private static final String ITEM_ID = "1";
 	private static final String NESTED_ITEM_ID = "1.1";
 	private static final String ADDED_ITEM_ID = "2";
+	private static final int STORED_ITEMS = 1;
 	private static final String ADD_ACTION = "add";
 	private static final String ID = "id";
+	private static final String HREF = "href";
 	private static final String ACTION = "action";
 	private static final String PRODUCT = "product";
 	private static final String PRODUCT_OFFERING = "productOffering";
@@ -141,9 +162,9 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	static Stream<Arguments> verdicts() {
 		return Stream.of(
 				Arguments.of(true, false, HttpStatus.FORBIDDEN),
-				Arguments.of(false, false, HttpStatus.FORBIDDEN),
-				Arguments.of(false, true, HttpStatus.CREATED),
-				Arguments.of(true, true, HttpStatus.CREATED));
+				Arguments.of(true, true, HttpStatus.CREATED),
+				Arguments.of(false, false, HttpStatus.BAD_REQUEST),
+				Arguments.of(false, true, HttpStatus.BAD_REQUEST));
 	}
 
 	@ParameterizedTest(name = "catalog permits: {0}, contract permits: {1} -> {2}")
@@ -158,8 +179,13 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		HttpResponse<String> response = postOrder(orderReferencing(offeringId));
 
 		assertEquals(expected, response.getStatus(), response.body());
-		// a deny x deny row answering 403 shows the offering was read past the catalog-scope check
-		assertEquals(0, pdp().requestCount(ACCESS_POLICY_UID, IDENTITY), "Creating an order never evaluates catalog.");
+		assertEquals(ONE_CATALOG_DECISION, pdp().requestCount(ACCESS_POLICY_UID, IDENTITY),
+				"Catalog is evaluated once per policy and subject.");
+		if (!catalogPermits) {
+			assertAnsweredLikeAnUnknownOffering(response, offeringId, id -> postOrder(orderReferencing(id)));
+			assertEquals(ordersBefore, orderCount(), "An order for a hidden offering must not be written.");
+			return;
+		}
 		Map<String, Object> request = contractRequest();
 		Map<String, Object> payload = map(map(request.get(JSON_INPUT)).get(PAYLOAD));
 		assertEquals(CONTRACT_NEGOTIATION_SCOPE, payload.get(SCOPE));
@@ -179,6 +205,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 
 	@Test
 	public void deniesAnOfferingOfANestedItem() {
+		rule(ACCESS_POLICY_UID, true);
 		rule(CONTRACT_POLICY_UID, false);
 		String offeringId = createOffering();
 		int ordersBefore = orderCount();
@@ -193,6 +220,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 
 	@Test
 	public void deniesAnOfferingNamedInlineOnTheProduct() {
+		rule(ACCESS_POLICY_UID, true);
 		rule(CONTRACT_POLICY_UID, false);
 		String offeringId = createOffering();
 		int ordersBefore = orderCount();
@@ -206,33 +234,43 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 				"The inline offering's contract policy must be decided.");
 	}
 
-	@ParameterizedTest(name = "adds an offering: {0}, contract permits: {1} -> {2}")
+	@ParameterizedTest(name = "adds an offering: {0}, catalog permits: {1}, contract permits: {2} -> {3}")
 	@MethodSource("patchVerdicts")
-	public void decidesOnlyTheOfferingsAPatchAdds(boolean addsOffering, boolean contractPermits, HttpStatus expected) {
+	public void decidesOnlyTheOfferingsAPatchAdds(boolean addsOffering, boolean catalogPermits,
+			boolean contractPermits, HttpStatus expected) {
+		rule(ACCESS_POLICY_UID, true);
 		rule(CONTRACT_POLICY_UID, true);
-		String offeringId = createOffering();
+		// the resent offering carries no access policy, so only the added one can be hidden at catalog and the 400
+		// names it alone
+		String offeringId = createOffering(false);
 		HttpResponse<String> created = postOrder(orderReferencing(offeringId));
 		assertEquals(HttpStatus.CREATED, created.getStatus(), created.body());
 		String orderId = body(created).get(ID).asString();
 		String addedOfferingId = addsOffering ? createOffering() : offeringId;
 		resetDecisions();
+		rule(ACCESS_POLICY_UID, catalogPermits);
 		rule(CONTRACT_POLICY_UID, contractPermits);
-		// a TMF patch resends the stored item next to the added one
-		ObjectNode patch = orderReferencing(offeringId);
-		ObjectNode added = item(ADDED_ITEM_ID);
-		added.putObject(PRODUCT_OFFERING).put(ID, addedOfferingId);
-		((ArrayNode) patch.get(PRODUCT_ORDER_ITEM)).add(added);
+		Function<String, HttpResponse<String>> sendPatch = added -> exchange(HttpRequest.PATCH(
+				PRODUCT_ORDER_PATH + "/" + orderId, patchAdding(offeringId, added).toString()).bearerAuth(TOKEN));
 
-		HttpResponse<String> response = exchange(
-				HttpRequest.PATCH(PRODUCT_ORDER_PATH + "/" + orderId, patch.toString()).bearerAuth(TOKEN));
+		HttpResponse<String> response = sendPatch.apply(addedOfferingId);
 
 		assertEquals(expected, response.getStatus(), response.body());
 		HttpResponse<String> stored = exchange(HttpRequest.GET(PRODUCT_ORDER_PATH + "/" + orderId).bearerAuth(TOKEN));
-		int expectedItems = expected == HttpStatus.OK ? 2 : 1;
-		assertEquals(expectedItems, body(stored).get(PRODUCT_ORDER_ITEM).size(), "A denied patch must not be written.");
+		// only a rejected patch is counted: Orion-LD merges a written item array instead of replacing it
+		if (expected != HttpStatus.OK) {
+			assertEquals(STORED_ITEMS, body(stored).get(PRODUCT_ORDER_ITEM).size(), "A denied patch must not be written.");
+		}
 		if (!addsOffering) {
 			assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY),
 					"An offering already on the order must not be decided again.");
+			return;
+		}
+		if (!catalogPermits) {
+			// counted inside the patch lambda, which shows the request reached the reference port's decorator there
+			assertTrue(pdp().requestCount(ACCESS_POLICY_UID, IDENTITY) >= ONE_CATALOG_DECISION,
+					"The patch must evaluate catalog for the offerings it references.");
+			assertAnsweredLikeAnUnknownOffering(response, addedOfferingId, sendPatch);
 			return;
 		}
 		Map<String, Object> resource = map(map(map(contractRequest().get(JSON_INPUT)).get(PAYLOAD)).get(RESOURCE));
@@ -242,9 +280,11 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 
 	static Stream<Arguments> patchVerdicts() {
 		return Stream.of(
-				Arguments.of(true, false, HttpStatus.FORBIDDEN),
-				Arguments.of(true, true, HttpStatus.OK),
-				Arguments.of(false, false, HttpStatus.OK));
+				Arguments.of(true, true, false, HttpStatus.FORBIDDEN),
+				Arguments.of(true, true, true, HttpStatus.OK),
+				Arguments.of(false, true, false, HttpStatus.OK),
+				Arguments.of(true, false, false, HttpStatus.BAD_REQUEST),
+				Arguments.of(true, false, true, HttpStatus.BAD_REQUEST));
 	}
 
 	@Test
@@ -257,16 +297,49 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		assertEquals(0, pdp().requestCount(), "Referential integrity must answer before the PDP is asked.");
 	}
 
-	@Test
-	public void answersUnavailableWhenThePdpFails() {
-		pdp().failWith(PDP_FAILURE_STATUS);
+	static Stream<Arguments> pdpFailures() {
+		return Stream.of(
+				// the contract check answers 503 without a verdict
+				Arguments.of(CONTRACT_POLICY_UID, HttpStatus.SERVICE_UNAVAILABLE),
+				// a failing catalog decision hides the offering, which then answers like an unknown id
+				Arguments.of(ACCESS_POLICY_UID, HttpStatus.BAD_REQUEST));
+	}
+
+	@ParameterizedTest(name = "PDP fails on {0} -> {1}")
+	@MethodSource("pdpFailures")
+	public void answersWhenThePdpFails(String failingPolicyUid, HttpStatus expected) {
+		rule(ACCESS_POLICY_UID, true);
+		rule(CONTRACT_POLICY_UID, true);
+		pdp().failWith(failingPolicyUid, PDP_FAILURE_STATUS);
 		String offeringId = createOffering();
 		int ordersBefore = orderCount();
 
 		HttpResponse<String> response = postOrder(orderReferencing(offeringId));
 
-		assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatus(), response.body());
+		assertEquals(expected, response.getStatus(), response.body());
 		assertEquals(ordersBefore, orderCount(), "Nothing may be written without a verdict.");
+	}
+
+	@Test
+	public void createsAnOrderForAHiddenOfferingUnderAnExternalHrefWithoutTheContractCheck() {
+		rule(ACCESS_POLICY_UID, false);
+		rule(CONTRACT_POLICY_UID, false);
+		String offeringId = createOffering();
+		int ordersBefore = orderCount();
+		ObjectNode order = orderReferencing(offeringId);
+		((ObjectNode) order.get(PRODUCT_ORDER_ITEM).get(0).get(PRODUCT_OFFERING))
+				.put(HREF, EXTERNAL_OFFERING_BASE_URL + offeringId);
+
+		HttpResponse<String> response = postOrder(order);
+
+		// pins down the accepted contract-policy bypass (AP-9) on purpose: a hidden offering under an external href
+		// is skipped like an unknown external id, so the order is written although its contract policy denies
+		assertEquals(HttpStatus.CREATED, response.getStatus(), response.body());
+		assertEquals(ordersBefore + 1, orderCount(), "The order must be written.");
+		assertEquals(ONE_CATALOG_DECISION, pdp().requestCount(ACCESS_POLICY_UID, IDENTITY),
+				"The offering must be hidden at catalog.");
+		assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY),
+				"The contract policy of a hidden offering must not be asked.");
 	}
 
 	private void assertDeniedWithoutWrite(HttpResponse<String> response, String offeringId, int ordersBefore) {
@@ -276,6 +349,27 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		assertTrue(message.contains(CONTRACT_POLICY_UID), "The 403 must name the contract policy: " + message);
 		assertFalse(message.contains(STUB_DENY_REASON), "The 403 must not carry the PDP reason: " + message);
 		assertEquals(ordersBefore, orderCount(), "A denied order must not be written.");
+	}
+
+	/**
+	 * The hidden offering's 400 must not tell it from an unknown one: {@code send} repeats the request with an unknown
+	 * id in its place, after the contract count is checked.
+	 */
+	private void assertAnsweredLikeAnUnknownOffering(HttpResponse<String> response, String hiddenOfferingId,
+			Function<String, HttpResponse<String>> send) {
+		assertEquals(HttpStatus.BAD_REQUEST, response.getStatus(), response.body());
+		assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY),
+				"The contract policy of a hidden offering must not be asked.");
+		String unknownOfferingId = new ProductOffering(UUID.randomUUID().toString()).getId().toString();
+		HttpResponse<String> unknown = send.apply(unknownOfferingId);
+		assertEquals(HttpStatus.BAD_REQUEST, unknown.getStatus(), unknown.body());
+		assertEquals(withoutIds(unknown, unknownOfferingId), withoutIds(response, hiddenOfferingId),
+				"A hidden offering must answer like an unknown one.");
+	}
+
+	private static String withoutIds(HttpResponse<String> response, String offeringId) {
+		String body = response.body().replace(offeringId, OFFERING_PLACEHOLDER);
+		return ORDER_ID.matcher(body).replaceAll(Matcher.quoteReplacement(ORDER_PLACEHOLDER));
 	}
 
 	private void rule(String policyUid, boolean permits) {
@@ -288,12 +382,19 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 
 	/** Stores an offering carrying the UC-1 term, access and contract policy, through the repository. */
 	private String createOffering() {
+		return createOffering(true);
+	}
+
+	private String createOffering(boolean governedAtCatalog) {
 		JsonNode uc1Term = fixture();
 		ProductOfferingTerm term = new ProductOfferingTerm();
 		term.setName(uc1Term.get("name").asString());
-		term.setAdditionalProperties(new ArrayList<>(List.of(
-				policyProperty(uc1Term, ProductOfferingPolicyCarrier.ACCESS_POLICY),
-				policyProperty(uc1Term, ProductOfferingPolicyCarrier.CONTRACT_POLICY))));
+		List<UnmappedProperty> policies = new ArrayList<>();
+		if (governedAtCatalog) {
+			policies.add(policyProperty(uc1Term, ProductOfferingPolicyCarrier.ACCESS_POLICY));
+		}
+		policies.add(policyProperty(uc1Term, ProductOfferingPolicyCarrier.CONTRACT_POLICY));
+		term.setAdditionalProperties(policies);
 		ProductOffering offering = new ProductOffering(UUID.randomUUID().toString());
 		offering.setName(OFFERING_NAME);
 		offering.setProductOfferingTerm(List.of(term));
@@ -326,6 +427,15 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		ObjectNode order = JsonNodeFactory.instance.objectNode();
 		order.putArray(PRODUCT_ORDER_ITEM).add(item);
 		return order;
+	}
+
+	// a TMF patch resends the stored item next to the added one
+	private static ObjectNode patchAdding(String storedOfferingId, String addedOfferingId) {
+		ObjectNode patch = orderReferencing(storedOfferingId);
+		ObjectNode added = item(ADDED_ITEM_ID);
+		added.putObject(PRODUCT_OFFERING).put(ID, addedOfferingId);
+		((ArrayNode) patch.get(PRODUCT_ORDER_ITEM)).add(added);
+		return patch;
 	}
 
 	private HttpResponse<String> postOrder(ObjectNode order) {
