@@ -257,9 +257,12 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 
 		assertEquals(expected, response.getStatus(), response.body());
 		HttpResponse<String> stored = exchange(HttpRequest.GET(PRODUCT_ORDER_PATH + "/" + orderId).bearerAuth(TOKEN));
-		// only a rejected patch is counted: Orion-LD merges a written item array instead of replacing it
+		// a rejected patch is counted, a written one is checked by id: Orion-LD merges a written item array instead of
+		// replacing it
 		if (expected != HttpStatus.OK) {
 			assertEquals(STORED_ITEMS, body(stored).get(PRODUCT_ORDER_ITEM).size(), "A denied patch must not be written.");
+		} else {
+			assertTrue(itemIds(body(stored)).contains(ADDED_ITEM_ID), "A permitted patch must be written.");
 		}
 		if (!addsOffering) {
 			assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY),
@@ -464,6 +467,14 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 				.toList();
 		assertEquals(1, requests.size(), "The contract policy must be decided exactly once.");
 		return requests.getFirst();
+	}
+
+	private static List<String> itemIds(JsonNode order) {
+		List<String> ids = new ArrayList<>();
+		for (JsonNode item : order.get(PRODUCT_ORDER_ITEM)) {
+			ids.add(item.get(ID).asString());
+		}
+		return ids;
 	}
 
 	private static String firstItemOfferingId(JsonNode order) {
