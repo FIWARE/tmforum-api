@@ -1,21 +1,20 @@
-package org.fiware.tmforum.productcatalog.accesspolicy;
+package org.fiware.tmforum.product.policyview;
 
 import io.micronaut.context.annotation.Requires;
 import jakarta.inject.Singleton;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.PolicyResourceView;
 import org.fiware.tmforum.product.ProductSpecification;
-import org.fiware.tmforum.productcatalog.TMForumMapper;
 
 /** Renders a {@link ProductSpecification} for the PDP as the VO {@code retrieveProductSpecification} returns. */
 @Singleton
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
 public class ProductSpecificationResourceView implements PolicyResourceView<ProductSpecification> {
 
-	private final TMForumMapper tmForumMapper;
+	private final ProductPolicyViewMapper mapper;
 
-	public ProductSpecificationResourceView(TMForumMapper tmForumMapper) {
-		this.tmForumMapper = tmForumMapper;
+	public ProductSpecificationResourceView(ProductPolicyViewMapper mapper) {
+		this.mapper = mapper;
 	}
 
 	@Override
@@ -25,6 +24,6 @@ public class ProductSpecificationResourceView implements PolicyResourceView<Prod
 
 	@Override
 	public Object view(ProductSpecification entity) {
-		return tmForumMapper.map(entity);
+		return mapper.map(entity);
 	}
 }
