@@ -26,6 +26,7 @@ public class AccessPolicyProperties {
 	public static final int DEFAULT_MAX_CONCURRENT_LISTS_PER_SUBJECT = 4;
 	public static final int DEFAULT_MAX_CONTAINER_SCAN = 5000;
 	public static final int DEFAULT_MAX_CONTRACT_OFFERINGS = 100;
+	public static final int DEFAULT_MAX_REFERENCES = 1000;
 	public static final Duration DEFAULT_INDEX_LOAD_TIMEOUT = Duration.ofSeconds(60);
 	public static final Duration DEFAULT_DECISION_TTL = Duration.ofSeconds(60);
 	public static final String DEFAULT_PDP_PATH = "/validate";
@@ -94,6 +95,12 @@ public class AccessPolicyProperties {
 	 * write answers {@code 400}.
 	 */
 	private int maxContractOfferings = DEFAULT_MAX_CONTRACT_OFFERINGS;
+
+	/**
+	 * Most distinct ids one reference list of a request may name, each governed one a storage read and possibly a PDP
+	 * call; past it the write answers {@code 400} before any lookup, so the answer depends on the body alone.
+	 */
+	private int maxReferences = DEFAULT_MAX_REFERENCES;
 
 	/**
 	 * How long one load of the container index may take, its scan and one read by id per container included. Past it

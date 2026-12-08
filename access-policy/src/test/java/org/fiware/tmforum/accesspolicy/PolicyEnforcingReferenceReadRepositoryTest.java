@@ -63,6 +63,8 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 	private static final String DENIED_UID = "urn:policy:denied";
 	private static final String SHARED_UID = "urn:policy:shared";
 	private static final String PATH = "/productOrder";
+	// below the three distinct ids the limit tests name, above the two of the duplicate case
+	private static final int REFERENCE_LIMIT = 2;
 	// unexpired at TestTokens.CLOCK, so a real DecisionCache keeps its verdicts
 	private static final Subject CONSUMER = Subject.of("did:web:consumer", Map.of(), TestTokens.EXPIRY,
 			TestTokens.UNVALIDATED_TOKEN);
@@ -127,7 +129,8 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 		entityDecorator = spy(new PolicyEnforcingEntityRepository(entityDelegate, policyCarriers, policyResolver,
 				new PolicyDecider(cache, properties), TestCaches.compositionCache(new HashMap<>()), properties,
 				new PolicyResourceRenderer(JSON_MAPPER, views), request -> null));
-		repository = new PolicyEnforcingReferenceReadRepository(delegate, entityDecorator, policyCarriers);
+		repository = new PolicyEnforcingReferenceReadRepository(delegate, entityDecorator, policyCarriers,
+				properties);
 	}
 
 	private void carries(String id, String uid) {
@@ -276,6 +279,36 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 		verify(delegate, times(1)).findReferences(anyCollection());
 		verify(delegate, never()).findReference(anyString());
 		verify(entityDecorator, times(2)).gated(any(), any(), any());
+	}
+
+	@ParameterizedTest
+	@EnumSource(Mode.class)
+	void aListBeyondTheLimitIsRefusedBeforeAnyLookup(Mode mode) {
+		properties.setMode(mode);
+		properties.setMaxReferences(REFERENCE_LIMIT);
+		List<String> ids = List.of(PERMITTED.id(), DENIED.id(), UNKNOWN_ID);
+
+		StepVerifier.create(asConsumer(() -> repository.findReferences(ids)))
+				.expectError(ReferenceLimitExceededException.class).verify();
+		verifyNoInteractions(delegate);
+	}
+
+	@Test
+	void duplicatesCountOnceTowardsTheLimit() {
+		properties.setMaxReferences(REFERENCE_LIMIT);
+		stores(PERMITTED);
+
+		StepVerifier.create(asConsumer(() -> repository.findReferences(List.of(PERMITTED.id(), PERMITTED.id(),
+				UNKNOWN_ID)))).thenConsumeWhile(PERMITTED::equals).verifyComplete();
+	}
+
+	@Test
+	void withoutARequestTheLimitDoesNotApply() {
+		properties.setMaxReferences(REFERENCE_LIMIT);
+		stores(PERMITTED, DENIED);
+
+		StepVerifier.create(repository.findReferences(List.of(PERMITTED.id(), DENIED.id(), UNKNOWN_ID)))
+				.expectNextCount(2).verifyComplete();
 	}
 
 	@Test

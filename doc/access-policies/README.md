@@ -67,8 +67,9 @@ APIs behave exactly as they did before. With the feature on, a `GET` of a restri
 list omits it and still returns a full page, with `X-Total-Count`, the `Link` relations and the `206` status
 describing only what the caller may see (see `access-policy.total-count` in
 [ARCHITECTURE.md § Configuration](./ARCHITECTURE.md#configuration)), and a `ProductOrder` or `Quote` referencing an
-offering whose contract policy does not permit the caller is refused with `403` before anything is written,
-whether or not the caller may see that offering.
+offering whose contract policy does not permit the caller is refused with `403` before anything is written. An
+offering, specification, catalog or category the caller may not see is treated as unknown wherever it is
+referenced, so creating an entity that references it answers the same `400` as an unknown id.
 
 ## Prerequisites outside this project
 
@@ -87,6 +88,12 @@ whether or not the caller may see that offering.
   header: without it the startup fails, or, if the broker ignores the header, every offering and
   category in a catalog answers `404`, also under `fail-open: true`. See
   [ARCHITECTURE.md § Defaults and failure modes](./ARCHITECTURE.md#defaults-and-failure-modes).
+* **Do not combine external hosts with confidential offerings unless you accept the bypass.** With
+  `references.external-hosts` set, a caller can order or quote an offering it cannot see by naming it
+  under an href on such a host: the order is created and the offering's contract policy is not checked.
+  During a PDP outage this holds for every offering named that way. Leave `references.external-hosts`
+  empty while access policies are enforced if that is not acceptable. See
+  [ARCHITECTURE.md § Writes: ordering and quoting](./ARCHITECTURE.md#writes-ordering-and-quoting).
 * **Restrict who may write catalogs and categories.** A catalog or category passes its
   `accessPolicy` to every entity it lists, whoever owns that entity, and this project does not
   authorize writes: neither the API nor its PDP calls check who may `POST` or `PATCH` a `/catalog`

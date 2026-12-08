@@ -276,7 +276,8 @@ public abstract class AbstractApiController<T> {
 				.get(URI.create(id), entityClass)
 				.switchIfEmpty(
 						Mono.error(new TmForumException(NO_SUCH_ENTITY, TmForumExceptionReason.NOT_FOUND)))
-				// the get may emit off the request thread; the reference check needs the request (AP-18)
+				// the get may emit off the request thread, and the reference decorator passes request-less
+				// lookups through (AP-9)
 				.flatMap(stored -> inRequestContext(context, () -> checking.apply(stored)))
 				.flatMap(checked -> eventPublisher.updateWithEvent(id, updatedObject, entityClass))
 				.onErrorMap(AbstractApiController::isRejectedWrite, t -> rejectedWrite((StorageException) t, "updating"));

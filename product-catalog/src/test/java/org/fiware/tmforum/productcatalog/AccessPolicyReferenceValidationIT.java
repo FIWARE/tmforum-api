@@ -67,7 +67,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * AP-18 (D2): reference validation reads through the policy decorator of the reference port, so a reference to an
+ * AP-9 (D2): reference validation reads through the policy decorator of the reference port, so a reference to an
  * entity the caller may not read answers exactly like one to an unknown id, on POST and PATCH alike: same status, same
  * body apart from the id, no version label, the same metric. A is permitted by the UC-1 access policy and B denied, so
  * one stored entity is the permitted target for A and the hidden one for B. Runs on every storage backend.
@@ -102,8 +102,8 @@ public class AccessPolicyReferenceValidationIT extends AbstractApiIT implements 
 	/** Every NGSI-LD id the bodies carry: the referenced one and the offering being created or patched. */
 	private static final Pattern NGSI_LD_ID = Pattern.compile("urn:ngsi-ld:[a-z-]+:[0-9a-fA-F-]{36}");
 
-	private static final String OFFERING_NAME = "AP-18 offering";
-	private static final String TARGET_NAME = "AP-18 reference target";
+	private static final String OFFERING_NAME = "AP-17 offering";
+	private static final String TARGET_NAME = "AP-17 reference target";
 	private static final String NAME = "name";
 	private static final String ID = "id";
 	private static final String HREF = "href";

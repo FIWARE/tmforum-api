@@ -22,17 +22,14 @@ public class GovernedEntityTypesGuard implements ApplicationEventListener<Startu
 	private static final String MISSING_TYPES = "Policy carriers govern %s, which GovernedEntityTypes.ALL does not "
 			+ "list; add them there, so modules without these carriers drop references to them.";
 
+	private final List<PolicyCarrier<?>> carriers;
+
 	public GovernedEntityTypesGuard(List<PolicyCarrier<?>> carriers) {
-		check(carriers);
+		this.carriers = carriers;
 	}
 
 	@Override
 	public void onApplicationEvent(StartupEvent event) {
-		// the check runs when the listener is created, before any event is delivered
-	}
-
-	/** Overridable only for test contexts that register a synthetic carrier; production has no override. */
-	protected void check(List<PolicyCarrier<?>> carriers) {
 		Set<String> missing = new TreeSet<>();
 		carriers.forEach(carrier -> carrier.entityTypes().stream()
 				.filter(type -> !GovernedEntityTypes.ALL.contains(type))

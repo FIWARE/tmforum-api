@@ -22,7 +22,8 @@ import java.util.Optional;
  * Drops every reference to a governed entity the request's subject may not read, decided like
  * {@link PolicyEnforcingEntityRepository#get}, so a hidden entity resolves like an unknown id, version label included
  * (D2, AP-5). A governed type whose carrier is not on this classpath cannot be decided and is dropped. Ungoverned
- * types, and every lookup outside a request (migration, outbox, notifications), pass through unfiltered.
+ * types, and every lookup outside a request (migration, outbox, notifications), pass through unfiltered. Inside a
+ * request a list naming more than {@code max-references} distinct ids is refused before any lookup.
  */
 @Slf4j
 @Singleton
@@ -37,12 +38,15 @@ public class PolicyEnforcingReferenceReadRepository implements ReferenceReadRepo
 	private final ReferenceReadRepository delegate;
 	private final PolicyEnforcingEntityRepository entityDecorator;
 	private final PolicyCarriers policyCarriers;
+	private final AccessPolicyProperties properties;
 
 	public PolicyEnforcingReferenceReadRepository(@StorageAdapter ReferenceReadRepository delegate,
-			PolicyEnforcingEntityRepository entityDecorator, PolicyCarriers policyCarriers) {
+			PolicyEnforcingEntityRepository entityDecorator, PolicyCarriers policyCarriers,
+			AccessPolicyProperties properties) {
 		this.delegate = delegate;
 		this.entityDecorator = entityDecorator;
 		this.policyCarriers = policyCarriers;
+		this.properties = properties;
 	}
 
 	/** The undecorated adapter, exposed so the wiring can be asserted on a running context. */
@@ -69,11 +73,15 @@ public class PolicyEnforcingReferenceReadRepository implements ReferenceReadRepo
 	public Flux<StoredReference> findReferences(Collection<String> ids) {
 		// captured at entry: the pipeline may be subscribed, and emit, on a thread without the request
 		Optional<HttpRequest<Object>> request = ServerRequestContext.currentRequest();
-		Flux<StoredReference> found = delegate.findReferences(ids);
 		if (request.isEmpty()) {
-			return found;
+			return delegate.findReferences(ids);
 		}
-		return found.collectList().flatMapMany(refs -> PageRefill.admitted(refs, ref -> readable(request.get(), ref)));
+		// counted on the body alone, before the lookup, so the refusal says nothing about what is stored
+		long distinct = ids.stream().distinct().count();
+		if (distinct > properties.getMaxReferences()) {
+			return Flux.error(new ReferenceLimitExceededException((int) distinct, properties.getMaxReferences()));
+		}
+		return delegate.findReferences(ids).collectList().flatMapMany(refs -> PageRefill.admitted(refs, ref -> readable(request.get(), ref)));
 	}
 
 	private Mono<Boolean> readable(HttpRequest<?> request, StoredReference ref) {

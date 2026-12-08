@@ -42,7 +42,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * Tests that every write handler reaches the reference port with the request in scope, although its storage and
- * attachment steps emit off the request thread (AP-18: the policy decorator passes request-less lookups through).
+ * attachment steps emit off the request thread (AP-9: the reference decorator passes request-less lookups through).
  */
 class DocumentSpecificationApiControllerTest {
 

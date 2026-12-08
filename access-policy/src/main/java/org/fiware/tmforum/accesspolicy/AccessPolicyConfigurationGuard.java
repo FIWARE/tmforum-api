@@ -70,6 +70,7 @@ public class AccessPolicyConfigurationGuard {
 			typedKey("max-concurrent-lists-per-subject", Integer.class),
 			typedKey("max-container-scan", Integer.class),
 			typedKey("max-contract-offerings", Integer.class),
+			typedKey("max-references", Integer.class),
 			typedKey("decision-ttl", Duration.class),
 			Map.entry(INDEX_LOAD_TIMEOUT_KEY, Duration.class),
 			typedKey("fail-open", Boolean.class),
@@ -83,7 +84,8 @@ public class AccessPolicyConfigurationGuard {
 			AccessPolicyProperties.PREFIX + ".max-concurrent-lists",
 			AccessPolicyProperties.PREFIX + ".max-concurrent-lists-per-subject",
 			AccessPolicyProperties.PREFIX + ".max-container-scan",
-			AccessPolicyProperties.PREFIX + ".max-contract-offerings");
+			AccessPolicyProperties.PREFIX + ".max-contract-offerings",
+			AccessPolicyProperties.PREFIX + ".max-references");
 
 	private static final String PDP_DECIDES = "the PDP now decides it";
 	private static final String NO_UPWARD_RULE = "no rule derives it any more";

@@ -34,7 +34,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * Tests that the patch reaches the reference port with the request in scope, although its read emits off the
- * request thread (AP-18: the policy decorator passes request-less lookups through).
+ * request thread (AP-9: the reference decorator passes request-less lookups through).
  */
 class ExtendedAppliedCustomerBillingRateApiControllerTest {
 

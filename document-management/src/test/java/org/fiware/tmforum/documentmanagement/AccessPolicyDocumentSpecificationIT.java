@@ -56,7 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Ticket 196 end to end on {@code POST} and {@code PATCH /documentSpecification}: both enter the reference check after
+ * AP-9 end to end on {@code POST} and {@code PATCH /documentSpecification}: both enter the reference check after
  * an async step ({@code offloadAttachments}, the stored-entity read), so this proves the request still reaches
  * {@code PolicyEnforcingReferenceReadRepository}. A service specification the caller may not read, and a product
  * specification, whose carrier is not on this module's classpath, answer exactly like an unknown id. Uses the real
@@ -82,15 +82,15 @@ public class AccessPolicyDocumentSpecificationIT extends AbstractApiIT implement
     private static final String ENTITY_TYPES = String.join(",", DocumentSpecification.TYPE_DOCUMENT_SPECIFICATION,
             ServiceSpecification.TYPE_SERVICE_SPECIFICATION, PRODUCT_SPECIFICATION_TYPE);
 
-    private static final String TARGET_NAME = "AP-196 patch target";
-    private static final String CREATED_NAME = "AP-196 created";
-    private static final String SERVICE_SPECIFICATION_NAME = "AP-196 service specification";
-    private static final String PRODUCT_SPECIFICATION_NAME = "AP-196 product specification";
+    private static final String TARGET_NAME = "AP-17 patch target";
+    private static final String CREATED_NAME = "AP-17 created";
+    private static final String SERVICE_SPECIFICATION_NAME = "AP-17 service specification";
+    private static final String PRODUCT_SPECIFICATION_NAME = "AP-17 product specification";
     private static final String RELATIONSHIP_TYPE = "dependency";
     private static final String ATTACHMENT_NAME = "ap-196.txt";
     private static final String ATTACHMENT_MIME_TYPE = "text/plain";
     private static final String ATTACHMENT_CONTENT = Base64.getEncoder()
-            .encodeToString("AP-196 attachment".getBytes(StandardCharsets.UTF_8));
+            .encodeToString("AP-17 attachment".getBytes(StandardCharsets.UTF_8));
 
     private static final String ID = "id";
     private static final String NAME = "name";

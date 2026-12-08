@@ -1,11 +1,12 @@
-micronaut:
+redis:
+  uri: redis://localhost:6379
   caches:
-    # access-policy PDP verdicts (DecisionCache) and composition walk (CompositionCache), as in application-in-memory.yaml:
-    # both are checked eagerly at startup once access-policy.enabled=true. Plain local caches, because this module
-    # declares no redis connection.
+    # no entities cache: this module reads uncached
+    # access-policy PDP verdicts (DecisionCache); entries also carry min(token exp, decision-ttl)
     decisions:
-      maximumSize: 10000
       expire-after-write: ${access-policy.decision-ttl:60s}
+      value-serializer: io.micronaut.jackson.serialize.JacksonObjectSerializer
+    # access-policy composition walk: one node per governed entity read, plus the catalog/category container index (CompositionCache)
     policy-compositions:
-      maximumSize: 10000
       expire-after-write: ${access-policy.decision-ttl:60s}
+      value-serializer: io.micronaut.jackson.serialize.JacksonObjectSerializer
