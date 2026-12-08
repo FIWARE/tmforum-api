@@ -5,6 +5,7 @@ import org.fiware.tmforum.product.ProductOfferingPolicyCarrier;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -14,5 +15,10 @@ class PolicyViewCoverageTest {
 	@Test
 	void everyCarriedTypeHasAView() {
 		assertEquals(List.of(), PolicyViewCoverage.unviewedCarriedTypes(ProductOfferingPolicyCarrier.class));
+	}
+
+	@Test
+	void everyCarriedTypeIsListedAsGoverned() {
+		assertEquals(Set.of(), PolicyViewCoverage.entityTypesMissingFromAll(ProductOfferingPolicyCarrier.class));
 	}
 }

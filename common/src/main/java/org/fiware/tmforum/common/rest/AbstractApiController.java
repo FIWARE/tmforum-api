@@ -1,5 +1,7 @@
 package org.fiware.tmforum.common.rest;
 
+import io.micronaut.core.async.propagation.ReactivePropagation;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.context.ServerRequestContext;
@@ -34,6 +36,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -268,13 +271,24 @@ public abstract class AbstractApiController<T> {
 	/** {@link #patch(String, Object, Mono, Class)} with a check that sees the stored entity. */
 	protected <S extends T> Mono<S> patch(String id, S updatedObject, Function<S, Mono<?>> checking,
 			Class<S> entityClass) {
+		PropagatedContext context = PropagatedContext.getOrEmpty();
 		return repository
 				.get(URI.create(id), entityClass)
 				.switchIfEmpty(
 						Mono.error(new TmForumException(NO_SUCH_ENTITY, TmForumExceptionReason.NOT_FOUND)))
-				.flatMap(checking)
+				// the get may emit off the request thread; the reference check needs the request (AP-18)
+				.flatMap(stored -> inRequestContext(context, () -> checking.apply(stored)))
 				.flatMap(checked -> eventPublisher.updateWithEvent(id, updatedObject, entityClass))
 				.onErrorMap(AbstractApiController::isRejectedWrite, t -> rejectedWrite((StorageException) t, "updating"));
+	}
+
+	/**
+	 * Builds and subscribes {@code body} inside {@code context}, so reference checks see the request.
+	 * A handler that enters {@code create} or {@code patch} after an async step wraps that call in this, with the
+	 * context captured ({@link PropagatedContext#getOrEmpty()}) at handler entry.
+	 */
+	protected <R> Mono<R> inRequestContext(PropagatedContext context, Supplier<Mono<R>> body) {
+		return Mono.from(ReactivePropagation.propagate(context, Mono.defer(body)));
 	}
 
 	// the backend answered a write with an error; every other failure is rendered by the exception handlers

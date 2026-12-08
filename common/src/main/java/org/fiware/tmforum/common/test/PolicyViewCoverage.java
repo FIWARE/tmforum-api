@@ -1,5 +1,6 @@
 package org.fiware.tmforum.common.test;
 
+import org.fiware.tmforum.accesspolicy.GovernedEntityTypes;
 import org.fiware.tmforum.accesspolicy.PolicyCarrier;
 import org.fiware.tmforum.accesspolicy.PolicyResourceView;
 
@@ -11,6 +12,8 @@ import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Stream;
 
 /**
@@ -44,6 +47,20 @@ public final class PolicyViewCoverage {
 		return carried.stream()
 				.filter(type -> viewed.stream().noneMatch(view -> view.isAssignableFrom(type)))
 				.toList();
+	}
+
+	/**
+	 * The entity types the carriers next to {@code anchor} govern that {@link GovernedEntityTypes#ALL} misses; a
+	 * module without such a carrier would pass references to them through undecided.
+	 */
+	public static Set<String> entityTypesMissingFromAll(Class<?> anchor) {
+		Set<String> missing = new TreeSet<>();
+		moduleClasses(anchor).stream()
+				.filter(PolicyCarrier.class::isAssignableFrom)
+				.flatMap(type -> ((PolicyCarrier<?>) instantiate(type)).entityTypes().stream())
+				.filter(type -> !GovernedEntityTypes.ALL.contains(type))
+				.forEach(missing::add);
+		return missing;
 	}
 
 	private static List<Class<?>> moduleClasses(Class<?> anchor) {
