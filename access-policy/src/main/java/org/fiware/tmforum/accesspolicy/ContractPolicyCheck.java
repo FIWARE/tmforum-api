@@ -28,8 +28,9 @@ import java.util.stream.Collectors;
 /**
  * Has the PDP decide, at scope {@code contract.negotiation} and action {@code use}, whether the current request may
  * create or patch an order or quote referencing the given entities: their contract policies against the order or quote.
- * Entities are read from the adapter, so one hidden at {@code catalog} is still decided. A contract policy that is not
- * provably subject-only is denied without asking the PDP, even under {@code fail-open}.
+ * Entities are read through the {@code catalog} gate, so one the caller may not read is skipped like an unknown id
+ * instead of confirming its existence with a {@code 403}. A contract policy that is not provably subject-only is
+ * denied without asking the PDP, even under {@code fail-open}.
  */
 @Slf4j
 @Singleton
@@ -49,16 +50,19 @@ public class ContractPolicyCheck {
 	private static final String RESOURCE_SIDE_REASON = "a contract policy must constrain only the subject";
 
 	private final EntityRepository delegate;
+	private final PolicyEnforcingEntityRepository entityDecorator;
 	private final PolicyCarriers policyCarriers;
 	private final PolicyResolver policyResolver;
 	private final PolicyDecider decider;
 	private final PolicyResourceRenderer renderer;
 	private final AccessPolicyProperties properties;
 
-	public ContractPolicyCheck(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
+	public ContractPolicyCheck(@StorageAdapter EntityRepository delegate,
+			PolicyEnforcingEntityRepository entityDecorator, PolicyCarriers policyCarriers,
 			PolicyResolver policyResolver, PolicyDecider decider, PolicyResourceRenderer renderer,
 			AccessPolicyProperties properties) {
 		this.delegate = delegate;
+		this.entityDecorator = entityDecorator;
 		this.policyCarriers = policyCarriers;
 		this.policyResolver = policyResolver;
 		this.decider = decider;
@@ -69,7 +73,8 @@ public class ContractPolicyCheck {
 	/**
 	 * Completes empty when every id's contract policies permit the write, else errors with
 	 * {@link ContractPolicyDeniedException} or {@link PolicyDecisionPointUnavailableException}. Ids not stored as
-	 * {@code entityClass} are skipped. Call on the request thread: without a request it decides as anonymous.
+	 * {@code entityClass}, or hidden from the caller at {@code catalog}, are skipped. Call on the request thread:
+	 * without a request it reads unfiltered and decides as anonymous.
 	 */
 	public <T> Function<Collection<URI>, Mono<Void>> contractCheckFor(Class<T> entityClass, String resourceType,
 			URI resourceId, Object tmfResource) {
@@ -82,6 +87,10 @@ public class ContractPolicyCheck {
 			log.warn(NO_REQUEST, resourceType, resourceId);
 		}
 		Subject subject = request.flatMap(SubjectResolutionFilter::subjectOf).orElse(Subject.ANONYMOUS);
+		// the catalog decision is the one reference validation just cached, so the gate costs no PDP call
+		Function<URI, Mono<T>> read = request.<Function<URI, Mono<T>>>map(
+				r -> id -> entityDecorator.gated(r, id, entityClass))
+				.orElse(id -> delegate.get(id, entityClass));
 		// one render per write, shared by every offering's decision, and none when no contract policy is carried
 		Supplier<ValidationRequest.Resource> resource = new RenderOnce(() -> new ValidationRequest.Resource(
 				resourceType, resourceId.toString(), renderer.renderTmf(tmfResource)));
@@ -96,7 +105,7 @@ public class ContractPolicyCheck {
 			}
 			// sequential, so the first denial ends the check before another PDP call
 			return Flux.fromIterable(distinct)
-					.concatMap(id -> delegate.get(id, entityClass)
+					.concatMap(id -> read.apply(id)
 							.flatMap(entity -> decider.decideOn(
 									policyResolver.resolve(entity, id, PolicyScope.CONTRACT_NEGOTIATION)
 											.map(resolved -> subjectSideOnly(resolved, id)),
