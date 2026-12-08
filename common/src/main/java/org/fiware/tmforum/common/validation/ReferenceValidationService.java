@@ -180,8 +180,7 @@ public class ReferenceValidationService {
                     : count(scope, Resolution.MISSING);
         }
         // a local entity with that id must not be smuggled in under another type or version, not even as external;
-        // one the caller may not read was already dropped by the port's policy decorator, so it is skipped as
-        // external above: the contract-policy bypass accepted in AP-9
+        // with access policies enforced, a governed id is classified local, so a hidden one is missing above (AP-9)
         if (!ref.getReferencedTypes().contains(stored.type())) {
             return count(scope, Resolution.MISSING);
         }

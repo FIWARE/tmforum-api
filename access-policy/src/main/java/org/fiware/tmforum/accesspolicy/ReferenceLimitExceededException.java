@@ -6,14 +6,16 @@ package org.fiware.tmforum.accesspolicy;
  */
 public class ReferenceLimitExceededException extends RuntimeException {
 
-	private static final String MESSAGE = "The request references at least %d entities, more than the %d this API "
-			+ "checks per request.";
+	// referenced is the running total when the limit was passed, not the body's full count, so it stays out of the body
+	private static final String MESSAGE = "The request names more than %d referenced entities, the most this API "
+			+ "checks per request. Send fewer references in one request, or ask the operator of this API to raise the "
+			+ "limit.";
 
 	private final int referenced;
 	private final int limit;
 
 	public ReferenceLimitExceededException(int referenced, int limit) {
-		super(String.format(MESSAGE, referenced, limit));
+		super(String.format(MESSAGE, limit));
 		this.referenced = referenced;
 		this.limit = limit;
 	}

@@ -323,46 +323,47 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		assertEquals(ordersBefore, orderCount(), "Nothing may be written without a verdict.");
 	}
 
-	@Test
-	public void createsAnOrderForAHiddenOfferingUnderAnExternalHrefWithoutTheContractCheck() {
-		rule(ACCESS_POLICY_UID, false);
-		rule(CONTRACT_POLICY_UID, false);
-		String offeringId = createOffering();
-		int ordersBefore = orderCount();
-		ObjectNode order = orderReferencing(offeringId);
-		((ObjectNode) order.get(PRODUCT_ORDER_ITEM).get(0).get(PRODUCT_OFFERING))
-				.put(HREF, EXTERNAL_OFFERING_BASE_URL + offeringId);
-
-		HttpResponse<String> response = postOrder(order);
-
-		// pins down the accepted contract-policy bypass (AP-9) on purpose: a hidden offering under an external href
-		// is skipped like an unknown external id, so the order is written although its contract policy denies
-		assertEquals(HttpStatus.CREATED, response.getStatus(), response.body());
-		assertEquals(ordersBefore + 1, orderCount(), "The order must be written.");
-		assertEquals(ONE_CATALOG_DECISION, pdp().requestCount(ACCESS_POLICY_UID, IDENTITY),
-				"The offering must be hidden at catalog.");
-		assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY),
-				"The contract policy of a hidden offering must not be asked.");
+	static Stream<Arguments> externalHrefVerdicts() {
+		return Stream.of(
+				Arguments.of(false, false, false, HttpStatus.BAD_REQUEST),
+				Arguments.of(true, false, false, HttpStatus.FORBIDDEN),
+				Arguments.of(true, true, false, HttpStatus.CREATED),
+				Arguments.of(true, true, true, HttpStatus.BAD_REQUEST));
 	}
 
-	@Test
-	public void aFailingCatalogDecisionUnderAnExternalHrefAnswers503() {
-		rule(ACCESS_POLICY_UID, true);
-		rule(CONTRACT_POLICY_UID, false);
-		pdp().failWith(ACCESS_POLICY_UID, PDP_FAILURE_STATUS);
+	// a governed id is validated as local under any href, so an external one neither hides nor skips anything (AP-9)
+	@ParameterizedTest(name = "catalog permits: {0}, contract permits: {1}, catalog fails: {2} -> {3}")
+	@MethodSource("externalHrefVerdicts")
+	public void anExternalHrefSkipsNoCheck(boolean catalogPermits, boolean contractPermits, boolean catalogFails,
+			HttpStatus expected) {
+		rule(ACCESS_POLICY_UID, catalogPermits);
+		rule(CONTRACT_POLICY_UID, contractPermits);
+		if (catalogFails) {
+			pdp().failWith(ACCESS_POLICY_UID, PDP_FAILURE_STATUS);
+		}
 		String offeringId = createOffering();
 		int ordersBefore = orderCount();
+
+		HttpResponse<String> response = postOrder(orderUnderExternalHref(offeringId));
+
+		assertEquals(expected, response.getStatus(), response.body());
+		if (expected == HttpStatus.CREATED) {
+			assertEquals(ordersBefore + 1, orderCount(), "The order must be written.");
+			return;
+		}
+		assertEquals(ordersBefore, orderCount(), "Nothing may be written.");
+		if (expected == HttpStatus.FORBIDDEN) {
+			assertDeniedWithoutWrite(response, offeringId, ordersBefore);
+		} else if (!catalogFails) {
+			assertAnsweredLikeAnUnknownOffering(response, offeringId, id -> postOrder(orderUnderExternalHref(id)));
+		}
+	}
+
+	private ObjectNode orderUnderExternalHref(String offeringId) {
 		ObjectNode order = orderReferencing(offeringId);
 		((ObjectNode) order.get(PRODUCT_ORDER_ITEM).get(0).get(PRODUCT_OFFERING))
 				.put(HREF, EXTERNAL_OFFERING_BASE_URL + offeringId);
-
-		HttpResponse<String> response = postOrder(order);
-
-		// skipped instead, the offering would be written unchecked while the PDP is down (AP-9)
-		assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatus(), response.body());
-		assertEquals(ordersBefore, orderCount(), "Nothing may be written without a verdict.");
-		assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY),
-				"The contract policy must not be asked without a catalog verdict.");
+		return order;
 	}
 
 	private void assertDeniedWithoutWrite(HttpResponse<String> response, String offeringId, int ordersBefore) {

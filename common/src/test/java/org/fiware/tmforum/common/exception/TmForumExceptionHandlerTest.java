@@ -2,6 +2,7 @@ package org.fiware.tmforum.common.exception;
 
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
+import org.fiware.tmforum.accesspolicy.ReferenceLimitExceededException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -24,12 +25,15 @@ class TmForumExceptionHandlerTest {
 	private static final String NOT_FOUND_PREFIX = "The requested object could not be found - ";
 	private static final String FORBIDDEN_PREFIX = "The requested operation is not permitted - ";
 	private static final String UNKNOWN_PREFIX = "An unexpected error happened - ";
+	private static final int REFERENCED = 1001;
+	private static final int REFERENCE_LIMIT = 1000;
 	private static final String EXCEPTION_MESSAGE = "Order urn:ngsi-ld:product-order:1 was rejected";
 
 	private final TmForumExceptionHandler handler = new TmForumExceptionHandler();
 
 	private static Stream<Arguments> invalidRelationships() {
 		NonExistentReferenceException referenceCause = new NonExistentReferenceException(REFERENCE_MESSAGE);
+		ReferenceLimitExceededException referenceLimit = new ReferenceLimitExceededException(REFERENCED, REFERENCE_LIMIT);
 		return Stream.of(
 				Arguments.of("A direct reference cause is appended.",
 						new TmForumException(WRAPPER_MESSAGE, referenceCause, TmForumExceptionReason.INVALID_RELATIONSHIP),
@@ -44,7 +48,15 @@ class TmForumExceptionHandlerTest {
 						INVALID_RELATIONSHIP_PREFIX + WRAPPER_MESSAGE),
 				Arguments.of("Without a cause only the message is reported.",
 						new TmForumException(WRAPPER_MESSAGE, TmForumExceptionReason.INVALID_RELATIONSHIP),
-						INVALID_RELATIONSHIP_PREFIX + WRAPPER_MESSAGE));
+						INVALID_RELATIONSHIP_PREFIX + WRAPPER_MESSAGE),
+				Arguments.of("A wrapped reference limit answers as itself.",
+						new TmForumException(WRAPPER_MESSAGE, referenceLimit,
+								TmForumExceptionReason.INVALID_RELATIONSHIP),
+						INVALID_DATA_PREFIX + referenceLimit.getMessage()),
+				Arguments.of("A nested reference limit answers as itself.",
+						new TmForumException(WRAPPER_MESSAGE, new IllegalStateException(referenceLimit),
+								TmForumExceptionReason.INVALID_RELATIONSHIP),
+						INVALID_DATA_PREFIX + referenceLimit.getMessage()));
 	}
 
 	@ParameterizedTest

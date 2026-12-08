@@ -279,7 +279,7 @@ public class AccessPolicyReferenceValidationIT extends AbstractApiIT implements 
 
 	/**
 	 * The {@code tmforum.references} count of a hidden reference is that of an unknown id, locally
-	 * and under an external href; an ungoverned reference never reaches the PDP and counts as before.
+	 * and under an external href; an ungoverned reference never reaches the PDP and counts as before, external included.
 	 */
 	@ParameterizedTest(name = "{0}")
 	@EnumSource(MetricCase.class)
@@ -317,13 +317,15 @@ public class AccessPolicyReferenceValidationIT extends AbstractApiIT implements 
 				RESULT_RESOLVED),
 		UNGOVERNED_UNKNOWN(Caller.B, Target.PRICE, StoredAs.NONE, false, HttpStatus.BAD_REQUEST, SCOPE_LOCAL,
 				RESULT_UNRESOLVED),
-		// the accepted contract-policy bypass of AP-9: hiding existence wins over a 403
-		HIDDEN_EXTERNAL(Caller.B, Target.OFFERING, StoredAs.POLICED, true, HttpStatus.CREATED, SCOPE_EXTERNAL,
-				RESULT_SKIPPED),
-		UNKNOWN_EXTERNAL(Caller.B, Target.OFFERING, StoredAs.NONE, true, HttpStatus.CREATED, SCOPE_EXTERNAL,
-				RESULT_SKIPPED),
-		PERMITTED_EXTERNAL(Caller.A, Target.OFFERING, StoredAs.POLICED, true, HttpStatus.CREATED, SCOPE_EXTERNAL,
-				RESULT_RESOLVED);
+		// a governed id is validated as local under any href, so an external one hides and skips nothing (AP-9)
+		HIDDEN_EXTERNAL(Caller.B, Target.OFFERING, StoredAs.POLICED, true, HttpStatus.BAD_REQUEST, SCOPE_LOCAL,
+				RESULT_UNRESOLVED),
+		UNKNOWN_EXTERNAL(Caller.B, Target.OFFERING, StoredAs.NONE, true, HttpStatus.BAD_REQUEST, SCOPE_LOCAL,
+				RESULT_UNRESOLVED),
+		PERMITTED_EXTERNAL(Caller.A, Target.OFFERING, StoredAs.POLICED, true, HttpStatus.CREATED, SCOPE_LOCAL,
+				RESULT_RESOLVED),
+		UNGOVERNED_UNKNOWN_EXTERNAL(Caller.B, Target.PRICE, StoredAs.NONE, true, HttpStatus.CREATED, SCOPE_EXTERNAL,
+				RESULT_SKIPPED);
 
 		private final Caller caller;
 		private final Target target;

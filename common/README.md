@@ -66,15 +66,22 @@ The `href` is read through `ReferencedEntity#getReferenceHref`, which every `Ref
 For an id that does not exist locally, validation only guarantees that it does not point at a local entity of the
 wrong type. Everything else is the operator's trust in the hosts of `references.external-hosts`.
 
-With [access policies](../doc/access-policies/README.md) enabled, a local entity the caller may not read is treated as
-if it did not exist: under an external `href` it is skipped like an unknown external id, so the type and version
-checks above do not apply to it, and an order or quote naming it is not contract-checked. See
+With [access policies](../doc/access-policies/README.md) enforced, a local entity the caller may not read is treated
+as if it did not exist and answers `400` like an unknown id. A reference whose id names a governed type is validated
+as local under any `href`, an external one included, so the type and version checks above always apply to it. A
+request whose reference lists name more than `access-policy.max-references` ids in total answers `400`. See
 [DECISIONS.md AP-9](../doc/access-policies/DECISIONS.md#ap-9--hide-references-the-subject-may-not-read).
+
+The policy check runs only when the request is in scope: without one, references are validated unfiltered. A
+controller handler that calls `create` or `patch` after an async step (a storage read, an attachment upload) must
+capture `PropagatedContext.getOrEmpty()` when the handler is entered and wrap that call in
+`AbstractApiController.inRequestContext(context, () -> create(...))`, as `DocumentSpecificationApiController` does.
 
 Every validated reference is counted in the Micrometer counter `tmforum.references` (Prometheus:
 `tmforum_references_total`) with the tags `scope` (`local`, `external`) and `result` (`resolved`, `unresolved`,
 `skipped`), when a `MeterRegistry` is present. The scope is the classification, so an external reference whose id
-names a local entity counts as `external` `resolved`/`unresolved`. No ids are tagged.
+names a local entity counts as `external` `resolved`/`unresolved`, and one validated as local under access policies
+counts as `local`. No ids are tagged.
 
 #### Read path
 

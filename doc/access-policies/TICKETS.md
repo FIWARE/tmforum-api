@@ -928,10 +928,11 @@ covers all three methods. A governed reference goes through the `get` gate keyed
 the decision cache, `observe` mode and the PDP-call coalescing are the same; without a request it
 passes through. `ContractPolicyCheck` reads the offering through the same gate, the policy resource
 views moved to the shared-models modules so every validating module can render a governed type, and a
-module without a type's carrier drops such references. A hidden offering under an external href is
-accepted like an unknown external id, so its contract policy is not enforced: a contract-policy
-bypass, accepted by the product owner because the `403` would confirm the offering exists. A failing
-`catalog` decision in the contract check answers `503`, so no offering skips it during a PDP outage.
+module without a type's carrier drops such references. In `enforce`, a reference whose id names a
+governed type is validated as local under any href (`GovernedExternalReferences`), so a hidden offering
+under an external href answers the same `400` as an unknown id, and a visible one is contract-checked
+(decided by the product owner). A failing `catalog` decision in the contract check answers `503`, so no
+offering skips it during a PDP outage.
 Besides
 `AccessPolicyReferenceValidationIT` (product-catalog), `AccessPolicyDocumentSpecificationIT`,
 `AccessPolicyOrderingIT`, `AccessPolicyQuoteIT` and `PolicyEnforcingReferenceReadRepositoryContractIT`

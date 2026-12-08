@@ -139,8 +139,8 @@ public class PolicyEnforcingReferenceReadRepository implements ReferenceReadRepo
 	}
 
 	// Set.of rejects a null lookup
-	private static boolean isGovernedAnywhere(String type) {
-		return type != null && GovernedEntityTypes.ALL.contains(type);
+	private boolean isGovernedAnywhere(String type) {
+		return type != null && properties.governedTypes().contains(type);
 	}
 
 	// fails closed like an unrenderable entity: enforce drops it, observe admits it with the usual log

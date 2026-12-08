@@ -23,10 +23,8 @@ import org.fiware.tmforum.product.*;
 import org.fiware.tmforum.quote.TMForumMapper;
 import reactor.core.publisher.Mono;
 
-import java.net.URI;
 import java.time.Clock;
 import java.util.*;
-import java.util.function.Function;
 
 @Slf4j
 @Controller("${api.quote.basepath:/}")
@@ -62,30 +60,18 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 			throw new TmForumException("Quotes need at least one QuoteItem.", TmForumExceptionReason.INVALID_DATA);
 		}
 
-		// chained outside getQuoteCheckingMono, whose onErrorMap would turn the 403 into a 400
-		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(quote);
-		return create(getQuoteCheckingMono(quote, contractOfferings(OFFERINGS.offeringsToValidate(quote.getQuoteItem())))
-						.flatMap(checked -> contractCheck.apply(OFFERINGS.offeringIds(quote.getQuoteItem()))
+		OfferingContractCheck contractCheck = prepareContractCheck(quote);
+		return create(getQuoteCheckingMono(quote,
+						contractCheck.offeringsToValidate(OFFERINGS.offeringsToValidate(quote.getQuoteItem())))
+						.flatMap(checked -> contractCheck.check(OFFERINGS.offeringIds(quote.getQuoteItem()))
 								.thenReturn(checked)), Quote.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::created);
 	}
 
-	// built on the request thread, where the check reads the subject; a denial answers 403 through common's
-	// ContractPolicyDeniedExceptionHandler. Too many offerings in the body answer 400 here, before any read.
-	private Function<Collection<URI>, Mono<Void>> getContractCheck(Quote quote) {
-		contractPolicyCheck.ifPresent(check -> check.refuseExcessOfferings(ProductOffering.class,
-				OFFERINGS.offeringIds(quote.getQuoteItem())));
-		return contractPolicyCheck
-				.map(check -> check.contractCheckFor(ProductOffering.class, Quote.TYPE_QUOTE, quote.getId(),
-						tmForumMapper.map(quote)))
-				.orElse(ids -> Mono.empty());
-	}
-
-	// validated only with the contract check, which skips an offering the caller may not see: unvalidated, a hidden
-	// one would skip it too, where it now answers 400 like an unknown id (AP-9)
-	private List<ReferencedEntity> contractOfferings(List<ReferencedEntity> offerings) {
-		return contractPolicyCheck.isPresent() ? offerings : List.of();
+	private OfferingContractCheck prepareContractCheck(Quote quote) {
+		return OfferingContractCheck.prepare(contractPolicyCheck, Quote.TYPE_QUOTE, quote.getId(),
+				tmForumMapper.map(quote), OFFERINGS.offeringIds(quote.getQuoteItem()));
 	}
 
 	private Mono<Quote> getQuoteCheckingMono(Quote quote, List<ReferencedEntity> contractOfferings) {
@@ -187,11 +173,11 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 			quote.setQuoteItem(null);
 		}
 
-		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(quote);
-		return patch(id, quote, stored -> getQuoteCheckingMono(quote, contractOfferings(
+		OfferingContractCheck contractCheck = prepareContractCheck(quote);
+		return patch(id, quote, stored -> getQuoteCheckingMono(quote, contractCheck.offeringsToValidate(
 						OFFERINGS.offeringsToValidate(quote.getQuoteItem(), quote.getRelatedParty(), stored.getQuoteItem(),
 								stored.getRelatedParty())))
-						.flatMap(checked -> contractCheck.apply(
+						.flatMap(checked -> contractCheck.check(
 						OFFERINGS.offeringIdsToDecide(quote.getQuoteItem(), quote.getRelatedParty(),
 								stored.getQuoteItem(), stored.getRelatedParty())).thenReturn(checked)),
 				Quote.class)

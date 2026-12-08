@@ -20,18 +20,16 @@ import org.fiware.tmforum.common.rest.AbstractApiController;
 import org.fiware.tmforum.common.validation.ReferenceValidationService;
 import org.fiware.tmforum.common.validation.ReferencedEntity;
 import org.fiware.tmforum.product.PriceAlteration;
+import org.fiware.tmforum.product.OfferingContractCheck;
 import org.fiware.tmforum.product.OfferingReferences;
-import org.fiware.tmforum.product.ProductOffering;
 import org.fiware.tmforum.product.ProductRefOrValue;
 import org.fiware.tmforum.productordering.TMForumMapper;
 import org.fiware.tmforum.productordering.domain.ProductOrder;
 import org.fiware.tmforum.productordering.domain.ProductOrderItem;
 import reactor.core.publisher.Mono;
 
-import java.net.URI;
 import java.time.Clock;
 import java.util.*;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -63,11 +61,10 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 						IdHelper.toNgsiLd(UUID.randomUUID().toString(), ProductOrder.TYPE_PRODUCT_ORDER)));
 		productOrder.setOrderDate(clock.instant());
 
-		// chained outside getOrderCheckingMono, whose onErrorMap would turn the 403 into a 400
-		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(productOrder);
+		OfferingContractCheck contractCheck = prepareContractCheck(productOrder);
 		return create(getOrderCheckingMono(productOrder,
-						contractOfferings(OFFERINGS.offeringsToValidate(productOrder.getProductOrderItem())))
-						.flatMap(checked -> contractCheck.apply(
+						contractCheck.offeringsToValidate(OFFERINGS.offeringsToValidate(productOrder.getProductOrderItem())))
+						.flatMap(checked -> contractCheck.check(
 								OFFERINGS.offeringIds(productOrder.getProductOrderItem())).thenReturn(checked)),
 				ProductOrder.class)
 				.map(tmForumMapper::map)
@@ -107,11 +104,11 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 			productOrder.setProductOrderItem(null);
 		}
 
-		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(productOrder);
-		return patch(id, productOrder, stored -> getOrderCheckingMono(productOrder, contractOfferings(
+		OfferingContractCheck contractCheck = prepareContractCheck(productOrder);
+		return patch(id, productOrder, stored -> getOrderCheckingMono(productOrder, contractCheck.offeringsToValidate(
 						OFFERINGS.offeringsToValidate(productOrder.getProductOrderItem(), productOrder.getRelatedParty(),
 								stored.getProductOrderItem(), stored.getRelatedParty())))
-						.flatMap(checked -> contractCheck.apply(OFFERINGS.offeringIdsToDecide(
+						.flatMap(checked -> contractCheck.check(OFFERINGS.offeringIdsToDecide(
 								productOrder.getProductOrderItem(), productOrder.getRelatedParty(),
 								stored.getProductOrderItem(), stored.getRelatedParty())).thenReturn(checked)),
 				ProductOrder.class)
@@ -129,21 +126,9 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 				.map(HttpResponse::ok);
 	}
 
-	// built on the request thread, where the check reads the subject; a denial answers 403 through common's
-	// ContractPolicyDeniedExceptionHandler. Too many offerings in the body answer 400 here, before any read.
-	private Function<Collection<URI>, Mono<Void>> getContractCheck(ProductOrder productOrder) {
-		contractPolicyCheck.ifPresent(check -> check.refuseExcessOfferings(ProductOffering.class,
-				OFFERINGS.offeringIds(productOrder.getProductOrderItem())));
-		return contractPolicyCheck
-				.map(check -> check.contractCheckFor(ProductOffering.class, ProductOrder.TYPE_PRODUCT_ORDER,
-						productOrder.getId(), tmForumMapper.map(productOrder)))
-				.orElse(ids -> Mono.empty());
-	}
-
-	// validated only with the contract check, which skips an offering the caller may not see: unvalidated, a hidden
-	// one would skip it too, where it now answers 400 like an unknown id (AP-9)
-	private List<ReferencedEntity> contractOfferings(List<ReferencedEntity> offerings) {
-		return contractPolicyCheck.isPresent() ? offerings : List.of();
+	private OfferingContractCheck prepareContractCheck(ProductOrder productOrder) {
+		return OfferingContractCheck.prepare(contractPolicyCheck, ProductOrder.TYPE_PRODUCT_ORDER, productOrder.getId(),
+				tmForumMapper.map(productOrder), OFFERINGS.offeringIds(productOrder.getProductOrderItem()));
 	}
 
 	private Mono<ProductOrder> getOrderCheckingMono(ProductOrder productOrder, List<ReferencedEntity> contractOfferings) {

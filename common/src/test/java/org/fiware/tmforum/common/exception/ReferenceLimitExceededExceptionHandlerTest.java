@@ -18,13 +18,12 @@ class ReferenceLimitExceededExceptionHandlerTest {
 			new ReferenceLimitExceededExceptionHandler(new TmForumExceptionHandler());
 
 	@Test
-	void answersBadRequestNamingCountAndLimit() {
+	void answersBadRequestNamingTheLimit() {
 		HttpResponse<ErrorDetails> response = handler.handle(HttpRequest.POST("/productOffering", ""),
 				new ReferenceLimitExceededException(REFERENCED, LIMIT));
 
 		assertEquals(HttpStatus.BAD_REQUEST, response.getStatus());
 		String message = response.body().message();
-		assertTrue(message.contains(String.valueOf(REFERENCED)), message);
 		assertTrue(message.contains(String.valueOf(LIMIT)), message);
 	}
 }

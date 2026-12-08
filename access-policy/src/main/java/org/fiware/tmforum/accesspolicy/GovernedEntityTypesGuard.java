@@ -11,7 +11,7 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * Fails the boot when a registered carrier governs a type missing from {@link GovernedEntityTypes#ALL}: a module
+ * Fails the boot when a registered carrier governs a type missing from {@link AccessPolicyProperties#governedTypes()}: a module
  * without that carrier would pass references to such a type through undecided. The shared-models build checks
  * cover this project's carriers; the guard covers any carrier on the deployed classpath, a third-party one included.
  * A startup listener rather than {@code @Context}: Micronaut creates every {@code @Context} bean even when replaced.
@@ -20,20 +20,24 @@ import java.util.TreeSet;
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
 public class GovernedEntityTypesGuard implements ApplicationEventListener<StartupEvent> {
 
-	private static final String MISSING_TYPES = "Policy carriers govern %s, which GovernedEntityTypes.ALL does not "
-			+ "list; add them there, so modules without these carriers drop references to them.";
+	private static final String MISSING_TYPES = "Policy carriers govern %s, which neither GovernedEntityTypes.ALL nor "
+			+ "access-policy.additional-governed-types lists; list them in every module's configuration, so modules "
+			+ "without these carriers drop references to them.";
 
 	private final List<PolicyCarrier<?>> carriers;
+	private final AccessPolicyProperties properties;
 
-	public GovernedEntityTypesGuard(List<PolicyCarrier<?>> carriers) {
+	public GovernedEntityTypesGuard(List<PolicyCarrier<?>> carriers, AccessPolicyProperties properties) {
 		this.carriers = carriers;
+		this.properties = properties;
 	}
 
 	@Override
 	public void onApplicationEvent(StartupEvent event) {
+		Set<String> governed = properties.governedTypes();
 		Set<String> missing = new TreeSet<>();
 		carriers.forEach(carrier -> carrier.entityTypes().stream()
-				.filter(type -> !GovernedEntityTypes.ALL.contains(type))
+				.filter(type -> !governed.contains(type))
 				.forEach(missing::add));
 		if (!missing.isEmpty()) {
 			throw new ConfigurationException(MISSING_TYPES.formatted(missing));

@@ -411,24 +411,20 @@ notifications) it passes through.
 * Inline offerings (`…[].product.productOffering`) are reference-validated on order and quote writes
   when access policies are enabled, like direct ones. An order or quote naming an unknown inline
   offering used to be created and is now rejected with `400`. This is what keeps a hidden inline
-  offering from skipping the contract check outside the external-href bypass below.
-* External references. A hidden id under an href on a `references.external-hosts` host is accepted
-  and counted `external/skipped`, like an unknown external id, where it used to count
-  `external/resolved` (or `unresolved` for a type or version smuggle). `ContractPolicyCheck` reads the
-  offering through the same gate and skips such an offering, so no `403` confirms it. A `catalog`
-  decision that fails there answers `503` instead (see below).
-* **Contract-policy bypass, accepted** (decided by the product owner). A caller can create an order or
-  quote for a catalog-hidden offering by naming it under an href on a `references.external-hosts`
-  host. Its contract policy is not enforced, and the "no smuggling under another type or version, not
-  even as external" guard does not apply to hidden ids. Hiding existence was chosen over enforcing the
-  contract (`403`, which confirms the offering exists). It only affects deployments that configure
-  external hosts.
-* **No bypass during a PDP outage** (decided by the product owner). In `ContractPolicyCheck` a failing
-  `catalog` decision answers `503`, as a failing contract decision does, instead of hiding the offering.
-  Hidden, every offering named under an external href, a visible one included, would be written without
-  its contract check while the PDP is down. The `503` tells a stored id under an external href from an
-  unknown external one, but only during an outage; that was accepted. A local href never gets that far:
-  reference validation already answered `400`.
+  offering from skipping the contract check.
+* **No external-href bypass** (decided by the product owner). In `enforce`, a reference whose id names
+  a governed type (`GovernedEntityTypes.ALL` plus `additional-governed-types`) is validated as local
+  under any href, a `references.external-hosts` one included (`ReferenceClassifier` through
+  `GovernedExternalReferences`). A hidden or unknown id there answers the same `400` and counts
+  `local/unresolved`; a visible one resolves, keeps the type and version guard and is contract-checked
+  (`403` on a denial). The decision depends on the body alone, so it opens no oracle. The cost: a
+  reference to another deployment's entity of a governed type, named by its NGSI-LD id under that
+  deployment's href, is no longer accepted unvalidated. `observe` keeps the external classification and
+  logs `Observe mode skips the external reference …` at `INFO`.
+* A `catalog` decision that fails in `ContractPolicyCheck` answers `503`, as a failing contract
+  decision does, instead of hiding the offering (decided by the product owner). Reference validation
+  has usually answered `400` for that offering already; the `503` covers a decision that expired
+  between the two.
 * The policy resource views live in the shared-models modules, next to their carriers, so every module
   that validates a governed reference can render it. Their equivalence to the serving API's
   representation is tested (`ResourceViewEquivalenceTest`, `ServiceSpecificationViewEquivalenceTest`).
@@ -437,9 +433,13 @@ notifications) it passes through.
 * *Option 2: leave the port undecorated and document the oracle.* Rejected: it reduces the `404` of
   [AP-5](#ap-5--a-denied-read-answers-404-a-denied-order-answers-403) to a visibility nicety against
   any caller that can POST a referencing entity.
+* *Skip a hidden offering under an external href like an unknown external id.* Rejected by the product
+  owner: an order or quote could be written for an offering the caller may neither see nor contract for.
 * *Enforce the contract policy on a hidden offering under an external href* (`403`). Rejected: the
   `403` confirms that the offering exists.
 * *Reject any governed-type reference under an external href whose id is stored locally.* Rejected:
   that answer differs from an unknown external id's and is itself an oracle.
+* *Reject every governed-type reference under an external href, behind a flag.* Not taken: validating
+  it as local closes the bypass as well and still accepts a visible one; a flag would reopen it.
 * *Skip the offering when the contract check's `catalog` decision fails, like a denial.* Rejected: it
   writes an order or quote without its contract check whenever the PDP is down.

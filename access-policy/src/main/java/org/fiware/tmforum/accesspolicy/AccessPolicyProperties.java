@@ -4,6 +4,11 @@ import io.micronaut.context.annotation.ConfigurationProperties;
 import lombok.Data;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Configuration of the policy-based access control, see doc/access-policies/ARCHITECTURE.md § Configuration.
@@ -104,6 +109,12 @@ public class AccessPolicyProperties {
 	private int maxReferences = DEFAULT_MAX_REFERENCES;
 
 	/**
+	 * NGSI-LD types a third-party {@link PolicyCarrier} governs, besides {@link GovernedEntityTypes#ALL}. Every module of
+	 * the deployment must list them, so one without that carrier still drops references to them.
+	 */
+	private List<String> additionalGovernedTypes = List.of();
+
+	/**
 	 * How long one load of the container index may take, its scan and one read by id per container included. Past it
 	 * the load fails like a failed scan, so raise it with {@code max-container-scan} or on a slow broker.
 	 */
@@ -125,6 +136,14 @@ public class AccessPolicyProperties {
 	private Jwt jwt = new Jwt();
 
 	private Audit audit = new Audit();
+
+	/** {@link GovernedEntityTypes#ALL} plus {@code additional-governed-types}. */
+	public Set<String> governedTypes() {
+		Stream<String> additional = additionalGovernedTypes == null ? Stream.empty()
+				: additionalGovernedTypes.stream().filter(Objects::nonNull).map(String::trim)
+						.filter(type -> !type.isEmpty());
+		return Stream.concat(GovernedEntityTypes.ALL.stream(), additional).collect(Collectors.toUnmodifiableSet());
+	}
 
 	/**
 	 * Whether decisions are enforced or only observed.
