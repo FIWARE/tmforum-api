@@ -1,0 +1,11 @@
+micronaut:
+  caches:
+    # access-policy PDP verdicts (DecisionCache) and composition walk (CompositionCache); both are checked eagerly at
+    # startup once access-policy.enabled=true, so AccessPolicyDocumentSpecificationIT cannot start without them.
+    # The entities cache is left out on purpose: the other ITs of this module run uncached.
+    decisions:
+      maximumSize: 10000
+      expire-after-write: ${access-policy.decision-ttl:60s}
+    policy-compositions:
+      maximumSize: 10000
+      expire-after-write: ${access-policy.decision-ttl:60s}

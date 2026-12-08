@@ -72,6 +72,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	private final AtomicInteger requestCount = new AtomicInteger();
 	private final AtomicReference<Answer> defaultAnswer = new AtomicReference<>(denyByDefault());
 	private final AtomicReference<Integer> failureStatus = new AtomicReference<>();
+	private final Map<String, Integer> policyFailureStatus = new ConcurrentHashMap<>();
 	private final AtomicReference<Duration> delay = new AtomicReference<>(Duration.ZERO);
 
 	private StubPolicyDecisionPoint(HttpServer server) {
@@ -149,6 +150,12 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		return this;
 	}
 
+	/** Answers every request for {@code policyUid} with {@code status} and no body, until {@link #reset()}. */
+	public StubPolicyDecisionPoint failWith(String policyUid, int status) {
+		policyFailureStatus.put(policyUid, status);
+		return this;
+	}
+
 	/** Holds every answer back by {@code delay}, until {@link #reset()}. */
 	public StubPolicyDecisionPoint delay(Duration delay) {
 		this.delay.set(delay);
@@ -196,6 +203,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		requestCount.set(0);
 		defaultAnswer.set(denyByDefault());
 		failureStatus.set(null);
+		policyFailureStatus.clear();
 		delay.set(Duration.ZERO);
 	}
 
@@ -277,6 +285,10 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 			requests.add(request);
 			pause();
 			Integer status = failureStatus.get();
+			String uid = policyUid(request);
+			if (status == null && uid != null) {
+				status = policyFailureStatus.get(uid);
+			}
 			if (status != null) {
 				exchange.sendResponseHeaders(status, NO_BODY);
 				return;
