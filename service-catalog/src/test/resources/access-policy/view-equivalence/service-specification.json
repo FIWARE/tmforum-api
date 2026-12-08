@@ -4,6 +4,7 @@
   "description": "Every mapped attribute of a service specification",
   "isBundle": false,
   "lifecycleStatus": "Active",
+  "lastUpdate": "2026-02-01T08:30:00Z",
   "name": "K8S Cluster API",
   "version": "1.0.0",
   "attachment": [{ "id": "urn:ngsi-ld:attachment:a", "name": "Manual", "url": "https://example.org/manual.pdf" }],

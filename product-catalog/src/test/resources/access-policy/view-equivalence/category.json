@@ -4,6 +4,7 @@
   "description": "Every mapped attribute of a category",
   "isRoot": false,
   "lifecycleStatus": "Active",
+  "lastUpdate": "2026-02-01T08:30:00Z",
   "name": "Compute",
   "parentId": "urn:ngsi-ld:category:root",
   "version": "1.0",
