@@ -60,7 +60,7 @@ None of them should be discovered during Phase 2.
 | # | What the design says | What the code says | Ticket |
 |---|---|---|---|
 | **D1** | `PolicyEnforcingEntityRepository` is `@Primary` and injects `NgsiLdEntityRepository` by concrete type | Three ways wrong on `ticket-88/work`. `access-policy` cannot see that class, and **both ArchUnit rules forbid it anyway**: [`StorageBoundaryTest`](../../common/src/test/java/org/fiware/tmforum/common/architecture/StorageBoundaryTest.java) and [`ControllerStorageBoundaryTest`](../../all-in-one/src/test/java/org/fiware/tmforum/architecture/ControllerStorageBoundaryTest.java). There are now **two** adapters, so naming one leaves the other undecorated. And **`@Primary` is already taken**: `PostgresEntityRepository` and `PostgresReferencesRepository` are both `@Singleton @Primary @Requires(env = postgresql)`, which is how an adapter wins over the NGSI-LD one — a third `@Primary` bean makes the injection ambiguous | [AP-02](#ap-02--a-qualifier-for-the-storage-adapter-so-a-decorator-is-possible-at-all) |
-| **D2** | "One seam covers everything … and reads from `ReferenceValidationService` — all of them" ([AP-3](./DECISIONS.md#ap-3--enforce-at-the-storage-port)) | `ReferenceValidationService` reads through [`ReferenceReadRepository`](../../storage-api/src/main/java/org/fiware/tmforum/storage/ReferenceReadRepository.java), a **different port**. A decorator on `EntityRepository` does not see it, which leaves an existence oracle open against [C7](./ANALYSIS.md#constraints-that-shape-any-solution). On `ticket-88/work` the port grew a bulk `findReferences` and `StoredReference.version`, so the oracle now leaks the current version label of a hidden entity too — every governed type is in `VersionedEntity.VERSIONED_TYPES` | [AP-17](#ap-17--close-the-reference-port-existence-oracle) |
+| **D2** | "One seam covers everything … and reads from `ReferenceValidationService` — all of them" ([AP-3](./DECISIONS.md#ap-3--enforce-at-the-storage-port)) | `ReferenceValidationService` reads through [`ReferenceReadRepository`](../../storage-api/src/main/java/org/fiware/tmforum/storage/ReferenceReadRepository.java), a **different port**. A decorator on `EntityRepository` does not see it, which leaves an existence oracle open against [C7](./ANALYSIS.md#constraints-that-shape-any-solution). On `ticket-88/work` the port grew a bulk `findReferences` and `StoredReference.version`, so the oracle now leaks the current version label of a hidden entity too — every governed type is in `VersionedEntity.VERSIONED_TYPES`. **Resolved by AP-17** ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)): `PolicyEnforcingReferenceReadRepository` decorates the port and drops references the subject may not read | [AP-17](#ap-17--close-the-reference-port-existence-oracle) |
 | **D3** | A denied order answers `403` | [`TmForumExceptionReason`](../../common/src/main/java/org/fiware/tmforum/common/exception/TmForumExceptionReason.java) has no `FORBIDDEN`, and [`TmForumExceptionHandler`](../../common/src/main/java/org/fiware/tmforum/common/exception/TmForumExceptionHandler.java)'s `default ->` renders `500` | [AP-15](#ap-15--a-forbidden-exception-reason) |
 | **D4** | "The policy arrives with the entity … `productOfferingTerm.accessPolicy` is deserialised with the offering" | [`ProductOfferingTerm`](../../product-shared-models/src/main/java/org/fiware/tmforum/product/ProductOfferingTerm.java) has four fields and none of them is a policy. The pair survives in `Entity.additionalProperties` as `UnmappedProperty`, through a nested `PROPERTY_LIST` mapping. **Resolved by AP-01: preserved** on all three storages and through the Redis cache, except the offering term on Scorpio, where it is lossy: the single-element `permission` is compacted to an object, which `ScopedPolicyResolution` still resolves ([correction](./AP-01_FINDINGS.md)). This holds provided the term carries a `@schemaLocation` (without one the POST is a `400`). Both specification carriers are preserved too ([finding](./AP-01_FINDINGS.md)) | [AP-01](#ap-01--prove-the-policy-survives-the-entity-round-trip) |
 | **D5** | "Writes pass straight through" | New on `ticket-88/work`: `ControllerStorageBoundaryTest` now fails any class outside the two adapter packages that calls `createDomainEntity`/`updateDomainEntity`/`deleteDomainEntity` without implementing `EntityEventPublisher`. A decorator of `EntityRepository` has to implement those three methods, and delegating them **violates that rule** | [AP-08](#ap-08--the-decorator-get-only) |
@@ -101,7 +101,7 @@ unchanged and AP-07 is not blocked. The one authoring rule is that the offering 
 | [AP-14](#ap-14--catalog-and-category-policies) | Catalog and category policies | 3 | AP-12 | L |
 | [AP-15](#ap-15--a-forbidden-exception-reason) | A `FORBIDDEN` exception reason | 4 | — | S |
 | [AP-16](#ap-16--the-contract-policy-check-on-order-and-quote-creation) | The contract-policy check on order and quote creation | 4 | AP-11, AP-15 | M |
-| [AP-17](#ap-17--close-the-reference-port-existence-oracle) | Close the reference-port existence oracle | 4 | AP-08 | M |
+| [AP-17](#ap-17--close-the-reference-port-existence-oracle) | Close the reference-port existence oracle (resolved) | 4 | AP-08 | M |
 | [AP-18](#ap-18--the-access-audit-log) | The access audit log | 5 | AP-09 | M |
 | [AP-19](#ap-19--the-cursor-memo) | The cursor memo | 5 | AP-12 | M |
 | [AP-20](#ap-20--predicate-push-down) | Predicate push-down | 6 | AP-12 | L |
@@ -491,8 +491,9 @@ PAP permits their token, not because they are exempt.
 
 **In scope.**
 * `resource.entity` in the PDP request: the governed entity whole, in its TMF representation, through
-  a `PolicyResourceView` in the API module serving the type; `Source.ENTITY_UNRENDERABLE` when it
-  cannot be rendered.
+  a `PolicyResourceView` (moved by [AP-17](#ap-17--close-the-reference-port-existence-oracle) from the
+  API module serving the type to the shared-models module next to the carrier);
+  `Source.ENTITY_UNRENDERABLE` when it cannot be rendered.
 * `subject.token`: the validated bearer token as presented.
 * Removing `owner-exempt`, `anonymous-decision`, `bypass-unauthenticated`, `bypass-roles` and
   `bypass-subjects`, with a boot failure if one is still set.
@@ -832,7 +833,9 @@ with `403` before anything is written
   [`ProductOrderingApiController`](../../product-ordering-management/src/main/java/org/fiware/tmforum/productordering/rest/ProductOrderingApiController.java)
   and `QuoteApiController`, where the reference is already resolved through `getCheckingMono`.
 * Load the referenced offering **through the delegate**, so an offering that is invisible at scope
-  `catalog` still resolves and the decision is the contract policy's to make.
+  `catalog` still resolves and the decision is the contract policy's to make. Superseded by
+  [AP-17](#ap-17--close-the-reference-port-existence-oracle): the offering is read through the
+  `catalog` gate, and a hidden one fails reference validation first.
 * Evaluate at `contract.negotiation`; on denial throw `FORBIDDEN` naming the offering and the failing
   policy uid, so the consumer can work out which credential to obtain.
 * Nothing is persisted on denial — no order in an intermediate state.
@@ -862,7 +865,9 @@ with `403` before anything is written
 * The `403` message depends on why: a denying policy, a policy the server cannot evaluate (contact
   its provider), an order the server cannot render (contact the operator), or the default deny.
 * The decision is for the token's subject; the customer `relatedParty` is not bound to it.
-* The existence oracle of the `403` is left to [AP-17](#ap-17--close-the-reference-port-existence-oracle).
+* The existence oracle of the `403` was left to [AP-17](#ap-17--close-the-reference-port-existence-oracle),
+  which closed it: the check now reads the offering through the `catalog` gate, and reference
+  validation hides an offering the caller cannot see before the check runs.
 
 **Tests.** `AccessPolicyOrderingIT`, `AccessPolicyQuoteIT`, and the ordering half of
 `AccessPolicyProductOfferingIT`.
@@ -915,6 +920,20 @@ is corrected.
   not multiply PDP calls.
 
 **Tests.** `AccessPolicyReferenceValidationIT`.
+
+**Resolved** (ticket 196) with option 1, recorded as
+[AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read).
+`PolicyEnforcingReferenceReadRepository` in `access-policy` decorates `ReferenceReadRepository` and
+covers all three methods. A governed reference goes through the `get` gate keyed on its stored type, so
+the decision cache, `observe` mode and the PDP-call coalescing are the same; without a request it
+passes through. `ContractPolicyCheck` reads the offering through the same gate, the policy resource
+views moved to the shared-models modules so every validating module can render a governed type, and a
+module without a type's carrier drops such references. A hidden offering under an external href is
+accepted like an unknown external id, so its contract policy is not enforced: a contract-policy
+bypass, accepted by wistefan on PR #28 because the `403` would confirm the offering exists. Besides
+`AccessPolicyReferenceValidationIT` (product-catalog), `AccessPolicyDocumentSpecificationIT`,
+`AccessPolicyOrderingIT`, `AccessPolicyQuoteIT` and `PolicyEnforcingReferenceReadRepositoryContractIT`
+cover it.
 
 ---
 
