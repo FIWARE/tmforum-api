@@ -1,6 +1,7 @@
 package org.fiware.tmforum.product;
 
 import org.fiware.tmforum.common.domain.RelatedParty;
+import org.fiware.tmforum.common.validation.ReferencedEntity;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -52,6 +53,34 @@ class OfferingReferencesTest {
 	void collectsDirectInlineAndNestedOfferings() {
 		assertEquals(List.of(STORED, INLINE, NESTED),
 				OFFERINGS.offeringIds(List.of(item(STORED), inlineItem(INLINE, item(NESTED)))));
+	}
+
+	@Test
+	void validatesOnlyTheInlineOfferingsOfACreate() {
+		assertEquals(List.of(INLINE, NESTED), ids(OFFERINGS.offeringsToValidate(
+				List.of(item(STORED), inlineItem(INLINE, inlineItem(NESTED))))));
+	}
+
+	static Stream<Arguments> patchesToValidate() {
+		return Stream.of(
+				Arguments.of("items replaced", List.of(item(ADDED), inlineItem(INLINE)), null, List.of(INLINE)),
+				Arguments.of("items replaced, customer repointed", List.of(inlineItem(INLINE)),
+						parties(OTHER_CUSTOMER, CUSTOMER_ROLE), List.of(INLINE)),
+				Arguments.of("customer repointed, items untouched", null, parties(OTHER_CUSTOMER, CUSTOMER_ROLE),
+						List.of(STORED, NESTED)),
+				Arguments.of("nothing repointed", null, parties(CUSTOMER, CUSTOMER_ROLE), List.of()));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("patchesToValidate")
+	void validatesWhatThePatchDecidesAndItsItemsDoNotCheck(String name, List<QuoteItem> patchItems,
+			List<RelatedParty> patchParties, List<URI> expected) {
+		assertEquals(expected, ids(OFFERINGS.offeringsToValidate(patchItems, patchParties,
+				List.of(item(STORED), inlineItem(NESTED)), parties(CUSTOMER, CUSTOMER_ROLE))));
+	}
+
+	private static List<URI> ids(List<ReferencedEntity> offerings) {
+		return offerings.stream().map(ReferencedEntity::getEntityId).toList();
 	}
 
 	static Stream<Arguments> patches() {

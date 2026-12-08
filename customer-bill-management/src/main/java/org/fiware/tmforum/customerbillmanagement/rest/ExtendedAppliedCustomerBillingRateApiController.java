@@ -1,6 +1,7 @@
 package org.fiware.tmforum.customerbillmanagement.rest;
 
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.annotation.Controller;
 import lombok.extern.slf4j.Slf4j;
@@ -78,6 +79,7 @@ public class ExtendedAppliedCustomerBillingRateApiController extends AbstractApi
 
     @Override
     public Mono<HttpResponse<AppliedCustomerBillingRateVO>> updateAppliedCustomerBillingRate(String id, AppliedCustomerBillingRateUpdateVO appliedCustomerBillingRateUdpate) {
+        PropagatedContext context = PropagatedContext.getOrEmpty();
         // non-ngsi-ld ids cannot exist.
         if (!IdHelper.isNgsiLdId(id)) {
             throw new TmForumException("Did not receive a valid id, such appliedCustomerBillingRate cannot exist.",
@@ -99,7 +101,8 @@ public class ExtendedAppliedCustomerBillingRateApiController extends AbstractApi
                         throw new TmForumException("If an AppliedCustomerBillingRate is not yet billed, the billing account needs to be included.", TmForumExceptionReason.INVALID_DATA);
                     }
                 })
-                .flatMap(acbr -> patch(id, updatedCustomerBillingRate, getCheckingMono(updatedCustomerBillingRate), AppliedCustomerBillingRate.class))
+                .flatMap(acbr -> inRequestContext(context, () -> patch(id, updatedCustomerBillingRate,
+                        getCheckingMono(updatedCustomerBillingRate), AppliedCustomerBillingRate.class)))
                 .map(tmForumMapper::map)
                 .map(HttpResponse::ok);
     }

@@ -62,10 +62,11 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 			throw new TmForumException("Quotes need at least one QuoteItem.", TmForumExceptionReason.INVALID_DATA);
 		}
 
-		// chained outside getCheckingMono, whose onErrorMap would turn the 403 into a 400
+		// chained outside getQuoteCheckingMono, whose onErrorMap would turn the 403 into a 400
 		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(quote);
-		return create(getCheckingMono(quote).flatMap(checked ->
-						contractCheck.apply(OFFERINGS.offeringIds(quote.getQuoteItem())).thenReturn(checked)), Quote.class)
+		return create(getQuoteCheckingMono(quote, contractOfferings(OFFERINGS.offeringsToValidate(quote.getQuoteItem())))
+						.flatMap(checked -> contractCheck.apply(OFFERINGS.offeringIds(quote.getQuoteItem()))
+								.thenReturn(checked)), Quote.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::created);
 	}
@@ -79,8 +80,15 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 				.orElse(ids -> Mono.empty());
 	}
 
-	private Mono<Quote> getCheckingMono(Quote quote) {
+	// validated only with the contract check, which skips an offering the caller may not see: unvalidated, a hidden
+	// one would skip it too, where it now answers 400 like an unknown id (AP-9)
+	private List<ReferencedEntity> contractOfferings(List<ReferencedEntity> offerings) {
+		return contractPolicyCheck.isPresent() ? offerings : List.of();
+	}
+
+	private Mono<Quote> getQuoteCheckingMono(Quote quote, List<ReferencedEntity> contractOfferings) {
 		List<List<? extends ReferencedEntity>> references = new ArrayList<>();
+		references.add(contractOfferings);
 		references.add(quote.getAgreement());
 		references.add(quote.getBillingAccount());
 		references.add(quote.getProductOfferingQualification());
@@ -178,7 +186,10 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 		}
 
 		Function<Collection<URI>, Mono<Void>> contractCheck = getContractCheck(quote);
-		return patch(id, quote, stored -> getCheckingMono(quote).flatMap(checked -> contractCheck.apply(
+		return patch(id, quote, stored -> getQuoteCheckingMono(quote, contractOfferings(
+						OFFERINGS.offeringsToValidate(quote.getQuoteItem(), quote.getRelatedParty(), stored.getQuoteItem(),
+								stored.getRelatedParty())))
+						.flatMap(checked -> contractCheck.apply(
 						OFFERINGS.offeringIdsToDecide(quote.getQuoteItem(), quote.getRelatedParty(),
 								stored.getQuoteItem(), stored.getRelatedParty())).thenReturn(checked)),
 				Quote.class)

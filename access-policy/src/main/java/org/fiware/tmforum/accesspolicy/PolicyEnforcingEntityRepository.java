@@ -126,7 +126,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	}
 
 	/** Enforces the outcome, or in {@code observe} admits it whatever it is and logs a would-be drop. */
-	private boolean admits(AccessDecision decision, String method, String type, URI id, Subject subject) {
+	boolean admits(AccessDecision decision, String method, String type, URI id, Subject subject) {
 		if (decision.permitted()) {
 			return true;
 		}

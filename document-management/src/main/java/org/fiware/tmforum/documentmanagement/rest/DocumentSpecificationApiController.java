@@ -1,5 +1,6 @@
 package org.fiware.tmforum.documentmanagement.rest;
 
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.annotation.Controller;
 import jakarta.annotation.Nullable;
@@ -55,6 +56,7 @@ public class DocumentSpecificationApiController extends AbstractApiController<Do
     @Override
     public Mono<HttpResponse<DocumentSpecificationVO>> createDocumentSpecification(
             DocumentSpecificationCreateVO createVO) {
+        PropagatedContext context = PropagatedContext.getOrEmpty();
 
         if (createVO.getName() == null || createVO.getName().trim().isEmpty()) {
             throw new TmForumException(
@@ -83,7 +85,8 @@ public class DocumentSpecificationApiController extends AbstractApiController<Do
                 : Mono.just(docSpec);
 
         return preparedSpec
-                .flatMap(spec -> create(getCheckingMono(spec), DocumentSpecification.class))
+                .flatMap(spec -> inRequestContext(context,
+                        () -> create(getCheckingMono(spec), DocumentSpecification.class)))
                 .map(tmForumMapper::map)
                 .map(HttpResponse::created);
     }
@@ -123,6 +126,7 @@ public class DocumentSpecificationApiController extends AbstractApiController<Do
     public Mono<HttpResponse<DocumentSpecificationVO>> patchDocumentSpecification(
             String id,
             DocumentSpecificationUpdateVO updateVO) {
+        PropagatedContext context = PropagatedContext.getOrEmpty();
         if (!IdHelper.isNgsiLdId(id)) {
             throw new TmForumException(
                     "Did not receive a valid id, such document specification cannot exist.",
@@ -139,9 +143,11 @@ public class DocumentSpecificationApiController extends AbstractApiController<Do
                         if (updatedSpec.getAtSchemaLocation() == null) {
                             updatedSpec.setAtSchemaLocation(existing.getAtSchemaLocation());
                         }
-                        return patch(id, updatedSpec, getCheckingMono(updatedSpec), DocumentSpecification.class);
+                        return inRequestContext(context, () -> patch(id, updatedSpec,
+                                getCheckingMono(updatedSpec), DocumentSpecification.class));
                     })
-                    .switchIfEmpty(Mono.defer(() -> patch(id, updatedSpec, getCheckingMono(updatedSpec), DocumentSpecification.class)))
+                    .switchIfEmpty(inRequestContext(context, () -> patch(id, updatedSpec,
+                            getCheckingMono(updatedSpec), DocumentSpecification.class)))
                     .map(tmForumMapper::map)
                     .map(HttpResponse::ok);
         }
@@ -164,7 +170,8 @@ public class DocumentSpecificationApiController extends AbstractApiController<Do
                             .thenReturn(updatedSpec);
                 })
                 .switchIfEmpty(Mono.just(updatedSpec))
-                .flatMap(spec -> patch(id, spec, getCheckingMono(spec), DocumentSpecification.class))
+                .flatMap(spec -> inRequestContext(context,
+                        () -> patch(id, spec, getCheckingMono(spec), DocumentSpecification.class)))
                 .map(tmForumMapper::map)
                 .map(HttpResponse::ok);
     }
