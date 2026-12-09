@@ -324,6 +324,59 @@ public class PostgresEntityRepository implements EntityRepository {
                 .onErrorMap(failure -> PostgresFailures.queryFailure(StorageOperation.LIST, LIST_FAILED, failure));
     }
 
+    @Override
+    public <T> Mono<PagedResult<T>> findEntitiesAfter(Integer limit, Class<T> entityClass,
+            EntityQuery query, String ids, String types, String cursor) {
+        return listAfter(limit, types, query, ids, cursor, ignored -> entityClass);
+    }
+
+    @Override
+    public <T> Mono<PagedResult<T>> findEntitiesPolymorphicAfter(Integer limit, String types,
+            EntityQuery query, String ids, String cursor, Function<String, Class<? extends T>> typeToClass) {
+        return listAfter(limit, types, query, ids, cursor, typeToClass);
+    }
+
+    private <T> Mono<PagedResult<T>> listAfter(Integer limit, String types, EntityQuery query, String ids,
+            String token, Function<String, Class<? extends T>> typeToClass) {
+        return Mono.defer(() -> {
+            String[] typeList = split(types);
+            if (typeList == null || typeList.length == 0) {
+                throw new StorageException(StorageOperation.LIST, StorageErrorReason.UNKNOWN, TYPES_REQUIRED);
+            }
+            if (limit == null || limit < 0) {
+                throw new QueryException("Cursor pagination requires a non-negative limit.");
+            }
+            SqlFragment predicate = listPredicate(typeList, split(ids), query);
+            List<Object> bindings = new ArrayList<>(predicate.bindings());
+            PostgresCursorPagination cursor = new PostgresCursorPagination(renderer, query, token,
+                    bindings.size() + 1);
+            bindings.addAll(cursor.bindings());
+            String sql = "SELECT type, data::text AS data, " + cursor.selection() + " AS cursor_values FROM "
+                    + QUALIFIED_ENTITY_TABLE + predicate.sql() + " AND " + cursor.condition()
+                    + " " + cursor.orderBy() + " LIMIT $" + (bindings.size() + 1);
+            // Read one extra row to decide whether there is a next page, without counting every remaining row.
+            bindings.add((long) limit + 1);
+            return Mono.usingWhen(connectionFactory.create(),
+                            connection -> compilePatterns(connection, query)
+                                    .then(PostgresStatements.execute(connection, sql,
+                                                    statement -> bindAll(statement, bindings),
+                                                    result -> result.map(row -> new CursorRow(
+                                                            row.get(TYPE_COLUMN, String.class),
+                                                            row.get(DATA_COLUMN, String.class),
+                                                            row.get("cursor_values", String.class))))
+                                            .collectList()),
+                            Connection::close)
+                    .map(rows -> {
+                        List<CursorRow> page = rows.subList(0, Math.min(limit, rows.size()));
+                        String next = rows.size() > limit && !page.isEmpty()
+                                ? cursor.next(page.getLast().values()) : null;
+                        return new PagedResult<T>(page.stream()
+                                .map(row -> this.<T>toEntity(row.type(), row.data(), typeToClass)).toList(),
+                                0, limit, null, next);
+                    });
+        }).onErrorMap(failure -> PostgresFailures.queryFailure(StorageOperation.LIST, LIST_FAILED, failure));
+    }
+
     private <T> Mono<PagedResult<T>> listPage(Integer offset, Integer limit, ListStatements statements,
                                               EntityQuery query, Function<String, Class<? extends T>> typeToClass) {
         // one connection for the pattern check, the page and the count
@@ -342,6 +395,17 @@ public class PostgresEntityRepository implements EntityRepository {
 
     // $1 holds the types, $2 the ids if any, then the filter's and the order's parameters, then LIMIT and OFFSET
     private ListStatements listStatements(String[] typeList, String[] idList, EntityQuery query) {
+        SqlFragment predicate = listPredicate(typeList, idList, query);
+        List<Object> bindings = new ArrayList<>(predicate.bindings());
+        SqlFragment orderBy = renderer.orderBy(query, bindings.size() + 1);
+        bindings.addAll(orderBy.bindings());
+        String page = LIST_COLUMNS + QUALIFIED_ENTITY_TABLE + predicate.sql() + ORDER_SEPARATOR + orderBy.sql()
+                + String.format(PAGE, bindings.size() + 1, bindings.size() + 2);
+        return new ListStatements(page, bindings, COUNT_COLUMNS + QUALIFIED_ENTITY_TABLE + predicate.sql(),
+                predicate.bindings());
+    }
+
+    private SqlFragment listPredicate(String[] typeList, String[] idList, EntityQuery query) {
         List<Object> bindings = new ArrayList<>();
         bindings.add(typeList);
         String predicate = TYPE_PREDICATE;
@@ -354,13 +418,7 @@ public class PostgresEntityRepository implements EntityRepository {
             bindings.addAll(filter.bindings());
             predicate += FILTER_SEPARATOR + filter.sql();
         }
-        List<Object> predicateBindings = List.copyOf(bindings);
-        SqlFragment orderBy = renderer.orderBy(query, bindings.size() + 1);
-        bindings.addAll(orderBy.bindings());
-        String page = LIST_COLUMNS + QUALIFIED_ENTITY_TABLE + predicate + ORDER_SEPARATOR + orderBy.sql()
-                + String.format(PAGE, bindings.size() + 1, bindings.size() + 2);
-        return new ListStatements(page, bindings, COUNT_COLUMNS + QUALIFIED_ENTITY_TABLE + predicate,
-                predicateBindings);
+        return new SqlFragment(predicate, bindings);
     }
 
     // an invalid pattern is the client's error, and must be one even when no row reaches it
@@ -406,12 +464,16 @@ public class PostgresEntityRepository implements EntityRepository {
     }
 
     private <T> T toEntity(ListedRow row, Function<String, Class<? extends T>> typeToClass) {
-        Class<? extends T> entityClass = typeToClass.apply(row.type());
+        return toEntity(row.type(), row.data(), typeToClass);
+    }
+
+    private <T> T toEntity(String type, String data, Function<String, Class<? extends T>> typeToClass) {
+        Class<? extends T> entityClass = typeToClass.apply(type);
         if (entityClass == null) {
             throw new StorageException(StorageOperation.LIST, StorageErrorReason.UNKNOWN,
-                    String.format("No class is known for the stored type %s.", row.type()));
+                    String.format("No class is known for the stored type %s.", type));
         }
-        return documents.fromDocument(row.data(), entityClass, StorageOperation.LIST);
+        return documents.fromDocument(data, entityClass, StorageOperation.LIST);
     }
 
     private <R> Flux<R> execute(String sql, Function<Statement, Statement> binder,
@@ -447,6 +509,9 @@ public class PostgresEntityRepository implements EntityRepository {
         static StoredRow of(Readable row) {
             return new StoredRow(row.get(TYPE_COLUMN, String.class), row.get(DATA_COLUMN, String.class));
         }
+    }
+
+    private record CursorRow(String type, String data, String values) {
     }
 
     // the count shares the page's predicate and its parameters, without the order and the paging
