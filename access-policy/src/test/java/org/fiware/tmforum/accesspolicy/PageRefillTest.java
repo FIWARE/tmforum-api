@@ -1,8 +1,11 @@
 package org.fiware.tmforum.accesspolicy;
 
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
+import org.fiware.tmforum.accesspolicy.PageRefill.Continuation;
 import org.fiware.tmforum.accesspolicy.PageRefill.ExactDegrade;
 import org.fiware.tmforum.accesspolicy.PageRefill.RefillBounds;
+import org.fiware.tmforum.accesspolicy.PageRefill.RefillResult;
+import org.fiware.tmforum.accesspolicy.PageRefill.Resume;
 import org.fiware.tmforum.storage.PagedResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -18,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.stream.IntStream;
@@ -59,6 +63,13 @@ class PageRefillTest {
 	private static final Duration VIRTUAL_HORIZON = Duration.ofHours(1);
 	private static final Duration LOOP_GUARD = Duration.ofSeconds(10);
 	private static final Consumer<ExactDegrade> NO_DEGRADE = reason -> { };
+	private static final String ID_PREFIX = "urn:item:";
+	private static final int RESUME_AT = 500;
+	private static final int DEEP_COLLECTION = 3000;
+	private static final int RESUME_LIMIT = 10;
+	private static final int WIDE_LIMIT = 250;
+	private static final int WIDE_LIMIT_ABOVE_SMALL_WINDOW = 30;
+	private static final int TINY_MAX_WINDOW = 10;
 
 	/** Which items of a collection of a given size the PDP denies. */
 	enum Hiding {
@@ -102,6 +113,9 @@ class PageRefillTest {
 		private final List<Integer> windows = new ArrayList<>();
 		private final List<Integer> returned = new ArrayList<>();
 		private final List<Integer> decided = Collections.synchronizedList(new ArrayList<>());
+		private final List<Integer> verified = new ArrayList<>();
+		/** Items that {@link #verify} denies although {@link #hiding} permits them, e.g. a policy changed since. */
+		private final List<Integer> revoked = new ArrayList<>();
 		private final List<ExactDegrade> degradations = new ArrayList<>();
 		private int shortOnCall;
 		private IntFunction<Duration> decisionDelay;
@@ -149,6 +163,31 @@ class PageRefillTest {
 			return decisionDelay == null ? decision : decision.delayElement(decisionDelay.apply(item));
 		}
 
+		private Mono<Boolean> verify(Integer item) {
+			verified.add(item);
+			return Mono.just(!hiding.hides(item, size) && !revoked.contains(item));
+		}
+
+		private Storage revoking(int item) {
+			revoked.add(item);
+			return this;
+		}
+
+		private Mono<RefillResult<Integer>> refill(int offset, int limit, RefillBounds bounds, TotalCount totalCount,
+				Optional<Resume> resume) {
+			return PageRefill.fill(offset, limit, bounds, totalCount, this::fetch, this::admit, degradations::add,
+					resume, item -> Optional.of(id(item)), this::verify);
+		}
+
+		/** Every fetch starts where the previous one's items ended, beginning at {@code start}. */
+		private void assertContiguousFrom(int start) {
+			int expected = start;
+			for (int call = 0; call < offsets.size(); call++) {
+				assertEquals(expected, offsets.get(call), "storage offset of fetch " + call);
+				expected += returned.get(call);
+			}
+		}
+
 		private List<Integer> permitted() {
 			return IntStream.range(0, size).filter(item -> !hiding.hides(item, size)).boxed().toList();
 		}
@@ -182,6 +221,23 @@ class PageRefillTest {
 				expected += returned.get(call);
 			}
 		}
+	}
+
+	private static String id(int item) {
+		return ID_PREFIX + item;
+	}
+
+	private static Resume resumeOf(Continuation continuation) {
+		return new Resume(continuation.filteredOffset(), continuation.storageOffset(), continuation.boundaryId());
+	}
+
+	/** The continuation of the page at {@code offset}: present only when the page is full. */
+	private static Optional<Continuation> expectedContinuation(List<Integer> permitted, int offset, int limit) {
+		if (permitted.size() - offset < limit) {
+			return Optional.empty();
+		}
+		int last = permitted.get(offset + limit - 1);
+		return Optional.of(new Continuation(offset + limit, last + 1, id(last)));
 	}
 
 	private static List<Integer> range(int from, int to) {
@@ -679,5 +735,198 @@ class PageRefillTest {
 				(offset, window) -> Mono.empty(), item -> Mono.just(true), NO_DEGRADE);
 
 		StepVerifier.create(refill).expectError(IllegalStateException.class).verify();
+	}
+
+	static Stream<Arguments> resumedWalks() {
+		return Stream.of(Hiding.values()).flatMap(hiding -> Stream.of(1, SMALL_LIMIT).flatMap(limit ->
+				Stream.of(FACTOR_ONE, FACTOR_FOUR).flatMap(factor -> Stream.of(TotalCount.OMIT, TotalCount.EXACT)
+						.map(totalCount -> Arguments.of(hiding, limit, factor, totalCount)))));
+	}
+
+	@ParameterizedTest(name = "{0}, limit {1}, factor {2}, {3}")
+	@MethodSource("resumedWalks")
+	void resumedPagesEqualFreshPages(Hiding hiding, int limit, int factor, TotalCount totalCount) {
+		RefillBounds bounds = new RefillBounds(factor, SMALL_MAX_WINDOW, UNBOUNDED_SCAN);
+		List<Integer> permitted = new Storage(COLLECTION_SIZE, hiding).permitted();
+		Optional<Continuation> previous = Optional.empty();
+		for (int offset = 0; offset == 0 || previous.isPresent(); offset += limit) {
+			RefillResult<Integer> fresh = new Storage(COLLECTION_SIZE, hiding)
+					.refill(offset, limit, bounds, totalCount, Optional.empty()).block();
+			assertEquals(expectedContinuation(permitted, offset, limit), fresh.next(), "continuation at " + offset);
+			if (previous.isPresent()) {
+				Resume resume = resumeOf(previous.get());
+				Storage storage = new Storage(COLLECTION_SIZE, hiding);
+
+				RefillResult<Integer> resumed = storage.refill(offset, limit, bounds, totalCount, Optional.of(resume))
+						.block();
+
+				assertEquals(fresh, resumed, "resumed page at " + offset);
+				int boundary = resume.storageOffset() - 1;
+				assertEquals(List.of(boundary), storage.verified, "only the boundary is verified");
+				assertFalse(storage.decided.contains(boundary), "the boundary must not be admitted");
+				storage.assertContiguousFrom(boundary);
+				storage.assertDecidedAtMostOnce();
+				storage.windows.forEach(window -> assertTrue(window <= SMALL_MAX_WINDOW, "window " + window));
+			}
+			previous = fresh.next();
+		}
+	}
+
+	/** How a recorded boundary no longer matches storage. */
+	enum Staleness {
+		SHIFTED, DELETED, DENIED;
+
+		/** Storage behind a resume at filtered and storage offset {@link #SHIFT_LIMIT}, all items permitted. */
+		Storage storage() {
+			return switch (this) {
+				case SHIFTED, DENIED -> new Storage(COLLECTION_SIZE, Hiding.NONE);
+				case DELETED -> new Storage(SHIFT_LIMIT - 1, Hiding.NONE);
+			};
+		}
+
+		Resume resume() {
+			int boundary = this == SHIFTED ? SHIFT_LIMIT - 2 : SHIFT_LIMIT - 1;
+			return new Resume(SHIFT_LIMIT, SHIFT_LIMIT, id(boundary));
+		}
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(Staleness.class)
+	void staleResumeFailsBeforeAnyAdmit(Staleness staleness) {
+		Storage storage = staleness.storage();
+		if (staleness == Staleness.DENIED) {
+			storage.revoking(SHIFT_LIMIT - 1);
+		}
+
+		StepVerifier.create(storage.refill(SHIFT_LIMIT, SMALL_LIMIT,
+						new RefillBounds(FACTOR_ONE, DEFAULT_MAX_WINDOW, UNBOUNDED_SCAN), TotalCount.EXACT,
+						Optional.of(staleness.resume())))
+				.expectError(StaleResumeException.class)
+				.verify();
+
+		assertEquals(List.of(), storage.decided, "admit must not be called");
+		assertEquals(staleness == Staleness.DENIED ? List.of(SHIFT_LIMIT - 1) : List.of(), storage.verified);
+		assertEquals(1, storage.windows.size());
+	}
+
+	@Test
+	void fullPageWithoutIdHasNoContinuation() {
+		Storage storage = new Storage(COLLECTION_SIZE, Hiding.NONE);
+
+		RefillResult<Integer> result = PageRefill.fill(0, SMALL_LIMIT,
+				new RefillBounds(FACTOR_ONE, DEFAULT_MAX_WINDOW, UNBOUNDED_SCAN), TotalCount.OMIT, storage::fetch,
+				storage::admit, NO_DEGRADE, Optional.empty(), item -> Optional.empty(), storage::verify).block();
+
+		assertEquals(range(0, SMALL_LIMIT), result.page().items());
+		assertEquals(Optional.empty(), result.next());
+	}
+
+	static Stream<Arguments> deepResumes() {
+		return Stream.of(Arguments.of(Hiding.NONE, SHIFT_LIMIT), Arguments.of(Hiding.EVERY_THIRD, SHIFT_LIMIT),
+				Arguments.of(Hiding.SPARSE, 2));
+	}
+
+	@ParameterizedTest(name = "{0}, limit {1}")
+	@MethodSource("deepResumes")
+	void resumedRefillReadsMaxScanPastTheBoundary(Hiding hiding, int limit) {
+		RefillBounds bounds = new RefillBounds(FACTOR_ONE, DEFAULT_MAX_WINDOW, BUDGET);
+		List<Integer> permitted = new Storage(LARGE_COLLECTION, hiding).permitted();
+		// the first permitted item past twice the budget, so neither the boundary nor the page is within max-scan
+		int filteredOffset = (int) permitted.stream().takeWhile(item -> item < 2 * BUDGET).count() + 1;
+		int boundary = permitted.get(filteredOffset - 1);
+		Resume resume = new Resume(filteredOffset, boundary + 1, id(boundary));
+		Storage storage = new Storage(LARGE_COLLECTION, hiding);
+
+		RefillResult<Integer> resumed = storage.refill(filteredOffset, limit, bounds, TotalCount.OMIT,
+				Optional.of(resume)).block();
+
+		assertEquals(expectedPage(permitted, filteredOffset, limit), resumed.page().items());
+		int read = storage.returned.stream().mapToInt(Integer::intValue).sum();
+		assertTrue(read - 1 <= BUDGET, read + " reads past the boundary");
+		storage.assertContiguousFrom(boundary);
+		StepVerifier.create(new Storage(LARGE_COLLECTION, hiding).fill(filteredOffset, limit, bounds))
+				.expectError(ScanBudgetExhaustedException.class)
+				.verify();
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(value = TotalCount.class)
+	void resumedRefillOutOfBudgetReportsMaxScan(TotalCount totalCount) {
+		// items 0, 10, 20 admitted before the boundary 20; the budget reads 21..40, admitting only 30 and 40
+		int boundary = 2 * KEEP_EVERY;
+		int filteredOffset = 3;
+		Storage storage = new Storage(LARGE_COLLECTION, Hiding.SPARSE);
+
+		StepVerifier.create(storage.refill(filteredOffset, SHIFT_LIMIT,
+						new RefillBounds(FACTOR_ONE, DEFAULT_MAX_WINDOW, BUDGET), totalCount,
+						Optional.of(new Resume(filteredOffset, boundary + 1, id(boundary)))))
+				.expectErrorSatisfies(error -> {
+					ScanBudgetExhaustedException exhausted = (ScanBudgetExhaustedException) error;
+					assertEquals(filteredOffset, exhausted.offset());
+					assertEquals(SHIFT_LIMIT, exhausted.limit());
+					assertEquals(BUDGET, exhausted.budget());
+				})
+				.verify();
+		int requested = storage.windows.stream().mapToInt(Integer::intValue).sum();
+		assertEquals(BUDGET + 1 + PageRefill.PROBE_WINDOW, requested);
+	}
+
+	/** The first fetch of a refill resumed at {@link #RESUME_AT}, with the boundary on top of the regular window. */
+	record ResumeWindowCase(String name, int limit, int factor, int maxWindow, int firstWindow) {
+
+		@Override
+		public String toString() {
+			return name;
+		}
+	}
+
+	static Stream<ResumeWindowCase> resumeWindows() {
+		return Stream.of(
+				new ResumeWindowCase("window equals max-window", WIDE_LIMIT, FACTOR_FOUR, DEFAULT_MAX_WINDOW,
+						DEFAULT_MAX_WINDOW),
+				new ResumeWindowCase("boundary on top of a smaller window", RESUME_LIMIT, FACTOR_FOUR,
+						DEFAULT_MAX_WINDOW, RESUME_LIMIT * FACTOR_FOUR + 1),
+				new ResumeWindowCase("limit equals max-window", SMALL_MAX_WINDOW, FACTOR_ONE, SMALL_MAX_WINDOW,
+						SMALL_MAX_WINDOW),
+				new ResumeWindowCase("limit above max-window", WIDE_LIMIT_ABOVE_SMALL_WINDOW, FACTOR_FOUR,
+						TINY_MAX_WINDOW, WIDE_LIMIT_ABOVE_SMALL_WINDOW));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("resumeWindows")
+	void resumeFetchNeverExceedsTheRegularCap(ResumeWindowCase windowCase) {
+		RefillBounds bounds = new RefillBounds(windowCase.factor(), windowCase.maxWindow(), UNBOUNDED_SCAN);
+		Storage storage = new Storage(DEEP_COLLECTION, Hiding.NONE);
+		Storage fresh = new Storage(DEEP_COLLECTION, Hiding.NONE);
+
+		RefillResult<Integer> resumed = storage.refill(RESUME_AT, windowCase.limit(), bounds, TotalCount.OMIT,
+				Optional.of(new Resume(RESUME_AT, RESUME_AT, id(RESUME_AT - 1)))).block();
+		fresh.page(0, windowCase.limit(), bounds);
+
+		assertEquals(windowCase.firstWindow(), storage.windows.getFirst());
+		assertEquals(range(RESUME_AT, RESUME_AT + windowCase.limit()), resumed.page().items());
+		if (windowCase.limit() <= windowCase.maxWindow()) {
+			storage.windows.forEach(window -> assertTrue(window <= windowCase.maxWindow(), "window " + window));
+		} else {
+			assertEquals(fresh.windows.getFirst(), storage.windows.getFirst(), "as large as the non-resumed fetch");
+		}
+	}
+
+	static Stream<Arguments> invalidResumes() {
+		return Stream.of(Arguments.of(0, 0), Arguments.of(SHIFT_LIMIT, SHIFT_LIMIT - 1), Arguments.of(-1, SHIFT_LIMIT));
+	}
+
+	@ParameterizedTest(name = "filtered offset {0}, storage offset {1}")
+	@MethodSource("invalidResumes")
+	void invalidResumeIsRejected(int filteredOffset, int storageOffset) {
+		assertThrows(IllegalArgumentException.class, () -> new Resume(filteredOffset, storageOffset, id(0)));
+	}
+
+	@Test
+	void resumeOfAnotherOffsetIsRejected() {
+		Storage storage = new Storage(COLLECTION_SIZE, Hiding.NONE);
+		assertThrows(IllegalArgumentException.class, () -> storage.refill(SHIFT_LIMIT + 1, SMALL_LIMIT,
+				new RefillBounds(FACTOR_ONE, DEFAULT_MAX_WINDOW, BUDGET), TotalCount.OMIT,
+				Optional.of(new Resume(SHIFT_LIMIT, SHIFT_LIMIT, id(SHIFT_LIMIT - 1)))));
 	}
 }
