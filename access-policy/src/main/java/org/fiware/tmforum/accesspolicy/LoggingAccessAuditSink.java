@@ -21,14 +21,18 @@ public class LoggingAccessAuditSink implements AccessAuditSink {
 
 	public static final String LOGGER_NAME = "org.fiware.tmforum.accesspolicy.audit";
 	public static final String KEY_PREFIX = "audit.";
+	// Unprefixed field names: log() adds KEY_PREFIX, and the public keys below derive from the same names.
+	private static final String KIND = "kind";
+	private static final String DENIED_BY_REASON = "deniedByReason.";
+	private static final String DENIED_BY_POLICY = "deniedByPolicy.";
 	/** Key telling a {@value #KIND_DECISION} from a {@value #KIND_LIST_SUMMARY} record. */
-	public static final String KIND_KEY = KEY_PREFIX + "kind";
+	public static final String KIND_KEY = KEY_PREFIX + KIND;
 	public static final String KIND_DECISION = "decision";
 	public static final String KIND_LIST_SUMMARY = "list-summary";
 	/** Prefix of one key per denial reason of a list summary, followed by the reason's name. */
-	public static final String DENIED_BY_REASON_PREFIX = KEY_PREFIX + "deniedByReason.";
+	public static final String DENIED_BY_REASON_PREFIX = KEY_PREFIX + DENIED_BY_REASON;
 	/** Prefix of one key per denying policy of a list summary, followed by the policy's uid. */
-	public static final String DENIED_BY_POLICY_PREFIX = KEY_PREFIX + "deniedByPolicy.";
+	public static final String DENIED_BY_POLICY_PREFIX = KEY_PREFIX + DENIED_BY_POLICY;
 
 	private static final Logger AUDIT_LOG = LoggerFactory.getLogger(LOGGER_NAME);
 	private static final String PERMIT = "permit";
@@ -68,15 +72,15 @@ public class LoggingAccessAuditSink implements AccessAuditSink {
 		fields.put("undecided", summary.undecided());
 		fields.put("policiesTruncated", summary.policiesTruncated());
 		fields.put("outcome", summary.outcome().name());
-		summary.deniedByReason().forEach((reason, count) -> fields.put("deniedByReason." + reason.name(), count));
-		summary.deniedByPolicy().forEach((uid, count) -> fields.put("deniedByPolicy." + uid, count));
+		summary.deniedByReason().forEach((reason, count) -> fields.put(DENIED_BY_REASON + reason.name(), count));
+		summary.deniedByPolicy().forEach((uid, count) -> fields.put(DENIED_BY_POLICY + uid, count));
 		log(fields, SUMMARY_MESSAGE, summary.scope(), summary.resourceTypes(), summary.subject(), summary.outcome(),
 				summary.decided(), summary.permitted(), summary.denied(), summary.undecided());
 	}
 
 	private static Map<String, Object> common(String kind, AccessAuditRecord record) {
 		Map<String, Object> fields = new LinkedHashMap<>();
-		fields.put("kind", kind);
+		fields.put(KIND, kind);
 		fields.put("timestamp", record.timestamp().toString());
 		fields.put("scope", record.scope());
 		fields.put("subject", record.subject());
