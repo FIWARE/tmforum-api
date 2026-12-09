@@ -111,12 +111,23 @@ final class JsonbQueryRenderer {
         List<String> keys = new ArrayList<>();
         List<SortKey> sort = query == null ? List.of() : query.sort();
         for (SortKey key : sort) {
-            rejectNul(key.attribute(), List.of());
-            String value = String.format(FIRST_VALUE, parameters.add(jsonPath(query.queryClass(), key.attribute())));
-            keys.add(sortValue(key.valueType(), value) + (key.descending() ? DESCENDING : ASCENDING));
+            keys.add(sortExpression(query.queryClass(), key, parameters)
+                    + (key.descending() ? DESCENDING : ASCENDING));
         }
         keys.add(TIEBREAKER);
         return new SqlFragment(ORDER_BY + String.join(LIST_SEPARATOR, keys), parameters.bindings);
+    }
+
+    // The cursor compares exactly the expression used by ORDER BY, including its type and collation.
+    SqlFragment sortExpression(Class<?> queryClass, SortKey key, int firstParameter) {
+        Parameters parameters = new Parameters(firstParameter);
+        return new SqlFragment(sortExpression(queryClass, key, parameters), parameters.bindings);
+    }
+
+    private String sortExpression(Class<?> queryClass, SortKey key, Parameters parameters) {
+        rejectNul(key.attribute(), List.of());
+        String value = String.format(FIRST_VALUE, parameters.add(jsonPath(queryClass, key.attribute())));
+        return sortValue(key.valueType(), value);
     }
 
     private String render(Class<?> queryClass, QueryFilter filter, Parameters parameters) {

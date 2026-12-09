@@ -58,4 +58,14 @@ public interface EntityReadRepository {
     <T> Mono<PagedResult<T>> findEntitiesPolymorphic(Integer offset, Integer limit, String types,
                                                      EntityQuery query, String ids,
                                                      Function<String, Class<? extends T>> typeToClass);
+    /** Forward-only pagination. An empty cursor starts a traversal; subsequent cursors belong to the same query and order. */
+    default <T> Mono<PagedResult<T>> findEntitiesAfter(Integer limit, Class<T> entityClass,
+            EntityQuery query, String ids, String types, String cursor) {
+        return Mono.error(new UnsupportedOperationException("Cursor pagination is not supported by this storage adapter."));
+    }
+
+    default <T> Mono<PagedResult<T>> findEntitiesPolymorphicAfter(Integer limit, String types,
+            EntityQuery query, String ids, String cursor, Function<String, Class<? extends T>> typeToClass) {
+        return Mono.error(new UnsupportedOperationException("Cursor pagination is not supported by this storage adapter."));
+    }
 }

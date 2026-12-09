@@ -3,6 +3,7 @@ package org.fiware.tmforum.common.rest;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.context.ServerRequestContext;
 import org.fiware.tmforum.common.CommonConstants;
+import org.fiware.tmforum.common.filter.PaginationFilter;
 import org.fiware.tmforum.common.configuration.GeneralProperties;
 import org.fiware.tmforum.common.exception.TmForumException;
 import org.fiware.tmforum.common.notification.EntityEventPublisher;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Mono;
 
 import java.net.URI;
@@ -33,12 +35,64 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AbstractApiControllerTest {
+
+	@Test
+	void cursorListingForwardsFiltersAndPreservesParametersForLinks() {
+		EntityRepository repository = mock(EntityRepository.class);
+		TestController controller = new TestController(new QueryParser(new GeneralProperties()), repository);
+		HttpRequest<?> request = HttpRequest.GET("/resource?cursor=&status=new&sort=-createdAt&limit=2");
+		when(repository.findEntitiesAfter(any(), any(), any(), any(), any(), any()))
+				.thenReturn(Mono.just(new PagedResult<>(List.of(), 0, 2, null, "next-token")));
+
+		ServerRequestContext.with(request, () -> {
+			controller.list(null, 2, "my-pojo", MyPojo.class).block();
+		});
+
+		QueryParser parser = new QueryParser(new GeneralProperties());
+		EntityQuery expected = new EntityQuery(MyPojo.class, parser.parse(MyPojo.class, "status=new").filter(),
+				parser.parseSort(MyPojo.class, java.util.Map.of("sort", List.of("-createdAt"))));
+		verify(repository).findEntitiesAfter(eq(2), eq(MyPojo.class), eq(expected),
+				isNull(), eq("my-pojo"), eq(""));
+		assertEquals("-createdAt", request.getParameters().get("sort"));
+		assertEquals(true, request.getAttribute(PaginationFilter.CURSOR_ATTR, Boolean.class).orElse(false));
+		assertEquals("next-token", request.getAttribute(PaginationFilter.NEXT_CURSOR_ATTR, String.class).orElse(null));
+	}
+
+	@Test
+	void polymorphicCursorListingForwardsIdsAndAllTypesTogether() {
+		EntityRepository repository = mock(EntityRepository.class);
+		TestController controller = new TestController(new QueryParser(new GeneralProperties()), repository);
+		HttpRequest<?> request = HttpRequest.GET("/resource?cursor=token&id=urn:ngsi-ld:my-pojo:one");
+		when(repository.findEntitiesPolymorphicAfter(any(), any(), any(), any(), any(), any()))
+				.thenReturn(Mono.just(new PagedResult<>(List.of(), 0, 2, null)));
+
+		ServerRequestContext.with(request, () -> {
+			controller.listPolymorphic(null, 2, "my-pojo,subtype", MyPojo.class, type -> MyPojo.class).block();
+		});
+
+		verify(repository).findEntitiesPolymorphicAfter(eq(2), eq("my-pojo,subtype"), any(),
+				eq("urn:ngsi-ld:my-pojo:one"), eq("token"), any());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {
+			"cursor=&offset=0", "cursor=token&offset=2", "cursor=one&cursor=two"})
+	void bothListPathsRejectOffsetOrRepeatedCursor(String parameters) {
+		TestController controller = new TestController(new QueryParser(new GeneralProperties()), mock(EntityRepository.class));
+		HttpRequest<?> request = HttpRequest.GET("/resource?" + parameters);
+		ServerRequestContext.with(request, () -> {
+			assertThrows(TmForumException.class, () -> controller.list(null, 2, "my-pojo", MyPojo.class));
+			assertThrows(TmForumException.class, () -> controller.listPolymorphic(null, 2, "my-pojo", MyPojo.class,
+					type -> MyPojo.class));
+		});
+	}
 
 	private static final String LIST_TYPE = "my-pojo";
 	private static final String COLOR_VALUE = "Red";
