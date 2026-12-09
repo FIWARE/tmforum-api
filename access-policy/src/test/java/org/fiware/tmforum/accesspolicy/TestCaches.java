@@ -21,15 +21,16 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * Cache configuration an enabled test context needs, since {@link DecisionCache} and {@link CompositionCache} each
- * fail the startup without theirs.
+ * Cache configuration an enabled test context needs, since {@link DecisionCache}, {@link CompositionCache} and
+ * {@link CursorMemo} each fail the startup without theirs.
  */
 final class TestCaches {
 
 	static final int MAXIMUM_SIZE = 1000;
 	static final Map<String, Object> ENABLED_CACHES = Map.of(
 			"micronaut.caches." + DecisionCache.CACHE_NAME + ".maximum-size", MAXIMUM_SIZE,
-			"micronaut.caches." + CompositionCache.CACHE_NAME + ".maximum-size", MAXIMUM_SIZE);
+			"micronaut.caches." + CompositionCache.CACHE_NAME + ".maximum-size", MAXIMUM_SIZE,
+			"micronaut.caches." + CursorMemo.CACHE_NAME + ".maximum-size", MAXIMUM_SIZE);
 
 	private TestCaches() {
 	}

@@ -34,6 +34,7 @@ public class AccessPolicyProperties {
 	public static final int DEFAULT_MAX_REFERENCES = 1000;
 	public static final Duration DEFAULT_INDEX_LOAD_TIMEOUT = Duration.ofSeconds(60);
 	public static final Duration DEFAULT_DECISION_TTL = Duration.ofSeconds(60);
+	public static final Duration DEFAULT_CURSOR_MEMO_TTL = DEFAULT_DECISION_TTL;
 	public static final String DEFAULT_PDP_PATH = "/validate";
 	public static final Duration DEFAULT_PDP_TIMEOUT = Duration.ofSeconds(2);
 	public static final String DEFAULT_IDENTITY_CLAIM = "verifiableCredential.issuer";
@@ -137,6 +138,8 @@ public class AccessPolicyProperties {
 	private Jwt jwt = new Jwt();
 
 	private Audit audit = new Audit();
+
+	private CursorMemoSettings cursorMemo = new CursorMemoSettings();
 
 	/** {@link GovernedEntityTypes#ALL} plus {@code additional-governed-types}. */
 	public Set<String> governedTypes() {
@@ -246,5 +249,24 @@ public class AccessPolicyProperties {
 		 * Records waiting for the sink; past it a record is dropped and counted, never waited for. Read at startup.
 		 */
 		private int queueCapacity = DEFAULT_AUDIT_QUEUE_CAPACITY;
+	}
+
+	/**
+	 * Memo of where the next filtered page of a sequential walk begins in storage, see {@link CursorMemo}.
+	 */
+	@ConfigurationProperties("cursor-memo")
+	@Data
+	public static class CursorMemoSettings {
+
+		/**
+		 * Whether an enforced list resumes from a memo entry. Read per call.
+		 */
+		private boolean enabled = true;
+
+		/**
+		 * Longest age of a memoised prefix, counted from the scan from offset 0 it rests on; never beyond
+		 * {@code decision-ttl}. A unit is mandatory.
+		 */
+		private Duration ttl = DEFAULT_CURSOR_MEMO_TTL;
 	}
 }

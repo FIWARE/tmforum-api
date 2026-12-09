@@ -240,6 +240,7 @@ class CompositionCacheTest {
 				AccessPolicyProperties.PREFIX + ".jwt.issuer", TestTokens.ISSUER,
 				AccessPolicyProperties.PREFIX + ".pdp.url", "http://localhost:1"));
 		configuration.put("micronaut.caches." + DecisionCache.CACHE_NAME + ".maximum-size", TestCaches.MAXIMUM_SIZE);
+		configuration.put("micronaut.caches." + CursorMemo.CACHE_NAME + ".maximum-size", TestCaches.MAXIMUM_SIZE);
 
 		Throwable thrown = assertThrows(Throwable.class, () -> {
 			try (ApplicationContext started = ApplicationContext.run(configuration)) {

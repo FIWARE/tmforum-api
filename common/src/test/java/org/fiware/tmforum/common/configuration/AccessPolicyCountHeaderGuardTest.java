@@ -4,6 +4,7 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.exceptions.ConfigurationException;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.CompositionCache;
+import org.fiware.tmforum.accesspolicy.CursorMemo;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -36,6 +37,7 @@ class AccessPolicyCountHeaderGuardTest {
 			entry("micronaut.caches.subscriptions.maximum-size", CACHE_SIZE),
 			entry("micronaut.caches.decisions.maximum-size", CACHE_SIZE),
 			entry("micronaut.caches." + CompositionCache.CACHE_NAME + ".maximum-size", CACHE_SIZE),
+			entry("micronaut.caches." + CursorMemo.CACHE_NAME + ".maximum-size", CACHE_SIZE),
 			entry(AccessPolicyProperties.ENABLED_PROPERTY, "true"),
 			entry(AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", "http://jwks.example.org/jwks"),
 			entry(AccessPolicyProperties.PREFIX + ".jwt.issuer", "did:web:issuer.example"),
