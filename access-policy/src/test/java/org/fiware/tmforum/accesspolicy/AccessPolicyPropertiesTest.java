@@ -8,9 +8,11 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.convert.ConversionService;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.ListDetail;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -19,6 +21,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -171,6 +174,12 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isFailOpen, false),
 				Arguments.of("audit.enabled", "true",
 						(Function<AccessPolicyProperties, Object>) p -> p.getAudit().isEnabled(), true),
+				Arguments.of("audit.list-detail", "denied",
+						(Function<AccessPolicyProperties, Object>) p -> p.getAudit().getListDetail(), ListDetail.DENIED),
+				Arguments.of("audit.list-detail", "ALL",
+						(Function<AccessPolicyProperties, Object>) p -> p.getAudit().getListDetail(), ListDetail.ALL),
+				Arguments.of("audit.queue-capacity", "1",
+						(Function<AccessPolicyProperties, Object>) p -> p.getAudit().getQueueCapacity(), 1),
 				Arguments.of("pdp.url", "http://odrl-pap:8080",
 						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().getUrl(), "http://odrl-pap:8080"));
 	}
@@ -196,7 +205,7 @@ class AccessPolicyPropertiesTest {
 
 	private static Stream<Arguments> invalidValues() {
 		Stream<Arguments> belowOne = Stream.of("max-scan", "overfetch-factor", "max-window", "max-concurrent-lists",
-				"max-concurrent-lists-per-subject", "max-references")
+				"max-concurrent-lists-per-subject", "max-references", "audit.queue-capacity")
 				.flatMap(property -> Stream.of("0", "-1")
 						.map(value -> Arguments.of(Map.of(key(property), value), property)));
 		return Stream.concat(belowOne, Stream.of(
@@ -212,6 +221,7 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("max-scan"), "many"), "max-scan"),
 				Arguments.of(Map.of(key("fail-open"), "ture"), "fail-open"),
 				Arguments.of(Map.of(key("audit.enabled"), "yes"), "audit.enabled"),
+				Arguments.of(Map.of(key("audit.queue-capacity"), "many"), "audit.queue-capacity"),
 				Arguments.of(Map.of(key("max-window"), "many"), "max-window"),
 				Arguments.of(Map.of(key("max-concurrent-lists"), "many"), "max-concurrent-lists"),
 				Arguments.of(Map.of(key("max-concurrent-lists-per-subject"), "many"),
@@ -226,6 +236,18 @@ class AccessPolicyPropertiesTest {
 	@MethodSource("invalidValues")
 	void invalidValuesFailStartup(Map<String, Object> configuration, String property) {
 		assertGuardRejects(configuration, key(property));
+	}
+
+	@DisplayName("An unknown list detail fails the startup and lists the accepted values.")
+	@Test
+	void invalidListDetailNamesTheAcceptedValues() {
+		Throwable thrown = assertThrows(Throwable.class, () -> {
+			try (ApplicationContext context = withCaches(Map.of(key("audit.list-detail"), "denials"))) {
+				context.getBean(AccessPolicyProperties.class);
+			}
+		}, "An unknown list detail must fail the startup.");
+		assertTrue(guardRejected(thrown, key("audit.list-detail"), Arrays.toString(ListDetail.values())),
+				String.format("The guard should name the accepted list details, but the failure was: %s", thrown));
 	}
 
 	private static void assertGuardRejects(Map<String, Object> configuration, String rejectedKey) {
