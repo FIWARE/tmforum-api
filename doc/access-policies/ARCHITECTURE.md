@@ -642,8 +642,9 @@ has no effect.
 
 ### Scan budget and load bound (enforce mode)
 
-One list request reads at most `max-scan` entities from storage, whatever the
-client's `limit`. If that budget runs out before the page is full and the match set continues, the
+One list request reads at most `max-scan` entities from storage past its start (past the memoised
+boundary on a resumed page; a stale resume adds one window, see below), whatever the client's `limit`. If
+that budget runs out before the page is full and the match set continues, the
 request answers `400` with an `ErrorDetails` body asking the caller to narrow the filter or use a
 smaller offset, and a `WARN` log names the path, offset, limit and budget. A short page is never
 returned, because with no total a client would read it as the last page. If the match set ends
