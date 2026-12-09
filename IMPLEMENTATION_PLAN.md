@@ -17,10 +17,31 @@ produces the same records as `enforce`, that a bad sink is harmless, and that li
   - `UNREADABLE_POLICY` → `POLICY_UNREADABLE`
   - `ENTITY_UNRENDERABLE` → `ENTITY_UNRENDERABLE`
   - `DEFAULT` → `DEFAULT_DECISION`
-- **The record says what was decided, not what happened to the response.** It carries no `mode` field. `observe` and
-  `enforce` therefore produce identical records for the same decision, and the deployment's mode is known from its
-  configuration. Each decision point publishes the record *before* it enforces, so an enforced `503` or `403` still
-  leaves its record.
+- **The record says what was decided, not what happened to the response.** It carries no `mode` field, and the
+  deployment's mode is known from its configuration. Each decision point publishes the record *before* it enforces,
+  so an enforced `503` or `403` still leaves its record.
+- **What `observe` and `enforce` share, and what they do not.** The guarantee is per decision: the record for the
+  same entity, scope and subject is identical in both modes, except for `timestamp` (and the generated request id
+  when no header supplies one). The *set* of decisions a request makes can differ, for two reasons:
+  - **Paged lists.** `enforce` refills through `PageRefill`, overfetching and scanning until `limit` permitted items
+    are found. `observe` decides only the one page the delegate returns, because it must not change the body or
+    spend refill PDP calls. So the `ListSummary` counts and the number of per-entity list records differ between the
+    modes. With `offset` 0 every entity `observe` decides is also decided by `enforce` (its first window starts at
+    storage offset 0 and is at least `limit` long). With a non-zero `offset` the two scans index different storage
+    positions, because `enforce`'s offset counts permitted items.
+  - **Cascades after a would-be denial.** In `enforce` a denied catalog read ends the request's work on that entity:
+    `gated` returns empty, so reference validation fails or `ContractPolicyCheck`'s read yields nothing. `observe`
+    admits the entity and goes on, so it can make further decisions (the contract check, nested references) that
+    `enforce` never makes, and publishes their records.
+
+  `ARCHITECTURE.md` § Audit and UC-11 state this, so an operator comparing an `observe` log with a later `enforce` log
+  compares records per entity, not per request.
+- **Audit off costs nothing.** While `audit.enabled` is false no record is built, not just none published. Every
+  decision point asks `AccessAuditPublisher.isEnabled()` (a per-call read of the property) before it calls the record
+  factory, so `AccessAuditRequestId` is never resolved and the request is never locked. A list uses
+  `ListAudit.DISABLED`, a no-op instance whose `record` returns `false` and whose `undecided`/`publishSummary` do
+  nothing, so no counters or maps are updated per entity. The result of the `isEnabled()` check is also what
+  `admits(..., audited)` receives on the get path, so the observe line and the record are decided by the same read.
 - **Request id.** A request id is resolved once per request and cached as a request attribute, so every record of a
   request shares it. Resolution order:
   1. the `X-Request-ID` header, if it matches a safe pattern (`[A-Za-z0-9._:-]`, at most 128 characters);
@@ -97,7 +118,10 @@ Add the building blocks in `access-policy/src/main/java/org/fiware/tmforum/acces
   name and the key prefix are public constants, because the IT and the docs use them.
 - `AccessAuditPublisher`: `@Singleton`, gated like every other bean of the module. It exists whenever the feature is
   on and does nothing while `audit.enabled` is false.
-  - `publish(AccessAuditRecord)` returns at once when the audit is disabled. Otherwise it `offer`s the record to an
+  - `isEnabled()` (public) reads `audit.enabled` per call. Callers check it before they build a record (see "Audit
+    off costs nothing").
+  - `publish(AccessAuditRecord)` also returns at once when the audit is disabled, which covers a toggle between the
+    check and the publish. Otherwise it `offer`s the record to an
     `ArrayBlockingQueue` of `audit.queue-capacity` and never blocks.
   - A full queue drops the record and increments a dropped counter. A `WARN` with the number dropped since the last
     one is logged at most once per `DROP_WARN_INTERVAL` (a named constant, e.g. 60 s).
@@ -161,15 +185,16 @@ Wire the publisher into every single-entity decision point. Lists stay unaudited
 
 **`PolicyEnforcingEntityRepository`:**
 - Inject `AccessAuditPublisher`.
-- In `gated(request, id, entityClass, failOnOutage)`, publish
-  `AccessAuditRecord.decision(decision, PolicyScope.CATALOG, type, id, subject, request)` for every decision, permit
-  or deny. It must run before `failOnPdpOutage` and `admits`, so an enforced outage still leaves its record.
+- In `gated(request, id, entityClass, failOnOutage)`, read `boolean audited = publisher.isEnabled()` once. When it is
+  true, publish `AccessAuditRecord.decision(decision, PolicyScope.CATALOG, type, id, subject, request)` for every
+  decision, permit or deny. When it is false, build nothing. This runs before `failOnPdpOutage` and `admits`, so an
+  enforced outage still leaves its record.
 - `admits(...)` gains a boolean `audited` parameter: whether a per-entity record was published for this decision.
-  It logs `OBSERVED_DENIAL` only when `audited` is false. `gated` passes `properties.getAudit().isEnabled()`. Until
-  Step 3, the list path passes `false`. `admits` keeps its enforce/observe semantics and does not publish, because
+  It logs `OBSERVED_DENIAL` only when `audited` is false. `gated` passes its `audited`. Until Step 3, the list path
+  passes `false`. `admits` keeps its enforce/observe semantics and does not publish, because
   the list path in Step 3 must aggregate instead.
 - Add a package-private `audit(HttpRequest<?> request, AccessDecision decision, String type, URI id, Subject subject)`
-  that the reference gate calls.
+  that the reference gate calls. It returns at once, building nothing, while `publisher.isEnabled()` is false.
 
 **`PolicyEnforcingReferenceReadRepository.admitsUndecidable`:** call `entityDecorator.audit(request, …)` with the
 `ENTITY_UNRENDERABLE` decision before `admits`. Readable references are already audited, because `readable` goes
@@ -177,13 +202,14 @@ through `gated`.
 
 **`ContractPolicyCheck`:**
 - Inject the publisher.
-- In `enforce(decision, id, resourceType, resourceId, subject)`, publish a `CONTRACT_NEGOTIATION` record for every
-  decision, permit or deny, before the observe/throw branch. Pass the request captured in `contractCheckFor`, which
+- In `enforce(decision, id, resourceType, resourceId, subject)`, when `publisher.isEnabled()`, publish a
+  `CONTRACT_NEGOTIATION` record for every decision, permit or deny, before the observe/throw branch. Pass the request captured in `contractCheckFor`, which
   may be empty.
 - The record's resource is the referenced offering (`id`, type from `PolicyEnforcingEntityRepository.resourceType`).
   The written order or quote goes into `writtenType`/`writtenId` (the `resourceType`/`resourceId` that `enforce`
   already receives). For `ENTITY_UNRENDERABLE`, the detail names the written resource as the unrenderable one.
-- Log `OBSERVED_CONTRACT_DENIAL` only while the audit is off, because a record is always published here.
+- Log `OBSERVED_CONTRACT_DENIAL` only while the audit is off (the same `isEnabled()` read), because a record is
+  always published here otherwise.
 - The catalog read the check makes through `gatedOrUnavailable` is already audited as a `catalog` record.
 
 **Tests:**
@@ -200,6 +226,8 @@ through `gated`.
   - a contract record carries the written order's type and id in `writtenType`/`writtenId`. An unrenderable order
     yields `ENTITY_UNRENDERABLE` with a detail naming the written resource.
 - Ungoverned classes and reads outside a request publish nothing.
+- With the audit off, the record factory is never called: pass a request mock and verify that no attribute is read
+  or set on it, so `AccessAuditRequestId` never ran.
 
 **Acceptance:** `mvn test -pl access-policy` passes, and with `audit.enabled` false the behaviour and the logs are
 unchanged. Also run `mvn test -pl product-catalog,product-ordering-management,quote -am -DskipITs`, so the shared-model
@@ -239,8 +267,10 @@ Audit `findEntities` / `findEntitiesPolymorphic` without one record per scanned 
   - all `items.size()` when `ListCapacityExceededException` is swallowed, where `OBSERVE_UNDECIDED_LOG` is logged.
 
   The outcome stays `COMPLETED`, because the response did complete, and `undecided` explains the gap.
-- No summary is published when the audit is off, when there is no request, or when the type is ungoverned. Those
-  paths already return before `list`.
+- No summary is published when there is no request or when the type is ungoverned: those paths already return
+  before `list`. The audit-off path does reach `list`, so `list` picks `publisher.isEnabled() ? new ListAudit(...) :
+  ListAudit.DISABLED` once per call. The no-op instance updates nothing and publishes nothing, so with the audit off
+  a list does no per-entity audit work.
 
 **Tests:**
 - `ListAuditTest`:
@@ -253,6 +283,12 @@ Audit `findEntities` / `findEntitiesPolymorphic` without one record per scanned 
     `decided`/`denied`/`deniedByPolicy` matching the scan, and 0, K or `decided` per-entity records;
   - an enforced PDP outage emits a `FAILED` summary;
   - an unpaged list (`limit == null`) gives identical records in `observe` and `enforce`;
+  - a paged list (`offset` 0, `limit` smaller than the collection, some denied) under `list-detail: all` in both
+    modes: every entity `observe` decides is also decided by `enforce`, its per-entity record is equal minus
+    `timestamp`, and `enforce` decides at least as many entities. This pins the documented per-decision guarantee
+    and the expected difference in the summary counts;
+  - with the audit off, `list` uses `ListAudit.DISABLED`: the sink receives nothing and the request id is never
+    resolved;
   - in `observe`, a page longer than `max-scan` gives `undecided == items - max-scan`. With the list slots exhausted
     (capacity 0, or a held slot), the summary is `COMPLETED` with `decided == 0` and `undecided == items`;
   - parameterized over `ListDetail` with the audit on and off, in `observe`: the `OBSERVED_DENIAL` line of a listed
@@ -293,10 +329,14 @@ publishes exactly one record.
   2. **Reasons**: no policy → `DEFAULT_DECISION`, and the PDP unreachable → `PDP_UNAVAILABLE`, with `detail` and no
      `POLICY` reason. Simulate the outage the way existing ITs do (check `AccessPolicyDefaultsIT` and
      `AccessPolicyScanBudgetIT`, or point a fresh stub at a closed port).
-  3. **List volume** (`@EnumSource(ListDetail.class)`): create e.g. 12 offerings, half denied to the caller, and list
-     them with `limit` 5. Under `SUMMARY` exactly one `ListSummary` arrives (wait, then assert no more arrive), with
-     counts matching the scanned set. `DENIED` adds one record per denied scanned entity, and `ALL` one per decided
-     entity.
+  3. **List volume** (`@EnumSource(ListDetail.class)` × `@EnumSource(Mode.class)`): create e.g. 12 offerings, half
+     denied to the caller, and list them with `offset` 0 and `limit` 5. Under `SUMMARY` exactly one `ListSummary`
+     arrives (wait, then assert no more arrive), with counts matching the scanned set of that mode: the refilled scan
+     in `enforce`, the delegate's 5-item page in `observe`. `DENIED` adds one record per denied scanned entity, and
+     `ALL` one per decided entity.
+  3a. **List records across modes** (`list-detail: all`): run the same list in both modes. The ids `observe` decided
+     are a subset of those `enforce` decided, and for each of them the two records are equal except for `timestamp`
+     and `requestId`.
   4. **Bad sink** (`@EnumSource` `SLOW`, `FAIL`): a get and a list answer the same status and body as under `RECORD`,
      and the get completes well under the sink delay. Assert a bound of a named constant, not wall-clock equality.
   5. **Request id**: without the header, every record of one request (list with `ALL`) shares one generated id.
@@ -311,7 +351,10 @@ publishes exactly one record.
   - `undecided` on the summary;
   - the `tmforum.access-policy.audit.records{outcome=dropped|failed}` metric;
   - that finding which listed entity was hidden needs `list-detail: denied`. Under `summary` only the observe
-    `INFO` line names it.
+    `INFO` line names it;
+  - the observe/enforce guarantee: equal records per decision, but a different set of decisions on paged lists and
+    after a would-be denial, with the reasons from the decision above. UC-11 repeats it;
+  - that with the audit off no record is built and a list uses no audit state.
 - `ARCHITECTURE.md` § Configuration YAML: `audit.list-detail` and `audit.queue-capacity`, with comments.
 - `ARCHITECTURE.md` module tree: add `AccessAuditRecord`, `AccessAuditSink`, `LoggingAccessAuditSink`, `ListAudit` and
   `AccessAuditRequestId`.
