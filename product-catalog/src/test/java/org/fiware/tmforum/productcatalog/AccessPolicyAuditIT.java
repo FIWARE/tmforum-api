@@ -28,6 +28,8 @@ import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.product.ProductOffering;
+import org.fiware.tmforum.product.ProductOfferingPolicyCarrier;
+import org.fiware.tmforum.product.ProductOfferingTerm;
 import org.fiware.tmforum.product.ProductSpecification;
 import org.fiware.tmforum.productcatalog.RecordingAccessAuditSink.Behaviour;
 import org.fiware.tmforum.storage.EntityRepository;
@@ -103,7 +105,12 @@ public class AccessPolicyAuditIT extends AbstractApiIT implements TestPropertyPr
 	private static final int LIST_SIZE = 12;
 	private static final int PAGE_LIMIT = 5;
 	private static final int PERMITTED_EVERY = 2;
+	// a target makes the policy resource-side, so the decision cache keys each listed offering on its own
+	private static final String POLICY_TARGET = "target";
+	private static final String LIST_TARGET = "urn:ngsi-ld:product-offering:ap-18-list";
 	private static final String LIST_QUERY = "?offset=0&limit=" + PAGE_LIMIT;
+	/** A page is 206 when the backend reports a total above it, 200 otherwise. */
+	private static final Set<HttpStatus> LIST_STATUSES = Set.of(HttpStatus.OK, HttpStatus.PARTIAL_CONTENT);
 	/** Not part of any record: the path is audited without its query. */
 	private static final String GET_QUERY = "?fields=name";
 	private static final String NAME = "name";
@@ -308,7 +315,7 @@ public class AccessPolicyAuditIT extends AbstractApiIT implements TestPropertyPr
 
 		HttpResponse<String> response = list(TOKEN_B, requestId);
 
-		assertEquals(HttpStatus.OK, response.getStatus(), response.body());
+		assertTrue(LIST_STATUSES.contains(response.getStatus()), response.body());
 		Set<String> scanned = scannedFor(IDENTITY_B);
 		Set<String> permitted = intersection(scanned, fixture.permittedToB());
 		Set<String> denied = new HashSet<>(scanned);
@@ -402,7 +409,7 @@ public class AccessPolicyAuditIT extends AbstractApiIT implements TestPropertyPr
 		storeListFixture();
 		properties.getAudit().setListDetail(ListDetail.ALL);
 
-		assertEquals(HttpStatus.OK, list(TOKEN_B, null).getStatus());
+		assertTrue(LIST_STATUSES.contains(list(TOKEN_B, null).getStatus()));
 
 		drain();
 		List<AccessAuditRecord> generated = sink.records(record -> record.requestId() != null
@@ -533,7 +540,7 @@ public class AccessPolicyAuditIT extends AbstractApiIT implements TestPropertyPr
 	private ListFixture storeListFixture() {
 		List<String> ids = new ArrayList<>();
 		for (int i = 0; i < LIST_SIZE; i++) {
-			ids.add(storeUc1Offering(OFFERING_NAME + " " + i));
+			ids.add(storeListOffering(OFFERING_NAME + " " + i));
 		}
 		Set<String> permitted = new HashSet<>();
 		for (int i = 0; i < ids.size(); i += PERMITTED_EVERY) {
@@ -550,6 +557,18 @@ public class AccessPolicyAuditIT extends AbstractApiIT implements TestPropertyPr
 	private String storeUc1Offering(String name) {
 		return AccessPolicyTestSupport.storeOffering(entityRepository, name, offering -> {
 			offering.setProductOfferingTerm(List.of(AccessPolicyTestSupport.uc1DomainTerm(jsonMapper)));
+			return offering;
+		});
+	}
+
+	@SuppressWarnings("unchecked")
+	private String storeListOffering(String name) {
+		return AccessPolicyTestSupport.storeOffering(entityRepository, name, offering -> {
+			ProductOfferingTerm term = AccessPolicyTestSupport.uc1DomainTerm(jsonMapper);
+			term.getAdditionalProperties().stream()
+					.filter(policy -> ProductOfferingPolicyCarrier.ACCESS_POLICY.equals(policy.getName()))
+					.forEach(policy -> ((Map<String, Object>) policy.getValue()).put(POLICY_TARGET, LIST_TARGET));
+			offering.setProductOfferingTerm(List.of(term));
 			return offering;
 		});
 	}
