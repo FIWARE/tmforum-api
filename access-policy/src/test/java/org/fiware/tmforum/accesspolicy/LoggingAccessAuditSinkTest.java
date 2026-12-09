@@ -30,6 +30,7 @@ class LoggingAccessAuditSinkTest {
 			Map.of("verifiableCredential", Map.of("issuer", IDENTITY, "credentialSubject", Map.of("email", CLAIM_VALUE))),
 			TestTokens.EXPIRY, TestTokens.UNVALIDATED_TOKEN);
 	private static final String POLICY_UID = "urn:uuid:policy-1";
+	private static final String OTHER_POLICY_UID = "https://example.org/policy/1.2";
 	private static final String REQUEST_ID = "req-1";
 	private static final String PATH = "/productOffering";
 	private static final String OFFERING_TYPE = "ProductOffering";
@@ -41,6 +42,9 @@ class LoggingAccessAuditSinkTest {
 	private static final long PERMITTED = 3;
 	private static final long DENIED = 2;
 	private static final long UNDECIDED = 1;
+	private static final long DENIED_BY_OTHER = 1;
+	private static final String PDP_FAILURE = "the PDP did not answer";
+	private static final String INJECTED_PATH = "/productOffering\nfake audit line";
 
 	private static Stream<Arguments> records() {
 		HttpRequest<?> request = HttpRequest.GET(PATH).header(AccessAuditRequestId.REQUEST_ID_HEADER, REQUEST_ID);
@@ -62,35 +66,66 @@ class LoggingAccessAuditSinkTest {
 		contractPairs.put("audit.resourceId", OFFERING_ID.toString());
 		contractPairs.put("audit.writtenType", ORDER_TYPE);
 		contractPairs.put("audit.writtenId", ORDER_ID.toString());
+		String contractMessage = "access deny on contract.negotiation ProductOffering " + OFFERING_ID + " for "
+				+ IDENTITY + ": POLICY policyUid=" + POLICY_UID + " requestId=" + REQUEST_ID
+				+ " method=GET path=" + PATH + " writtenType=" + ORDER_TYPE + " writtenId=" + ORDER_ID;
 
+		Map<String, Long> deniedByPolicy = new LinkedHashMap<>();
+		deniedByPolicy.put(POLICY_UID, DENIED - DENIED_BY_OTHER);
+		deniedByPolicy.put(OTHER_POLICY_UID, DENIED_BY_OTHER);
+		String deniedByPolicyValue = POLICY_UID + "=" + (DENIED - DENIED_BY_OTHER)
+				+ LoggingAccessAuditSink.COUNT_SEPARATOR + OTHER_POLICY_UID + "=" + DENIED_BY_OTHER;
 		AccessAuditRecord.ListSummary summary = new AccessAuditRecord.ListSummary(TIMESTAMP,
-				PolicyScope.CATALOG.value(), OFFERING_TYPE, IDENTITY, null, null, null, DECIDED, PERMITTED, DENIED,
-				UNDECIDED, Map.of(AccessAuditReason.POLICY, DENIED), Map.of(POLICY_UID, DENIED), false,
+				PolicyScope.CATALOG.value(), OFFERING_TYPE, IDENTITY, "GET", PATH, REQUEST_ID, DECIDED, PERMITTED,
+				DENIED, UNDECIDED, Map.of(AccessAuditReason.POLICY, DENIED), deniedByPolicy, true,
 				AccessAuditRecord.ListSummary.Outcome.COMPLETED);
 		Map<String, Object> summaryPairs = new LinkedHashMap<>();
 		summaryPairs.put(LoggingAccessAuditSink.KIND_KEY, LoggingAccessAuditSink.KIND_LIST_SUMMARY);
 		summaryPairs.put("audit.timestamp", TIMESTAMP.toString());
 		summaryPairs.put("audit.scope", PolicyScope.CATALOG.value());
 		summaryPairs.put("audit.subject", IDENTITY);
+		summaryPairs.put("audit.method", "GET");
+		summaryPairs.put("audit.path", PATH);
+		summaryPairs.put("audit.requestId", REQUEST_ID);
 		summaryPairs.put("audit.resourceTypes", OFFERING_TYPE);
 		summaryPairs.put("audit.decided", DECIDED);
 		summaryPairs.put("audit.permitted", PERMITTED);
 		summaryPairs.put("audit.denied", DENIED);
 		summaryPairs.put("audit.undecided", UNDECIDED);
-		summaryPairs.put("audit.policiesTruncated", false);
+		summaryPairs.put("audit.policiesTruncated", true);
 		summaryPairs.put("audit.outcome", AccessAuditRecord.ListSummary.Outcome.COMPLETED.name());
 		summaryPairs.put(LoggingAccessAuditSink.DENIED_BY_REASON_PREFIX + AccessAuditReason.POLICY.name(), DENIED);
-		summaryPairs.put(LoggingAccessAuditSink.DENIED_BY_POLICY_PREFIX + POLICY_UID, DENIED);
+		summaryPairs.put(LoggingAccessAuditSink.DENIED_BY_POLICY_KEY, deniedByPolicyValue);
+		String summaryMessage = "access list on catalog ProductOffering for " + IDENTITY + ": COMPLETED, decided "
+				+ DECIDED + ", permitted " + PERMITTED + ", denied " + DENIED + ", undecided " + UNDECIDED
+				+ " requestId=" + REQUEST_ID + " method=GET path=" + PATH + " deniedByReason=[POLICY=" + DENIED + "]"
+				+ " deniedByPolicy=[" + deniedByPolicyValue + "] policiesTruncated=true";
 
 		return Stream.of(
-				Arguments.of("contract decision", contract, contractPairs),
-				Arguments.of("list summary", summary, summaryPairs));
+				Arguments.of("contract decision", contract, contractPairs, contractMessage),
+				Arguments.of("list summary", summary, summaryPairs, summaryMessage));
+	}
+
+	private static Stream<Arguments> messages() {
+		// built directly, as a parsed request URI cannot hold the line break a decoded path may
+		AccessAuditRecord.Decision outage = new AccessAuditRecord.Decision(TIMESTAMP, false,
+				AccessAuditReason.PDP_UNAVAILABLE, PDP_FAILURE, POLICY_UID, PolicyScope.CATALOG.value(), OFFERING_TYPE,
+				OFFERING_ID.toString(), AccessAuditRecord.ANONYMOUS_SUBJECT, "GET", INJECTED_PATH, REQUEST_ID, null,
+				null);
+		String outageMessage = "access deny on catalog ProductOffering " + OFFERING_ID + " for anonymous: "
+				+ "PDP_UNAVAILABLE policyUid=" + POLICY_UID + " requestId=" + REQUEST_ID
+				+ " method=GET path=/productOffering\uFFFDfake audit line detail=" + PDP_FAILURE;
+
+		return Stream.concat(
+				records().map(arguments -> Arguments.of(arguments.get()[0], arguments.get()[1], arguments.get()[3])),
+				Stream.of(Arguments.of("PDP outage with a line break in the path", outage, outageMessage)));
 	}
 
 	@DisplayName("Each record is one INFO event whose key-value pairs are its non-null fields, without any secret.")
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("records")
-	void writesKeyValuePairs(String name, AccessAuditRecord record, Map<String, Object> expectedPairs) {
+	void writesKeyValuePairs(String name, AccessAuditRecord record, Map<String, Object> expectedPairs,
+			String expectedMessage) {
 		List<ILoggingEvent> events = logged(() -> new LoggingAccessAuditSink().write(record));
 
 		assertEquals(1, events.size(), "Exactly one event should be written per record.");
@@ -106,6 +141,17 @@ class LoggingAccessAuditSinkTest {
 						String.format("%s must not contain a secret.", pair.key));
 			}
 		}
+	}
+
+	@DisplayName("The message names every identifying field on one line, so a pattern without %kvp explains it.")
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("messages")
+	void writesIdentifyingMessage(String name, AccessAuditRecord record, String expectedMessage) {
+		List<ILoggingEvent> events = logged(() -> new LoggingAccessAuditSink().write(record));
+
+		assertEquals(1, events.size(), "Exactly one event should be written per record.");
+		assertEquals(expectedMessage, events.getFirst().getFormattedMessage(),
+				"The message should carry the identifying fields, with control characters replaced.");
 	}
 
 	private static List<ILoggingEvent> logged(Runnable call) {
