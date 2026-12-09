@@ -23,6 +23,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -64,6 +65,10 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private static final String OUTGREW_BUDGET_REASON = "grew past";
 	private static final String OBSERVE_UNDECIDED_LOG = "Observe leaves {} listed entities undecided: {}";
 	// never claims, token or entity body: they may hold PII and credentials
+	private static final String STALE_MEMO_LOG = "Cursor memo entry for {} at offset {}, limit {} is stale; rescanning "
+			+ "from storage offset 0.";
+	static final String LIST_KIND = "findEntities";
+	static final String POLYMORPHIC_LIST_KIND = "findEntitiesPolymorphic";
 	static final String OBSERVED_DENIAL = "Observe mode admits a read enforce would drop: request {}, resource {} {}, "
 			+ "subject {}, source {}, policy {}, reason {}";
 
@@ -76,13 +81,14 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private final PolicyResourceRenderer renderer;
 	private final HttpClientAddressResolver clientAddressResolver;
 	private final AccessAuditPublisher auditPublisher;
+	private final CursorMemo cursorMemo;
 	private final ListSlots listSlots = new ListSlots();
 
 	@Inject
 	public PolicyEnforcingEntityRepository(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
 			PolicyResolver policyResolver, PolicyDecider decider, CompositionCache compositionCache,
 			AccessPolicyProperties properties, PolicyResourceRenderer renderer,
-			HttpClientAddressResolver clientAddressResolver, AccessAuditPublisher auditPublisher) {
+			HttpClientAddressResolver clientAddressResolver, AccessAuditPublisher auditPublisher, CursorMemo cursorMemo) {
 		this.delegate = delegate;
 		this.policyCarriers = policyCarriers;
 		this.policyResolver = policyResolver;
@@ -92,6 +98,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		this.renderer = renderer;
 		this.clientAddressResolver = clientAddressResolver;
 		this.auditPublisher = auditPublisher;
+		this.cursorMemo = cursorMemo;
 	}
 
 	/** The undecorated adapter, exposed so the wiring can be asserted on a running context. */
@@ -206,7 +213,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 			return delegate.findEntities(offset, limit, entityClass, query, ids, types);
 		}
 		return list(request.get(), entityClass.getSimpleName(), offset, limit,
-				(storageOffset, window) -> delegate.findEntities(storageOffset, window, entityClass, query, ids, types));
+				(storageOffset, window) -> delegate.findEntities(storageOffset, window, entityClass, query, ids, types),
+				new ListedQuery(LIST_KIND, entityClass.getName(), query, ids, types));
 	}
 
 	@Override
@@ -223,7 +231,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 			return delegate.findEntitiesPolymorphic(offset, limit, types, query, ids, typeToClass);
 		}
 		return list(request.get(), types, offset, limit, (storageOffset, window) -> delegate.findEntitiesPolymorphic(
-				storageOffset, window, types, query, ids, typeToClass));
+				storageOffset, window, types, query, ids, typeToClass),
+				new ListedQuery(POLYMORPHIC_LIST_KIND, types, query, ids, types));
 	}
 
 	private <T> boolean anyGoverned(String types, Function<String, Class<? extends T>> typeToClass) {
@@ -233,7 +242,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	// called on the request thread, the only one that knows the subject
 	private <T> Mono<PagedResult<T>> list(HttpRequest<?> request, String resourceTypes, Integer offset, Integer limit,
-			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch) {
+			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, ListedQuery listedQuery) {
 		Subject subject = SubjectResolutionFilter.subjectOf(request).orElse(Subject.ANONYMOUS);
 		String method = request.getMethodName();
 		String slotKey = subject.isAnonymous() ? anonymousSlotKey(request) : subject.identity();
@@ -241,11 +250,21 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		ListAudit listAudit = auditPublisher.isEnabled()
 				? new ListAudit(auditPublisher, properties, request, subject, resourceTypes)
 				: ListAudit.DISABLED;
-		Function<T, Mono<Boolean>> admit = entity -> admit(entity, method, subject, unusable, listAudit);
-		Mono<PagedResult<T>> listed = properties.getMode() == Mode.OBSERVE
-				? fetch.apply(offset, limit).flatMap(page -> observed(page, admit, slotKey, listAudit))
-				: withinListCapacity(slotKey, () -> enforced(offset, limit, fetch, admit,
-						reason -> logDegraded(reason, request.getPath(), offset, limit)));
+		// set by any PDP_FAILURE decision of the current scan: its page is served but never memoised
+		AtomicBoolean transientDecision = new AtomicBoolean();
+		Function<T, Mono<Boolean>> admit = entity -> admit(entity, method, subject, unusable, listAudit,
+				transientDecision);
+		Mono<PagedResult<T>> listed;
+		if (properties.getMode() == Mode.OBSERVE) {
+			listed = fetch.apply(offset, limit).flatMap(page -> observed(page, admit, slotKey, listAudit));
+		} else {
+			Optional<MemoRequest> memo = limit != null && properties.getCursorMemo().isEnabled()
+					? Optional.of(new MemoRequest(listedQuery.key(cursorMemo, subject), subject, request.getPath(),
+							limit, transientDecision))
+					: Optional.empty();
+			listed = withinListCapacity(slotKey, () -> enforced(offset, limit, fetch, admit,
+					reason -> logDegraded(reason, request.getPath(), offset, limit), memo));
+		}
 		// one line per list, however many of its entities lack a usable id; logged before the page is passed on,
 		// since doFinally would run only after a blocking caller already has it
 		Runnable warnUnusable = () -> {
@@ -321,7 +340,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	 */
 	private <T> Mono<PagedResult<T>> enforced(Integer offset, Integer limit,
 			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit,
-			Consumer<PageRefill.ExactDegrade> degraded) {
+			Consumer<PageRefill.ExactDegrade> degraded, Optional<MemoRequest> memo) {
 		if (limit == null) {
 			// unpaged, or the backend's default page: there is no client page to refill, and no count to correct
 			boolean upstream = properties.getTotalCount() == TotalCount.UPSTREAM;
@@ -331,8 +350,52 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		}
 		PageRefill.RefillBounds bounds = new PageRefill.RefillBounds(properties.getOverfetchFactor(),
 				properties.getMaxWindow(), properties.getMaxScan());
-		return PageRefill.fill(Objects.requireNonNullElse(offset, FIRST_OFFSET), limit, bounds,
-				properties.getTotalCount(), fetch, admit, degraded);
+		int first = Objects.requireNonNullElse(offset, FIRST_OFFSET);
+		if (memo.isEmpty()) {
+			return PageRefill.fill(first, limit, bounds, properties.getTotalCount(), fetch, admit, degraded);
+		}
+		MemoisedRefill<T> refill = new MemoisedRefill<>(memo.get(), first, bounds, fetch, admit, degraded);
+		return cursorMemo.start().flatMap(start -> cursorMemo.lookup(memo.get().key(), first)
+				// a corrupted entry is a miss, never a failed list
+				.filter(entry -> entry.boundaryId() != null && entry.storageOffset() >= first)
+				.flatMap(entry -> refill.resumed(start, entry)
+						.onErrorResume(StaleResumeException.class, stale -> {
+							log.debug(STALE_MEMO_LOG, memo.get().path(), first, limit);
+							return cursorMemo.invalidate(memo.get().key(), first)
+									.then(cursorMemo.start())
+									.flatMap(refill::fromStart);
+						}))
+				.switchIfEmpty(Mono.defer(() -> refill.fromStart(start))));
+	}
+
+	/** The governed id of a listed entity as the memo's boundary; empty when ungoverned or unusable. */
+	private Optional<String> boundaryId(Object entity) {
+		return Optional.ofNullable(policyCarriers.idOf(entity).id()).map(URI::toString);
+	}
+
+	/**
+	 * Decides a resumed refill's boundary like {@link #admit}, but unaudited and never ending the list: a boundary that
+	 * is no longer permitted is just stale, and the rescan from offset 0 meets an outage itself.
+	 */
+	private Mono<Boolean> verifyBoundary(Object entity, Subject subject, AtomicBoolean transientDecision) {
+		URI id = policyCarriers.idOf(entity).id();
+		if (id == null) {
+			return Mono.just(false);
+		}
+		String type = resourceType(id, entity.getClass());
+		return Mono.defer(() -> decideListed(entity, type, id, subject))
+				.subscribeOn(Schedulers.boundedElastic())
+				.map(decision -> {
+					noteTransient(decision, transientDecision);
+					return decision.permitted();
+				});
+	}
+
+	// a fail-open grant is no verdict, so a prefix count built on it would shift pages once the PDP recovers
+	private static void noteTransient(AccessDecision decision, AtomicBoolean transientDecision) {
+		if (decision.source() == AccessDecision.Source.PDP_FAILURE) {
+			transientDecision.set(true);
+		}
 	}
 
 	/**
@@ -341,7 +404,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	 * {@code listAudit} before it is enforced.
 	 */
 	private Mono<Boolean> admit(Object entity, String method, Subject subject, AtomicInteger unusable,
-			ListAudit listAudit) {
+			ListAudit listAudit, AtomicBoolean transientDecision) {
 		Class<?> entityClass = entity.getClass();
 		if (!policyCarriers.isGoverned(entityClass)) {
 			// ResolvedPolicies.NONE would apply default-decision: deny to it
@@ -363,6 +426,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 				.subscribeOn(Schedulers.boundedElastic())
 				.map(decision -> {
 					boolean audited = listAudit.record(decision, type, id);
+					noteTransient(decision, transientDecision);
 					failOnPdpOutage(decision);
 					return admits(decision, method, type, id, subject, audited);
 				});
@@ -380,8 +444,8 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	}
 
 	// For direct EntityRepository writers only: API writes go through an EntityEventPublisher straight to the adapter
-	// and evict through CompositionCache's EntityChangeListener instead. Evicted after the write succeeded, and
-	// awaited; evict never errors, so a committed write never reports a failure.
+	// and reach the EntityChangeListener of CompositionCache and CursorMemo instead. Evicted after the write succeeded,
+	// and awaited; eviction never errors, so a committed write never reports a failure.
 	@Override
 	public <T> Mono<Void> createDomainEntity(T domainEntity) {
 		return delegate.createDomainEntity(domainEntity).then(Mono.defer(() -> evictCreated(domainEntity)));
@@ -389,17 +453,89 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	@Override
 	public <T> Mono<Void> updateDomainEntity(String id, T domainEntity) {
-		return delegate.updateDomainEntity(id, domainEntity).then(compositionCache.evict(id));
+		return delegate.updateDomainEntity(id, domainEntity).then(evicted(id));
 	}
 
 	@Override
 	public Mono<Void> deleteDomainEntity(URI id) {
-		return delegate.deleteDomainEntity(id).then(compositionCache.evict(id.toString()));
+		return delegate.deleteDomainEntity(id).then(evicted(id.toString()));
 	}
 
-	// only a governed entity with a usable id can have a cached node
+	// only a governed entity with a usable id can have a cached node or move the memo
 	private Mono<Void> evictCreated(Object entity) {
 		URI id = policyCarriers.idOf(entity).id();
-		return id == null ? Mono.empty() : compositionCache.evict(id.toString());
+		return id == null ? Mono.empty() : evicted(id.toString());
+	}
+
+	// never errors, so a committed write never reports a failure; an id that is no URI has no governed type
+	private Mono<Void> evicted(String id) {
+		return compositionCache.evict(id)
+				.then(Mono.fromCallable(() -> URI.create(id)).flatMap(cursorMemo::entityChanged).onErrorComplete());
+	}
+
+	/** The parts of a list call the memo key covers, besides the subject. */
+	private record ListedQuery(String listKind, String resourceTypes, EntityQuery query, String ids, String types) {
+
+		CursorMemo.MemoKey key(CursorMemo memo, Subject subject) {
+			return memo.key(subject, listKind, resourceTypes, query, ids, types);
+		}
+	}
+
+	/** One enforced, paged list's memo state; {@code transientDecision} is shared with the list's admit function. */
+	private record MemoRequest(CursorMemo.MemoKey key, Subject subject, String path, int limit,
+			AtomicBoolean transientDecision) {
+	}
+
+	/** The refill of one memoised list, either from storage offset 0 or resumed from an entry. */
+	private final class MemoisedRefill<T> {
+
+		private final MemoRequest memo;
+		private final int offset;
+		private final PageRefill.RefillBounds bounds;
+		private final BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch;
+		private final Function<T, Mono<Boolean>> admit;
+		private final Consumer<PageRefill.ExactDegrade> degraded;
+
+		private MemoisedRefill(MemoRequest memo, int offset, PageRefill.RefillBounds bounds,
+				BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch, Function<T, Mono<Boolean>> admit,
+				Consumer<PageRefill.ExactDegrade> degraded) {
+			this.memo = memo;
+			this.offset = offset;
+			this.bounds = bounds;
+			this.fetch = fetch;
+			this.admit = admit;
+			this.degraded = degraded;
+		}
+
+		/** A scan from storage offset 0, the walk origin of what it records. */
+		Mono<PagedResult<T>> fromStart(CursorMemo.Start start) {
+			// a discarded stale resume decided only its boundary, which says nothing about this scan
+			memo.transientDecision().set(false);
+			return refill(Optional.empty()).flatMap(result -> recorded(result, start, start.startedAt()));
+		}
+
+		/** Resumes at {@code entry}; errors with {@link StaleResumeException} when its evidence fails. */
+		Mono<PagedResult<T>> resumed(CursorMemo.Start start, CursorMemo.Entry entry) {
+			return refill(Optional.of(new PageRefill.Resume(offset, entry.storageOffset(), entry.boundaryId())))
+					.flatMap(result -> recorded(result, start, entry.prefixSince()));
+		}
+
+		private Mono<PageRefill.RefillResult<T>> refill(Optional<PageRefill.Resume> resume) {
+			return PageRefill.fill(offset, memo.limit(), bounds, properties.getTotalCount(), fetch, admit, degraded,
+					resume, PolicyEnforcingEntityRepository.this::boundaryId,
+					entity -> verifyBoundary(entity, memo.subject(), memo.transientDecision()));
+		}
+
+		private Mono<PagedResult<T>> recorded(PageRefill.RefillResult<T> result, CursorMemo.Start start,
+				long prefixSince) {
+			if (result.next().isEmpty() || memo.transientDecision().get()) {
+				return Mono.just(result.page());
+			}
+			PageRefill.Continuation next = result.next().get();
+			return cursorMemo.record(memo.key(), next.filteredOffset(), next.storageOffset(), next.boundaryId(),
+							start, prefixSince, memo.subject())
+					.onErrorComplete()
+					.thenReturn(result.page());
+		}
 	}
 }

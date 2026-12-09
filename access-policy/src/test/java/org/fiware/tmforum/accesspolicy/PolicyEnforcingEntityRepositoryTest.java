@@ -161,6 +161,9 @@ class PolicyEnforcingEntityRepositoryTest {
 	private AccessPolicyProperties properties;
 	private PolicyResourceViews views;
 	private RecordingAuditPublisher auditPublisher;
+	private final Map<Object, Object> memoStore = new HashMap<>();
+	private final TestCaches.MutableClock clock = new TestCaches.MutableClock();
+	private CursorMemo cursorMemo;
 	private PolicyEnforcingEntityRepository repository;
 
 	@BeforeEach
@@ -172,12 +175,13 @@ class PolicyEnforcingEntityRepositoryTest {
 		compositionCache = TestCaches.compositionCache(cachedNodes);
 		properties = new AccessPolicyProperties();
 		auditPublisher = new RecordingAuditPublisher(properties);
+		cursorMemo = TestCaches.cursorMemo(properties, memoStore, clock);
 		views = mock(PolicyResourceViews.class);
 		when(views.find(Offering.class)).thenReturn(Optional.of(new OfferingView()));
 		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver,
 				new PolicyDecider(decisionCache, properties),
 				compositionCache, properties,
-				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS, auditPublisher);
+				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS, auditPublisher, cursorMemo);
 		when(delegate.get(ID, Offering.class)).thenReturn(Mono.just(ENTITY));
 		when(policyCarriers.isGoverned(Offering.class)).thenReturn(true);
 	}
@@ -668,7 +672,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver,
 				new PolicyDecider(decisionCache, properties),
 				compositionCache, properties,
-				new PolicyResourceRenderer(jsonMapper, views), CLIENT_ADDRESS, auditPublisher);
+				new PolicyResourceRenderer(jsonMapper, views), CLIENT_ADDRESS, auditPublisher, cursorMemo);
 		carries(FIRST_UID, FIRST_POLICY);
 
 		expect(getAsConsumer(), false);
@@ -712,7 +716,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		repository = new PolicyEnforcingEntityRepository(delegate, carriers,
 				new PolicyResolver(delegate, carriers, compositionCache, properties),
 				new PolicyDecider(decisionCache, properties), compositionCache, properties,
-				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS, auditPublisher);
+				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS, auditPublisher, cursorMemo);
 		decides(ROOT_UID, true);
 		decides(CHILD_UID, childPermitted);
 
@@ -806,7 +810,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver,
 				new PolicyDecider(decisionCache, properties),
 				TestCaches.compositionCache(cacheManager), properties, new PolicyResourceRenderer(JSON_MAPPER, views),
-				CLIENT_ADDRESS, auditPublisher);
+				CLIENT_ADDRESS, auditPublisher, cursorMemo);
 		AtomicInteger writes = new AtomicInteger();
 		when(write.apply(delegate)).thenReturn(Mono.fromRunnable(writes::incrementAndGet));
 
