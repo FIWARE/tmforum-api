@@ -14,7 +14,7 @@ this is the common case, and the docs (Step 5) must say so.
 ## Design (binding for every step)
 
 **Entry.** `CursorMemo.Entry(int storageOffset, String boundaryId, String instance, long generation, String stamp,
-long validUntil)` is stored under the key `(memo key, filtered offset F)`:
+long prefixSince, long validUntil)` is stored under the key `(memo key, filtered offset F)`:
 - `storageOffset` S is the storage index right after the F-th admitted entity (the last item of the page just
   served), so filtered offset F begins at S.
 - `boundaryId` is the id of that F-th admitted entity, which sits at storage index S-1.
@@ -22,13 +22,36 @@ long validUntil)` is stored under the key `(memo key, filtered offset F)`:
 - `generation` is that instance's process-local write counter and `stamp` is the shared write stamp. Both are read
   when the scan that produced the entry **starts**, so a write during that scan makes the entry stale. The
   generation means something only to the instance that recorded it (see the Stamp rule).
-- `validUntil` is `min(scan start + cursor-memo.ttl, scan start + decision-ttl, subject.expiresAt)`, in epoch
-  millis, using the same rule as `CachedDecision`. The `decision-ttl` cap keeps a memoised prefix count from
-  outliving the scan's decisions by more than one `decision-ttl`. The admit path sees only the `AccessDecision`,
-  not when a cached decision was made, so a scan may use a decision cached almost `decision-ttl` before it
-  started. A memoised count can therefore rest on a decision up to about **2 × `decision-ttl`** old, against
-  `decision-ttl` for a rescan through the decision cache. This bound is accepted and documented (Step 5); it is
-  not narrowed by threading the cache's expiry through the admit path.
+- `prefixSince` is the start time (epoch millis) of the **walk origin**: the scan from storage offset 0 that first
+  decided the prefix [0, S). A scan from 0 records its own start. A resumed scan decides only [S_prev - 1, S) and
+  carries the prefix count of the entry it resumed from, so it records that entry's `prefixSince`, never its own
+  start. The time evidence therefore chains the way the stamp and the generation do (see Chaining below).
+- `validUntil` is `min(prefixSince + cursor-memo.ttl, prefixSince + decision-ttl, subject.expiresAt)`, in epoch
+  millis, using the same rule as `CachedDecision` but measured from the walk origin, not from the recording scan.
+  No memoised prefix count is used later than `min(ttl, decision-ttl)` after the oldest scan it rests on, however
+  many pages were chained since. The admit path sees only the `AccessDecision`, not when a cached decision was made,
+  so the origin scan may use a decision cached almost `decision-ttl` before it started. A memoised count can
+  therefore rest on a decision up to about **2 × `decision-ttl`** old, against `decision-ttl` for a rescan through
+  the decision cache. This bound now holds for the whole prefix of every entry, chained or not. It is accepted and
+  documented (Step 5); it is not narrowed by threading the cache's expiry through the admit path.
+
+**Chaining.** A deep sequential walk is a chain of entries, each recorded by a scan that resumed from the previous
+one. Every piece of evidence must cover the whole prefix, not only the window the recording scan decided:
+- `stamp` and `generation`: a hit requires them to be unchanged since the resumed entry was recorded, and `start()`
+  runs before `lookup`, so the values the resumed scan records are those of the walk origin unless a write landed
+  in between, in which case the new entry is already stale. They chain without extra rules.
+- time: `prefixSince` is carried over as described above, so `validUntil` of every chained entry is measured from
+  the walk origin.
+
+The consequence, stated in Step 5: memoised pages past the `max-scan` reach must all be served within
+`min(ttl, decision-ttl)` (default 60 s) of the last scan from offset 0, that is of the last page a rescan could still
+reach. A miss inside that reach rescans from 0 and starts a new origin. A deep page requested after the lifetime has
+run out finds no usable entry, falls back to the `max-scan` bound and answers `400`, and the client restarts from
+offset 0, as after a governed write. A scripted walk (one delegate call per page) finishes well within the default;
+a human clicking through more than `max-scan` entities may not, and raising the lifetime means raising
+`decision-ttl` too, which accepts staler decisions everywhere. Decoupling `cursor-memo.ttl` from the `decision-ttl`
+cap was considered and rejected: it would let a prefix count rest on decisions older than the decision cache itself
+allows, which the previous review round ruled out.
 
 The entry must be a Jackson-serialisable record of plain fields, because Redis stores it through
 `JacksonObjectSerializer`.
@@ -70,8 +93,8 @@ current storage contents, using the decisions the decision cache would serve. Th
 | the boundary entity itself became denied | the boundary is re-decided on resume (normally a cache hit) |
 | any create, update or delete of a governed entity through this process (an entity's own policy, or a catalog, category or specification policy it inherits; governed means a type in `properties.governedTypes()`, so `additional-governed-types` included) | for an entry this instance recorded, `generation` differs from the current local counter; for any entry, `stamp` differs once the stamp put lands |
 | the same write through another process sharing the Redis cache | `stamp` differs from the current stamp |
-| decision changes the decorator cannot see (PDP-side logic, time-dependent ODRL constraints, a write in a process with its own in-memory cache) | bounded by `validUntil`, which is never later than `decision-ttl` after the scan start; with a decision the scan took from `DecisionCache`, the memoised count rests on a verdict up to about 2 × `decision-ttl` old (residual, documented in Step 5) |
-| writes that bypass the API entirely (another NGSI-LD client writing to the broker, a manual SQL change) | positional shifts by the boundary check; a policy change in the prefix without a net shift only by `validUntil` (residual, documented in Step 5) |
+| decision changes the decorator cannot see (PDP-side logic, time-dependent ODRL constraints, a write in a process with its own in-memory cache) | bounded by `validUntil`, which is never later than `min(ttl, decision-ttl)` after `prefixSince`, the start of the walk origin's scan from offset 0 (carried over by every chained entry); with a decision the origin scan took from `DecisionCache`, the memoised prefix rests on a verdict up to about 2 × `decision-ttl` old (residual, documented in Step 5) |
+| writes that bypass the API entirely (another NGSI-LD client writing to the broker, a manual SQL change) | positional shifts by the boundary check; a policy change in the prefix without a net shift only by `validUntil`, measured from `prefixSince` as above (residual, documented in Step 5) |
 | a transient decision in the producing scan (a `PDP_FAILURE` admitted under `fail-open`) | not possible: such a scan records no entry (see Recording below) |
 
 Any mismatch removes the entry and rescans from storage offset 0 with the normal `max-scan` budget. A failing cache
@@ -120,9 +143,10 @@ On a hit, the refill:
 1. Starts with `scanned = S - 1` (the absolute storage index, as `windowSize()` already treats it), `skipped = F`
    and `budget = (S - 1) + 1 + max-scan`. The boundary is one read of the budget, and `max-scan` reads remain for
    the payload.
-2. Fetches its first window from S-1 with size `min(window + 1, max-window, budget - scanned)`, where `window` is
-   the normal `remaining × overfetch-factor` size. The boundary is part of the window: when `max-window` caps it,
-   the payload shrinks by one, so no fetch ever asks for more than `max-window` (the backend's page cap).
+2. Fetches its first window from S-1 with size `min(window + 1, max(max-window, limit), budget - scanned)`, where
+   `window` is the normal `windowSize()` (`remaining × overfetch-factor`, floored at `limit`). The boundary is part
+   of the window: when the cap applies, the payload shrinks by one. With `limit <= max-window` (the normal case) no
+   fetch asks for more than `max-window` (the backend's page cap); the existing `limit` floor stays unchanged.
 3. Checks that the first item's id equals `boundaryId` and that the item is still admitted, before any other item
    of the window is decided. The boundary's decision is not audited (see Step 3, Audit). If either check fails, the
    entry is stale and nothing of the window has been decided or audited. Otherwise the boundary is neither
@@ -148,9 +172,10 @@ either.
 **Configuration** (`access-policy.cursor-memo.*`, nested `@ConfigurationProperties("cursor-memo")` in
 `AccessPolicyProperties`):
 - `enabled` (default `true`). It is read per call, like `mode`, so ITs and unit tests can compare memo on and off.
-- `ttl` (default `60s`, equal to the `decision-ttl` default, must be positive). Sequential paging must reach the
-  next page within `min(ttl, decision-ttl)`, the entry's effective lifetime; a larger `ttl` has no effect beyond
-  `decision-ttl`.
+- `ttl` (default `60s`, equal to the `decision-ttl` default, must be positive). It bounds the age of a memoised
+  prefix, measured from the walk origin (`prefixSince`), not the gap between two pages: every memoised page must be
+  served within `min(ttl, decision-ttl)` of the last scan from offset 0 (see Chaining). A larger `ttl` has no
+  effect beyond `decision-ttl`.
 
 The new keys go into the typed-key list of `AccessPolicyConfigurationGuard`.
 
@@ -181,7 +206,10 @@ Add the memo itself, without any caller yet.
       scan.
     - `Mono<Entry> lookup(MemoKey, int filteredOffset)`: empty on a miss, an invalid entry or a cache error. An
       expired or stale entry is also invalidated.
-    - `Mono<Void> record(MemoKey, int filteredOffset, int storageOffset, String boundaryId, Start, Subject)`
+    - `Mono<Void> record(MemoKey, int filteredOffset, int storageOffset, String boundaryId, Start, long
+      prefixSince, Subject)`: the caller passes `start.startedAt()` for a scan from 0 and the resumed entry's
+      `prefixSince` for a resumed scan. `validUntil` is derived from `prefixSince`; an entry already expired at
+      record time is not stored.
     - `Mono<Void> invalidate(MemoKey, int filteredOffset)`
     - `Mono<Void> entityChanged(URI id)`: increments the generation and writes a new stamp, only when the id's type
       segment (`PolicyCarriers.typeSegment`) is in `properties.governedTypes()`, that is `GovernedEntityTypes.ALL`
@@ -205,7 +233,10 @@ Add the memo itself, without any caller yet.
   - a miss
   - F = 0 is never stored
   - expiry at `validUntil`: at `ttl`, at `decision-ttl` when that is shorter, and at token `expiresAt` when that
-    is earlier still
+    is earlier still, each measured from `prefixSince`
+  - chained expiry (parameterized over `ttl` < `decision-ttl` and the reverse): an entry recorded at origin + 50 s
+    with the resumed entry's `prefixSince` = origin expires at origin + `min(ttl, decision-ttl)`, not 50 s later;
+    an entry whose `prefixSince` is already past its lifetime at record time is not stored
   - generation mismatch after `entityChanged` on a governed id, no change for an ungoverned id
   - with `additional-governed-types` configured, a write to that type invalidates the memo (generation and stamp
     move), although no carrier in the test context governs it
@@ -245,8 +276,11 @@ in this step.
 - With a `Resume` (see Resume mechanics in the Design):
   - `scanned` starts at `storageOffset - 1` (absolute), `skipped` at `filteredOffset`, and `budget` at
     `(storageOffset - 1) + 1 + maxScan`.
-  - The first window is `min(window + 1, maxWindow, budget - scanned)`, and its first item is the boundary. When
-    `maxWindow` caps the window, the payload is one entity smaller; no fetch ever exceeds `maxWindow`.
+  - The first window is `min(window + 1, max(maxWindow, limit), budget - scanned)`, and its first item is the
+    boundary. When the cap applies, the payload is one entity smaller. The cap keeps the existing floor of
+    `windowSize()` (`Math.max(wanted, limit)`) as it is: with `limit <= maxWindow` no fetch exceeds `maxWindow`, and
+    with `limit > maxWindow` the resume fetch is never larger than the `limit`-sized fetch a non-resumed refill
+    already makes. Do not change `windowSize()` itself.
   - The boundary is verified before any other item of that window is decided: first its id against `boundaryId`
     (no decision), then, alone, through `verify`, not `admit`. Only after it passes are the window's remaining items
     passed to `admit`. The boundary is neither counted nor collected. A stale resume therefore calls `admit` for
@@ -267,7 +301,8 @@ in this step.
     exceed `maxScan` (the boundary counts against the budget)
   - a resumed refill that runs out of budget raises `ScanBudgetExhaustedException` whose `budget()` equals `maxScan`
   - with `window == maxWindow` (e.g. `limit` 250, factor 4, `maxWindow` 1000) the resume fetch asks for exactly
-    `maxWindow`, and no fetch in any case asks for more than `maxWindow` (asserted on every recorded fetch limit)
+    `maxWindow`; in every case with `limit <= maxWindow`, no recorded fetch asks for more than `maxWindow`, and in a
+    case with `limit > maxWindow` the resume fetch asks for exactly `limit`, as large as the non-resumed fetch
 
 Acceptance: `mvn test -pl access-policy` is green, and the existing `PageRefillTest` cases are unchanged.
 
@@ -279,7 +314,9 @@ Acceptance: `mvn test -pl access-policy` is green, and the existing `PageRefillT
   3. If `offset > 0`, call `memo.lookup(key, offset)`. On a hit, run `PageRefill.fill` with the `Resume`. On
      `StaleResumeException`, invalidate the entry, log one `DEBUG` line (path, offset, limit; never the filter or
      the identity), and rerun the refill from 0 with a fresh `Start`.
-  4. On success with a continuation, `memo.record(...)` and then return the page. A record failure is swallowed.
+  4. On success with a continuation, `memo.record(...)` and then return the page, passing `prefixSince` =
+     `start.startedAt()` after a scan from 0 (including the rescan after a stale resume) and the resumed entry's
+     `prefixSince` after a resumed scan. A record failure is swallowed.
      Nothing is recorded when the scan saw a transient decision: the admit function (where `failOnPdpOutage`
      runs) sets a per-request flag when a decision's source is `PDP_FAILURE`, and `record` is skipped while it is
      set.
@@ -305,6 +342,11 @@ Acceptance: `mvn test -pl access-policy` is green, and the existing `PageRefillT
   - `cursor-memo.enabled=false` behaves exactly as before
   - two subjects never share an entry
   - a direct governed write invalidates
+  - chained lifetime, on a fake clock with `ttl` = `decision-ttl` = 60 s: page 0 at t0, then each page 20 s after
+    the previous one. The entry recorded by the resumed page at t0 + 40 s carries `prefixSince` = t0 and expires at
+    t0 + 60 s, so the page requested at t0 + 60 s is a miss and rescans from 0 (and answers
+    `ScanBudgetExhaustedException` when it lies past the `max-scan` reach), although its own entry was recorded only
+    20 s earlier; a walk that restarts from offset 0 then gets a new origin and hits again
   - under `fail-open` with the PDP failing for one entity of the page, the page is served but no entry is
     recorded, and the next page after the PDP recovers equals the page a fresh refill returns
   - audit, with `audit.enabled` and `list-detail: all` on a capturing sink: a resumed page publishes no record for
@@ -348,7 +390,9 @@ Acceptance: `mvn test -pl access-policy` is green, including the ArchUnit tests 
   - An offering created after page 0 makes page 1 rescan, and page 1 equals the same request with the memo off.
   - An offering created after page 4 makes page 5 answer `400` (the documented reset after a governed write).
     Restarting from offset 0 then walks to the end again.
-  - Runs on every backend.
+  - Runs on every backend. Each memoised walk must finish within `min(ttl, decision-ttl)` of its page-0 scan
+    (Chaining); on a slow CI node raise both `access-policy.cursor-memo.ttl` and `access-policy.decision-ttl` in the
+    IT's properties rather than relying on the 60 s default.
 - The call-count assertion uses `BrokerRequestRecorder` (enabled through
   `test.broker-request-recorder.enabled=true`). It counts only list requests for the offering type: `.../entities`
   without an id path segment **and** with the `type` query parameter equal to the product offering's NGSI-LD type.
@@ -371,21 +415,25 @@ Update `doc/access-policies/`:
   - § Scan budget: a page past about `max-scan` storage entities is reachable by sequential paging while no
     governed entity is written, and still answers `400` for a random deep `offset` without an entry. Any governed
     write anywhere in the cluster resets deep sequential paging to the `max-scan` bound until the client restarts
-    from offset 0; on an active catalog that is the common case. Add the `max-window + max-scan` per-request bound
+    from offset 0; on an active catalog that is the common case. So does running out of the entry lifetime:
+    memoised pages must be served within `min(ttl, decision-ttl)` of the last scan from offset 0 (Chaining), which a
+    scripted walk meets and a slow human walk may not. Add the `max-window + max-scan` per-request bound
     and state that the boundary counts against the budget and is inside `max-window`.
   - The "accepted risk until AP-19 and AP-20" paragraph: the memo **does not close** either oracle. The `400`
     channel moves from "the whole match set exceeds `max-scan`" to "the matches after the last memoised boundary
     exceed `max-scan`", and the `exact` header rule is unchanged. Both channels remain until AP-20. The memo's
     storage offsets are never exposed to the client.
   - § Caching table row: key (subject identity + credential fingerprint + query digest + filtered offset),
-    invalidation (`ttl`, `decision-ttl`, token expiry, local generation for the recording instance's own entries,
-    shared stamp, boundary check).
-  - Configuration table: rows for `cursor-memo.enabled` and `cursor-memo.ttl`.
+    invalidation (`ttl`, `decision-ttl` and token expiry, the first two measured from the walk origin
+    `prefixSince`; local generation for the recording instance's own entries, shared stamp, boundary check).
+  - Configuration table: rows for `cursor-memo.enabled` and `cursor-memo.ttl` (the age bound of a memoised prefix
+    measured from the walk origin, capped at `decision-ttl`; not a per-page gap).
   - Note the residuals: Redis eviction of the stamp, a separate process with its own in-memory cache, and writes
     that bypass the API (another NGSI-LD client writing to the broker, a manual SQL change), which are detected
-    only through a positional shift at the boundary and otherwise bounded by `min(ttl, decision-ttl)`, a failed
-    stamp `put` on a write (detected by the writing instance's generation only), and the staleness bound of about
-    2 × `decision-ttl` (a scan may use a decision cached up to `decision-ttl` before it). Note that a scan with a
+    only through a positional shift at the boundary and otherwise bounded by `min(ttl, decision-ttl)` from the walk
+    origin, a failed stamp `put` on a write (detected by the writing instance's generation only), and the staleness
+    bound of about 2 × `decision-ttl` for the whole memoised prefix (the origin scan may use a decision cached up to
+    `decision-ttl` before it, and every chained entry expires `min(ttl, decision-ttl)` after that scan). Note that a scan with a
     `fail-open` grant records nothing, and that replicas sharing Redis use each other's entries on the stamp
     alone. State that `entityChanged` treats `additional-governed-types` as governed.
   - § Audit, "`observe` and `enforce`" paged-lists bullet: a resumed page's summary and per-entity records cover
@@ -393,16 +441,19 @@ Update `doc/access-policies/`:
     discarded window are not audited. Per-request summary counts therefore differ between a memo hit and a
     rescan of the same page, so compare per entity, not per request.
 - `TICKETS.md`:
-  - AP-12 known deviation: lifted by AP-19 for sequential paging without an intervening governed write, and still
-    present for a random deep offset and for the first deep page after any governed write in the cluster.
+  - AP-12 known deviation: lifted by AP-19 for sequential paging without an intervening governed write that
+    finishes within the entry lifetime, and still present for a random deep offset, for the first deep page after
+    any governed write in the cluster, and for a deep page requested after `min(ttl, decision-ttl)` from the walk
+    origin.
   - AP-12 residual risk: rewrite the last sentence, which says AP-19 reduces the risk, to the oracle shift above.
   - AP-19: list what shipped and its tests.
 - `USE_CASES.md` UC-12 "Past the scan bound": sequential paging works past `max-scan`, a deep random offset
-  answers `400`, and after a governed write the next deep page answers `400` until the client restarts at offset 0.
+  answers `400`, and after a governed write, or once the walk outlives `min(ttl, decision-ttl)` from its last scan
+  from offset 0, the next deep page answers `400` until the client restarts at offset 0.
 - `AGENTS.md` (repo root): in the `access-policy/` line, mention `CursorMemo` (cache `cursor-memo`, declared in
   every `application-{in-memory,redis}.yaml`, main and test) and `PageRefill` resume.
 
-Acceptance: the docs agree with the code (property names, defaults, cache name, the `decision-ttl` cap and the
-2 × `decision-ttl` staleness bound), no
-remaining text says that a sequential page past `max-scan` always answers `400`, and no text claims it never does
+Acceptance: the docs agree with the code (property names, defaults, cache name, the `decision-ttl` cap, the
+lifetime measured from the walk origin `prefixSince`, and the 2 × `decision-ttl` staleness bound for the whole
+prefix), no remaining text says that a sequential page past `max-scan` always answers `400`, and no text claims it never does
 (the governed-write reset is stated wherever sequential paging past `max-scan` is mentioned).
