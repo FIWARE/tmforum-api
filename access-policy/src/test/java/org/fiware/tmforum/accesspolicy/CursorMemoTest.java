@@ -7,10 +7,17 @@ import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.serialize.ObjectSerializer;
 import io.micronaut.core.type.Argument;
+import io.micronaut.http.HttpRequest;
+import io.micronaut.http.context.ServerRequestContext;
+import io.micronaut.json.JsonMapper;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
 import org.fiware.tmforum.accesspolicy.CursorMemo.Entry;
 import org.fiware.tmforum.accesspolicy.CursorMemo.MemoKey;
 import org.fiware.tmforum.accesspolicy.CursorMemo.Start;
+import org.fiware.tmforum.accesspolicy.PolicyEnforcingEntityRepositoryTest.Offering;
 import org.fiware.tmforum.accesspolicy.TestCaches.MutableClock;
+import org.fiware.tmforum.storage.EntityRepository;
+import org.fiware.tmforum.storage.PagedResult;
 import org.fiware.tmforum.storage.query.AttributePath;
 import org.fiware.tmforum.storage.query.ComparisonOperator;
 import org.fiware.tmforum.storage.query.EntityQuery;
@@ -18,20 +25,27 @@ import org.fiware.tmforum.storage.query.QueryFilter;
 import org.fiware.tmforum.storage.query.SortKey;
 import org.fiware.tmforum.storage.query.ValueType;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
 
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -41,6 +55,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -437,5 +453,162 @@ class CursorMemoTest {
 		when(asyncCache.put(any(), any())).thenReturn(CompletableFuture.failedFuture(down));
 		when(asyncCache.invalidate(any())).thenReturn(CompletableFuture.failedFuture(down));
 		return failing;
+	}
+
+	/**
+	 * Drives the decorator end to end over {@value #STORED} offerings, every other one admitted: with the memo a deep
+	 * sequential walk costs one delegate call per page and is not capped by {@code max-scan}.
+	 */
+	@Nested
+	class SequentialWalk {
+
+		private static final int STORED = 10_000;
+		private static final int ADMITTED_EVERY = 2;
+		private static final int LIMIT = 100;
+		private static final int OVERFETCH_FACTOR = 2;
+		private static final int MAX_WINDOW = 1000;
+		private static final int MAX_SCAN = 1000;
+		private static final int PAGES = STORED / ADMITTED_EVERY / LIMIT;
+		/** A resumed page reads its boundary plus one window of {@code limit × overfetch-factor}. */
+		private static final int MEMOISED_PAGE_READS = LIMIT * OVERFETCH_FACTOR + 1;
+		private static final int MAX_WALK_READS = PAGES * MEMOISED_PAGE_READS;
+		/** Page p ends at storage index {@code 200p + 198}, so a scan from offset 0 reaches it within max-scan up to 4. */
+		private static final int LAST_PAGE_IN_REACH = 4;
+		private static final int EARLY_WRITE_AFTER_PAGE = 2;
+		private static final int LATE_WRITE_AFTER_PAGE = 25;
+		private static final String ALLOWED_UID = "urn:policy:allowed";
+		private static final String DENIED_UID = "urn:policy:denied";
+		private static final String ID_PREFIX = "urn:ngsi-ld:product-offering:";
+		private static final String PATH = "/productOffering";
+		private static final EntityQuery LISTED = new EntityQuery(Offering.class, null, List.of());
+		private static final Duration BLOCK_TIMEOUT = Duration.ofSeconds(30);
+
+		private final List<Offering> stored = IntStream.range(0, STORED)
+				.mapToObj(index -> new Offering(ID_PREFIX + index)).toList();
+		private final List<Offering> admitted = IntStream.range(0, STORED).filter(SequentialWalk::admittedAt)
+				.mapToObj(stored::get).toList();
+		/** The storage offset and size of every delegate call, in order. */
+		private final List<List<Integer>> fetches = new ArrayList<>();
+		private EntityRepository delegate;
+		private PolicyEnforcingEntityRepository repository;
+
+		@BeforeEach
+		void setUpDecorator() {
+			properties.setOverfetchFactor(OVERFETCH_FACTOR);
+			properties.setMaxWindow(MAX_WINDOW);
+			properties.setMaxScan(MAX_SCAN);
+			properties.setTotalCount(TotalCount.OMIT);
+			delegate = mock(EntityRepository.class);
+			when(delegate.findEntities(any(), any(), eq(Offering.class), any(), any(), any()))
+					.thenAnswer(invocation -> serve(invocation.getArgument(0), invocation.getArgument(1)));
+			when(delegate.updateDomainEntity(anyString(), any())).thenReturn(Mono.empty());
+			PolicyCarriers carriers = mock(PolicyCarriers.class);
+			when(carriers.isGoverned(Offering.class)).thenReturn(true);
+			when(carriers.idOf(any())).thenAnswer(invocation -> new PolicyCarriers.ListedId(
+					URI.create(invocation.getArgument(0, Offering.class).id()), null));
+			PolicyResolver resolver = mock(PolicyResolver.class);
+			when(resolver.resolveListed(any(), any(), eq(PolicyScope.CATALOG))).thenAnswer(invocation -> Mono.just(
+					new ResolvedPolicies(Map.of(admitted(invocation.getArgument(0)) ? ALLOWED_UID : DENIED_UID,
+							Map.of()), List.of())));
+			DecisionCache decisions = mock(DecisionCache.class);
+			when(decisions.decide(anyString(), any(), anyString(), anyString(), any(), any()))
+					.thenAnswer(invocation -> Mono.just(AccessDecision.policy(
+							ALLOWED_UID.equals(invocation.getArgument(0)), "verdict", invocation.getArgument(0))));
+			PolicyResourceViews views = mock(PolicyResourceViews.class);
+			when(views.find(Offering.class)).thenReturn(Optional.of(
+					new PolicyEnforcingEntityRepositoryTest.OfferingView()));
+			repository = new PolicyEnforcingEntityRepository(delegate, carriers, resolver,
+					new PolicyDecider(decisions, properties), TestCaches.compositionCache(new HashMap<>()), properties,
+					new PolicyResourceRenderer(JsonMapper.createDefault(), views), request -> null,
+					new RecordingAuditPublisher(properties), memo);
+		}
+
+		private static boolean admittedAt(int index) {
+			return index % ADMITTED_EVERY == 0;
+		}
+
+		private static boolean admitted(Offering offering) {
+			return admittedAt(Integer.parseInt(offering.id().substring(ID_PREFIX.length())));
+		}
+
+		private Mono<PagedResult<Offering>> serve(int offset, int size) {
+			fetches.add(List.of(offset, size));
+			int from = Math.min(offset, STORED);
+			return Mono.just(new PagedResult<>(stored.subList(from, Math.min(from + size, STORED)), offset, size,
+					STORED));
+		}
+
+		private Mono<PagedResult<Offering>> list(int page) {
+			HttpRequest<Object> request = HttpRequest.GET(PATH).setAttribute(SubjectResolutionFilter.SUBJECT_ATTR,
+					subject);
+			return ServerRequestContext.with(request, (Supplier<Mono<PagedResult<Offering>>>) () -> repository
+					.findEntities(page * LIMIT, LIMIT, Offering.class, LISTED, null, null));
+		}
+
+		/** Serves {@code page}, asserts it equals the page of a fresh walk, and returns its delegate calls. */
+		private List<List<Integer>> served(int page) {
+			int before = fetches.size();
+			assertEquals(admitted.subList(page * LIMIT, (page + 1) * LIMIT),
+					list(page).block(BLOCK_TIMEOUT).items(), "page " + page);
+			return List.copyOf(fetches.subList(before, fetches.size()));
+		}
+
+		private void walk(int fromPage, int toPage) {
+			for (int page = fromPage; page < toPage; page++) {
+				served(page);
+			}
+		}
+
+		private void governedWrite() {
+			Offering written = stored.getFirst();
+			repository.updateDomainEntity(written.id(), written).block(BLOCK_TIMEOUT);
+		}
+
+		private void failsPastMaxScan(int page) {
+			StepVerifier.create(list(page)).expectError(ScanBudgetExhaustedException.class).verify(BLOCK_TIMEOUT);
+		}
+
+		@Test
+		void everyPageCostsOneDelegateCall() {
+			walk(0, PAGES);
+
+			assertEquals(PAGES, fetches.size(), "One delegate call per page.");
+			int read = fetches.stream().mapToInt(List::getLast).sum();
+			assertTrue(read <= MAX_WALK_READS, "Read " + read + ", more than one window per page.");
+		}
+
+		@Test
+		void withoutTheMemoTheWalkStopsPastMaxScan() {
+			properties.getCursorMemo().setEnabled(false);
+
+			walk(0, LAST_PAGE_IN_REACH + 1);
+
+			failsPastMaxScan(LAST_PAGE_IN_REACH + 1);
+		}
+
+		@Test
+		void aWriteWithinReachRescansOnce() {
+			walk(0, EARLY_WRITE_AFTER_PAGE + 1);
+			governedWrite();
+
+			List<Integer> rescanning = new ArrayList<>();
+			for (int page = EARLY_WRITE_AFTER_PAGE + 1; page < PAGES; page++) {
+				if (served(page).getFirst().getFirst() == 0) {
+					rescanning.add(page);
+				}
+			}
+
+			assertEquals(List.of(EARLY_WRITE_AFTER_PAGE + 1), rescanning);
+		}
+
+		@Test
+		void aWritePastReachResetsTheWalkToOffsetZero() {
+			walk(0, LATE_WRITE_AFTER_PAGE + 1);
+			governedWrite();
+
+			failsPastMaxScan(LATE_WRITE_AFTER_PAGE + 1);
+
+			walk(0, PAGES);
+		}
 	}
 }

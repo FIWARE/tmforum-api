@@ -35,7 +35,9 @@ import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1632,5 +1634,289 @@ class PolicyEnforcingEntityRepositoryTest {
 		assertEquals(ownRecords ? denied : 0, auditPublisher.records.stream()
 				.filter(record -> record instanceof AccessAuditRecord.Decision decision && !decision.permitted())
 				.count());
+	}
+
+	private static final Duration MEMO_TOKEN_LIFETIME = Duration.ofDays(1);
+	// CONSUMER's token expired at the epoch, so the memo, bounded by the token, would record nothing for it
+	private static final Subject MEMO_CONSUMER = Subject.of("did:web:consumer", Map.of(),
+			Instant.EPOCH.plus(MEMO_TOKEN_LIFETIME), TestTokens.UNVALIDATED_TOKEN);
+	private static final Subject OTHER_MEMO_CONSUMER = Subject.of("did:web:other-consumer", Map.of(),
+			Instant.EPOCH.plus(MEMO_TOKEN_LIFETIME), TestTokens.UNVALIDATED_TOKEN);
+	/** Page 0 of {@link #SMALL_LIMIT} ends at the second permitted offering, stored at index 2. */
+	private static final int FIRST_BOUNDARY_INDEX = 2;
+	private static final Duration PAGE_GAP = Duration.ofSeconds(20);
+	private static final Duration MEMO_LIFETIME = Duration.ofSeconds(60);
+	/** Reaches page 0 from storage offset 0, but not the pages at filtered offset 4 and 6, ending at index 8 and 11. */
+	private static final int CHAINED_MAX_SCAN = 6;
+	/** The last page of {@link #SMALL_LIMIT} over the eight permitted of the {@link #STORED} offerings. */
+	private static final int LAST_PAGE_OFFSET = 6;
+	private static final String FLAKY_UID = "urn:policy:flaky";
+	private static final Offering INSERTED = new Offering(OFFERING_ID_PREFIX + ALLOWED_MARKER + "inserted");
+
+	/** How storage changes between two pages so that the entry page 0 recorded is stale. */
+	enum StaleChange {
+		SHIFTED_BOUNDARY, DENIED_BOUNDARY
+	}
+
+	// a fixed request id, so the audit records of two requests compare equal
+	private PagedResult<?> pageAs(Subject subject, ListCall listCall, int offset) {
+		HttpRequest<Object> request = HttpRequest.GET(PATH).header(AccessAuditRequestId.REQUEST_ID_HEADER, REQUEST_ID)
+				.setAttribute(SubjectResolutionFilter.SUBJECT_ATTR, subject);
+		return ServerRequestContext.with(request, (Supplier<Mono<? extends PagedResult<?>>>) () -> listCall.client()
+				.invoke(repository, offset, SMALL_LIMIT)).block(BLOCK_TIMEOUT);
+	}
+
+	private void decoratesWith(CursorMemo memo) {
+		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver,
+				new PolicyDecider(decisionCache, properties), compositionCache, properties,
+				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS, auditPublisher, memo);
+	}
+
+	private void governedBy(Object entity, String uid) {
+		when(policyResolver.resolveListed(same(entity), any(), eq(PolicyScope.CATALOG)))
+				.thenReturn(Mono.just(new ResolvedPolicies(Map.of(uid, FIRST_POLICY), List.of())));
+	}
+
+	/** Applies {@code change} to {@code stored} and returns the offerings a rescan admits afterwards. */
+	private List<Object> changes(StaleChange change, List<Object> stored) {
+		Object boundary = stored.get(FIRST_BOUNDARY_INDEX);
+		switch (change) {
+			case SHIFTED_BOUNDARY -> stored.addFirst(INSERTED);
+			case DENIED_BOUNDARY -> governedBy(boundary, DENIED_UID);
+		}
+		return permitted(stored).stream().filter(entity -> change != StaleChange.DENIED_BOUNDARY || entity != boundary)
+				.toList();
+	}
+
+	private List<CursorMemo.Entry> memoEntries() {
+		return memoStore.values().stream().filter(CursorMemo.Entry.class::isInstance).map(CursorMemo.Entry.class::cast)
+				.toList();
+	}
+
+	private int firstFetchOffset() {
+		return fetches.getFirst().getFirst();
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listCalls")
+	void aSequentialPageIsServedFromOneDelegateCall(ListCall listCall) {
+		// an exact total scans on to the end of the collection
+		properties.setTotalCount(TotalCount.OMIT);
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		stores(listCall, stored);
+		pageAs(MEMO_CONSUMER, listCall, OFFSET);
+		fetches.clear();
+
+		PagedResult<?> page = pageAs(MEMO_CONSUMER, listCall, SMALL_LIMIT);
+
+		assertEquals(permitted(stored).subList(SMALL_LIMIT, 2 * SMALL_LIMIT), page.items());
+		assertEquals(1, fetches.size(), "A memoised page needs one delegate call: " + fetches);
+		assertEquals(FIRST_BOUNDARY_INDEX, firstFetchOffset(), "It resumes at the boundary.");
+	}
+
+	static Stream<Arguments> staleResumes() {
+		return listCalls().flatMap(call -> Stream.of(StaleChange.values()).map(change -> Arguments.of(call, change)));
+	}
+
+	@ParameterizedTest(name = "{0}, {1}")
+	@MethodSource("staleResumes")
+	void aStaleEntryRescansAndReturnsTheUnmemoisedPage(ListCall listCall, StaleChange change) {
+		governsListedOfferings();
+		List<Object> stored = new ArrayList<>(offerings(STORED));
+		stores(listCall, stored);
+		pageAs(MEMO_CONSUMER, listCall, OFFSET);
+		List<Object> admitted = changes(change, stored);
+		fetches.clear();
+
+		PagedResult<?> page = pageAs(MEMO_CONSUMER, listCall, SMALL_LIMIT);
+
+		assertEquals(admitted.subList(SMALL_LIMIT, 2 * SMALL_LIMIT), page.items());
+		assertEquals(FIRST_BOUNDARY_INDEX, firstFetchOffset(), "The entry is tried first.");
+		assertEquals(OFFSET, fetches.get(1).getFirst(), "A stale entry rescans from storage offset 0.");
+	}
+
+	static Stream<Arguments> unmemoisedLists() {
+		return listCalls().flatMap(call -> Stream.of(Arguments.of(call, Mode.OBSERVE, SMALL_LIMIT),
+				Arguments.of(call, Mode.ENFORCE, null)));
+	}
+
+	@ParameterizedTest(name = "{0}, {1}, limit {2}")
+	@MethodSource("unmemoisedLists")
+	void observeAndUnpagedListsNeverTouchTheMemo(ListCall listCall, Mode mode, Integer limit) {
+		properties.setMode(mode);
+		CursorMemo untouched = mock(CursorMemo.class);
+		decoratesWith(untouched);
+		governsListedOfferings();
+		stores(listCall, offerings(STORED));
+
+		asSubject(MEMO_CONSUMER, () -> listCall.client().invoke(repository, OFFSET, limit)).block(BLOCK_TIMEOUT);
+		asSubject(MEMO_CONSUMER, () -> listCall.client().invoke(repository, SMALL_LIMIT, limit)).block(BLOCK_TIMEOUT);
+
+		verifyNoInteractions(untouched);
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listCalls")
+	void aDisabledMemoListsExactlyAsBefore(ListCall listCall) {
+		properties.getCursorMemo().setEnabled(false);
+		CursorMemo untouched = mock(CursorMemo.class);
+		decoratesWith(untouched);
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		stores(listCall, stored);
+		pageAs(MEMO_CONSUMER, listCall, OFFSET);
+		fetches.clear();
+
+		PagedResult<?> page = pageAs(MEMO_CONSUMER, listCall, SMALL_LIMIT);
+
+		assertEquals(permitted(stored).subList(SMALL_LIMIT, 2 * SMALL_LIMIT), page.items());
+		assertEquals(OFFSET, firstFetchOffset(), "Without the memo every page scans from storage offset 0.");
+		verifyNoInteractions(untouched);
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listCalls")
+	void twoSubjectsNeverShareAnEntry(ListCall listCall) {
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		stores(listCall, stored);
+		pageAs(MEMO_CONSUMER, listCall, OFFSET);
+		fetches.clear();
+
+		PagedResult<?> page = pageAs(OTHER_MEMO_CONSUMER, listCall, SMALL_LIMIT);
+
+		assertEquals(permitted(stored).subList(SMALL_LIMIT, 2 * SMALL_LIMIT), page.items());
+		assertEquals(OFFSET, firstFetchOffset(), "Another subject's entry must be a miss.");
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("writes")
+	void aDirectGovernedWriteMakesEveryEntryStale(Function<EntityRepository, Mono<Void>> write) {
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		stores(FIND_ENTITIES, stored);
+		when(write.apply(delegate)).thenReturn(Mono.empty());
+		pageAs(MEMO_CONSUMER, FIND_ENTITIES, OFFSET);
+
+		write.apply(repository).block(BLOCK_TIMEOUT);
+		fetches.clear();
+		PagedResult<?> page = pageAs(MEMO_CONSUMER, FIND_ENTITIES, SMALL_LIMIT);
+
+		assertEquals(permitted(stored).subList(SMALL_LIMIT, 2 * SMALL_LIMIT), page.items());
+		assertEquals(OFFSET, firstFetchOffset(), "An entry recorded before a governed write must be a miss.");
+	}
+
+	@Test
+	void aChainedEntryExpiresAtTheLifetimeOfItsWalkOrigin() {
+		properties.getCursorMemo().setTtl(MEMO_LIFETIME);
+		properties.setDecisionTtl(MEMO_LIFETIME);
+		properties.setMaxScan(CHAINED_MAX_SCAN);
+		properties.setTotalCount(TotalCount.OMIT);
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		stores(FIND_ENTITIES, stored);
+		List<Object> permitted = permitted(stored);
+		long origin = clock.millis();
+		// pages 0, 2 and 4, each 20 s after the previous one; page 4 lies beyond a rescan's reach
+		for (int offset = OFFSET; offset < LAST_PAGE_OFFSET; offset += SMALL_LIMIT) {
+			assertEquals(permitted.subList(offset, offset + SMALL_LIMIT),
+					pageAs(MEMO_CONSUMER, FIND_ENTITIES, offset).items());
+			clock.advance(PAGE_GAP);
+		}
+
+		CursorMemo.Entry chained = memoEntries().stream()
+				.max(Comparator.comparingInt(CursorMemo.Entry::storageOffset)).orElseThrow();
+		assertEquals(origin, chained.prefixSince(), "A resumed scan carries the walk origin over.");
+		assertEquals(origin + MEMO_LIFETIME.toMillis(), chained.validUntil());
+		StepVerifier.create(asSubject(MEMO_CONSUMER,
+						() -> FIND_ENTITIES.client().invoke(repository, LAST_PAGE_OFFSET, SMALL_LIMIT)))
+				.expectError(ScanBudgetExhaustedException.class)
+				.verify(BLOCK_TIMEOUT);
+
+		// restarting from offset 0 starts a new walk origin, which reaches every page again
+		for (int offset = OFFSET; offset <= LAST_PAGE_OFFSET; offset += SMALL_LIMIT) {
+			assertEquals(permitted.subList(offset, offset + SMALL_LIMIT),
+					pageAs(MEMO_CONSUMER, FIND_ENTITIES, offset).items());
+		}
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listCalls")
+	void aFailOpenGrantIsServedButNeverMemoised(ListCall listCall) {
+		properties.setFailOpen(true);
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		Object flaky = stored.getFirst();
+		governedBy(flaky, FLAKY_UID);
+		when(decisionCache.decide(eq(FLAKY_UID), any(), anyString(), anyString(), any(), any()))
+				.thenReturn(Mono.just(AccessDecision.failure(FLAKY_UID, PDP_TIMEOUT, true)));
+		stores(listCall, stored);
+
+		assertEquals(permitted(stored).subList(OFFSET, SMALL_LIMIT),
+				pageAs(MEMO_CONSUMER, listCall, OFFSET).items());
+		assertTrue(memoEntries().isEmpty(), "A page resting on a fail-open grant must not be memoised.");
+
+		// the recovered PDP denies what the outage granted
+		decides(FLAKY_UID, false);
+		List<Object> recovered = permitted(stored).stream().filter(entity -> entity != flaky).toList();
+		assertEquals(recovered.subList(SMALL_LIMIT, 2 * SMALL_LIMIT),
+				pageAs(MEMO_CONSUMER, listCall, SMALL_LIMIT).items());
+	}
+
+	private void auditsEveryDecision() {
+		properties.getAudit().setEnabled(true);
+		properties.getAudit().setListDetail(ListDetail.ALL);
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listCalls")
+	void aResumedPageAuditsOnlyWhatItDecidesAfterTheBoundary(ListCall listCall) {
+		auditsEveryDecision();
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		stores(listCall, stored);
+		pageAs(MEMO_CONSUMER, listCall, OFFSET);
+		auditPublisher.records.clear();
+		recordingView.rendered.clear();
+
+		pageAs(MEMO_CONSUMER, listCall, SMALL_LIMIT);
+
+		Object boundary = stored.get(FIRST_BOUNDARY_INDEX);
+		List<Offering> afterBoundary = recordingView.rendered.stream().filter(entity -> entity != boundary).toList();
+		assertEquals(afterBoundary.size() + 1, recordingView.rendered.size(), "The boundary is decided once.");
+		long denied = afterBoundary.stream().filter(PolicyEnforcingEntityRepositoryTest::denied).count();
+		AccessAuditRecord.ListSummary summary = singleSummary();
+		assertEquals(afterBoundary.size(), summary.decided());
+		assertEquals(afterBoundary.size() - denied, summary.permitted());
+		assertEquals(denied, summary.denied());
+		assertEquals(afterBoundary.size(), untimedDecisions().size());
+		assertTrue(auditPublisher.records.stream().noneMatch(record -> record instanceof AccessAuditRecord.Decision
+						decision && ((Offering) boundary).id().equals(decision.resourceId())),
+				"The boundary was audited on the page that recorded the entry.");
+	}
+
+	@ParameterizedTest(name = "{0}, {1}")
+	@MethodSource("staleResumes")
+	void aStaleResumeAuditsLikeTheListWithoutTheMemo(ListCall listCall, StaleChange change) {
+		auditsEveryDecision();
+		governsListedOfferings();
+		List<Object> stored = new ArrayList<>(offerings(STORED));
+		stores(listCall, stored);
+		pageAs(MEMO_CONSUMER, listCall, OFFSET);
+		changes(change, stored);
+		auditPublisher.records.clear();
+
+		pageAs(MEMO_CONSUMER, listCall, SMALL_LIMIT);
+		AccessAuditRecord.ListSummary memoised = untimed(singleSummary());
+		Set<AccessAuditRecord.Decision> memoisedDecisions = untimedDecisions();
+		int memoisedRecords = auditPublisher.records.size();
+		properties.getCursorMemo().setEnabled(false);
+		auditPublisher.records.clear();
+		pageAs(MEMO_CONSUMER, listCall, SMALL_LIMIT);
+
+		assertEquals(untimed(singleSummary()), memoised);
+		assertEquals(untimedDecisions(), memoisedDecisions);
+		assertEquals(auditPublisher.records.size(), memoisedRecords);
 	}
 }
