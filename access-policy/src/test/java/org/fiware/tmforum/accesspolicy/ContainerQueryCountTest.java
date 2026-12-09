@@ -126,7 +126,8 @@ class ContainerQueryCountTest {
 		repository = new PolicyEnforcingEntityRepository(delegate, carriers,
 				new PolicyResolver(delegate, carriers, compositionCache, properties),
 				new PolicyDecider(decisionCache, properties), compositionCache,
-				properties, new PolicyResourceRenderer(JsonMapper.createDefault(), views), request -> null);
+				properties, new PolicyResourceRenderer(JsonMapper.createDefault(), views), request -> null,
+				new RecordingAuditPublisher(properties));
 	}
 
 	private void stored(Object entity) {

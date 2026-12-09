@@ -74,13 +74,14 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private final AccessPolicyProperties properties;
 	private final PolicyResourceRenderer renderer;
 	private final HttpClientAddressResolver clientAddressResolver;
+	private final AccessAuditPublisher auditPublisher;
 	private final ListSlots listSlots = new ListSlots();
 
 	@Inject
 	public PolicyEnforcingEntityRepository(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
 			PolicyResolver policyResolver, PolicyDecider decider, CompositionCache compositionCache,
 			AccessPolicyProperties properties, PolicyResourceRenderer renderer,
-			HttpClientAddressResolver clientAddressResolver) {
+			HttpClientAddressResolver clientAddressResolver, AccessAuditPublisher auditPublisher) {
 		this.delegate = delegate;
 		this.policyCarriers = policyCarriers;
 		this.policyResolver = policyResolver;
@@ -89,6 +90,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		this.properties = properties;
 		this.renderer = renderer;
 		this.clientAddressResolver = clientAddressResolver;
+		this.auditPublisher = auditPublisher;
 	}
 
 	/** The undecorated adapter, exposed so the wiring can be asserted on a running context. */
@@ -131,24 +133,43 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		String type = resourceType(id, entityClass);
 		// a DELETE or PATCH reads first, so the method tells a would-be-blocked write from a GET
 		String method = request.getMethodName();
-		// the one outcome per entity: AP-18 audits it here
+		// the one outcome per entity, audited before it is enforced, so an enforced outage leaves its record
 		return delegate.get(id, entityClass)
 				.filterWhen(entity -> decide(entity, type, id, subject).map(decision -> {
+					boolean audited = audit(request, decision, type, id, subject);
 					if (failOnOutage) {
 						failOnPdpOutage(decision);
 					}
-					return admits(decision, method, type, id, subject);
+					return admits(decision, method, type, id, subject, audited);
 				}));
 	}
 
-	/** Enforces the outcome, or in {@code observe} admits it whatever it is and logs a would-be drop. */
-	boolean admits(AccessDecision decision, String method, String type, URI id, Subject subject) {
+	/**
+	 * Publishes the {@code catalog} record of {@code decision}, building nothing while the audit is off. Returns whether
+	 * it published, so the caller's observe line is decided by the same read of {@code audit.enabled}.
+	 */
+	boolean audit(HttpRequest<?> request, AccessDecision decision, String type, URI id, Subject subject) {
+		if (!auditPublisher.isEnabled()) {
+			return false;
+		}
+		auditPublisher.publish(AccessAuditRecord.decision(decision, PolicyScope.CATALOG, type, id, subject, request));
+		return true;
+	}
+
+	/**
+	 * Enforces the outcome, or in {@code observe} admits it whatever it is and logs a would-be drop, unless
+	 * {@code audited} says an audit record of this decision already holds it.
+	 */
+	boolean admits(AccessDecision decision, String method, String type, URI id, Subject subject, boolean audited) {
 		if (decision.permitted()) {
 			return true;
 		}
 		// read per call, never cached, so the mode can change at runtime
 		if (properties.getMode() != Mode.OBSERVE) {
 			return false;
+		}
+		if (audited) {
+			return true;
 		}
 		log.info(OBSERVED_DENIAL, method, type, Objects.toString(id, ABSENT_ID), subject.isAnonymous() ? ANONYMOUS_IDENTITY : subject.identity(),
 				decision.source(), decision.policyUid(), decision.reason());
@@ -316,7 +337,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 			unusable.incrementAndGet();
 			log.debug(UNUSABLE_ID_LOG, entityClass.getName(), listed.unusableReason());
 			return Mono.just(admits(AccessDecision.entityUnrenderable(listed.unusableReason()), method, type, null,
-					subject));
+					subject, false));
 		}
 		String type = resourceType(id, entityClass);
 		// the delegate may emit on the event loop: keep the resolver's synchronous part off it, too
@@ -324,7 +345,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 				.subscribeOn(Schedulers.boundedElastic())
 				.map(decision -> {
 					failOnPdpOutage(decision);
-					return admits(decision, method, type, id, subject);
+					return admits(decision, method, type, id, subject, false);
 				});
 	}
 

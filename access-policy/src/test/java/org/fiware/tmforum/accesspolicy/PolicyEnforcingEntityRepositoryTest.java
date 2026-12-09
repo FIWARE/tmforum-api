@@ -54,6 +54,8 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -91,6 +93,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	private static final Subject CONSUMER = Subject.of("did:web:consumer", Map.of(), Instant.EPOCH,
 			TestTokens.UNVALIDATED_TOKEN);
 	private static final String PATH = "/productOffering/" + ID;
+	private static final String REQUEST_ID = "request-1";
 	private static final String CLIENT_ADDRESS_HEADER = "X-Forwarded-For";
 	/** Stands in for Micronaut's resolver, which reads this header when the server is configured to. */
 	private static final HttpClientAddressResolver CLIENT_ADDRESS = request -> request.getHeaders()
@@ -155,6 +158,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	private DecisionCache decisionCache;
 	private AccessPolicyProperties properties;
 	private PolicyResourceViews views;
+	private RecordingAuditPublisher auditPublisher;
 	private PolicyEnforcingEntityRepository repository;
 
 	@BeforeEach
@@ -165,12 +169,13 @@ class PolicyEnforcingEntityRepositoryTest {
 		decisionCache = mock(DecisionCache.class);
 		compositionCache = TestCaches.compositionCache(cachedNodes);
 		properties = new AccessPolicyProperties();
+		auditPublisher = new RecordingAuditPublisher(properties);
 		views = mock(PolicyResourceViews.class);
 		when(views.find(Offering.class)).thenReturn(Optional.of(new OfferingView()));
 		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver,
 				new PolicyDecider(decisionCache, properties),
 				compositionCache, properties,
-				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS);
+				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS, auditPublisher);
 		when(delegate.get(ID, Offering.class)).thenReturn(Mono.just(ENTITY));
 		when(policyCarriers.isGoverned(Offering.class)).thenReturn(true);
 	}
@@ -535,6 +540,101 @@ class PolicyEnforcingEntityRepositoryTest {
 		assertTrue(message.contains("request " + method.name()), message);
 	}
 
+	private Mono<Offering> getAsConsumerWithRequestId() {
+		HttpRequest<Object> request = HttpRequest.GET(PATH).header(AccessAuditRequestId.REQUEST_ID_HEADER, REQUEST_ID)
+				.setAttribute(SubjectResolutionFilter.SUBJECT_ATTR, CONSUMER);
+		return ServerRequestContext.with(request, (Supplier<Mono<Offering>>) () -> repository.get(ID, Offering.class));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("outcomes")
+	void auditsOneRecordPerGetThatIsTheSameInEitherMode(Consumer<PolicyEnforcingEntityRepositoryTest> setup,
+			AccessDecision.Source source, boolean permitted, String policyUid) {
+		properties.getAudit().setEnabled(true);
+		setup.accept(this);
+		Map<Mode, AccessAuditRecord.Decision> byMode = new LinkedHashMap<>();
+		for (Mode mode : Mode.values()) {
+			properties.setMode(mode);
+			auditPublisher.records.clear();
+
+			List<ILoggingEvent> logged = infoLogged(() -> expect(getAsConsumerWithRequestId(),
+					permitted || mode == Mode.OBSERVE));
+
+			assertEquals(List.of(), logged, "The audit record replaces the observe line.");
+			byMode.put(mode, RecordingAuditPublisher.untimed(auditPublisher.single()));
+		}
+
+		AccessAuditRecord.Decision record = byMode.get(Mode.ENFORCE);
+		assertEquals(record, byMode.get(Mode.OBSERVE));
+		assertEquals(new AccessAuditRecord.Decision(Instant.EPOCH, permitted, AccessAuditReason.of(source),
+				AccessAuditRecord.Decision.DETAILED_SOURCES.contains(source) ? record.detail() : null, policyUid,
+				PolicyScope.CATALOG.value(), TYPE, ID.toString(), CONSUMER.identity(), HttpMethod.GET.name(), PATH,
+				REQUEST_ID, null, null), record);
+		if (AccessAuditRecord.Decision.DETAILED_SOURCES.contains(source)) {
+			assertNotNull(record.detail());
+		}
+	}
+
+	@ParameterizedTest(name = "audit enabled {0}")
+	@ValueSource(booleans = {true, false})
+	void observeLogsAWouldBeDenialOnlyWhileTheAuditIsOff(boolean auditEnabled) {
+		properties.setMode(Mode.OBSERVE);
+		properties.getAudit().setEnabled(auditEnabled);
+		carries(FIRST_UID, FIRST_POLICY);
+		decides(FIRST_UID, false);
+
+		List<ILoggingEvent> logged = infoLogged(() -> expect(getAsConsumer(), true));
+
+		assertObserved(logged, !auditEnabled, CONSUMER.identity());
+		assertEquals(auditEnabled ? 1 : 0, auditPublisher.records.size());
+	}
+
+	@Test
+	void anEnforcedOutageIsAuditedBeforeItFails() {
+		properties.getAudit().setEnabled(true);
+		carries(FIRST_UID, FIRST_POLICY);
+		when(decisionCache.decide(eq(FIRST_UID), any(), anyString(), anyString(), any(), any()))
+				.thenReturn(Mono.just(AccessDecision.failure(FIRST_UID, "timeout", false)));
+		HttpRequest<?> request = HttpRequest.GET(PATH).setAttribute(SubjectResolutionFilter.SUBJECT_ATTR, CONSUMER);
+
+		StepVerifier.create(repository.gatedOrUnavailable(request, ID, Offering.class))
+				.verifyErrorSatisfies(error -> {
+					assertInstanceOf(PolicyDecisionPointUnavailableException.class, error);
+					assertEquals(AccessAuditReason.PDP_UNAVAILABLE, auditPublisher.single().reason());
+				});
+	}
+
+	@Test
+	void ungovernedReadsAndReadsOutsideARequestPublishNothing() {
+		properties.getAudit().setEnabled(true);
+		carries(FIRST_UID, FIRST_POLICY);
+		decides(FIRST_UID, true);
+
+		expect(repository.get(ID, Offering.class), true);
+		when(policyCarriers.isGoverned(Offering.class)).thenReturn(false);
+		expect(getAsConsumer(), true);
+
+		assertEquals(List.of(), auditPublisher.records);
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(Mode.class)
+	@SuppressWarnings("unchecked")
+	void anAuditThatIsOffBuildsNoRecord(Mode mode) {
+		properties.setMode(mode);
+		carries(FIRST_UID, FIRST_POLICY);
+		decides(FIRST_UID, false);
+		HttpRequest<Object> request = mock(HttpRequest.class);
+
+		expect(repository.gated(request, ID, Offering.class), mode == Mode.OBSERVE);
+
+		// the record factory reads the path and resolves the request id into an attribute
+		verify(request, never()).getPath();
+		verify(request, never()).getHeaders();
+		verify(request, never()).getAttribute(eq(AccessAuditRequestId.ATTRIBUTE), any());
+		verify(request, never()).setAttribute(any(), any());
+	}
+
 	/** A broken renderer setup: no view, a throwing view, or a throwing mapper. */
 	private static Stream<Arguments> unrenderable() {
 		PolicyResourceView<Offering> throwingView = new OfferingView() {
@@ -566,7 +666,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver,
 				new PolicyDecider(decisionCache, properties),
 				compositionCache, properties,
-				new PolicyResourceRenderer(jsonMapper, views), CLIENT_ADDRESS);
+				new PolicyResourceRenderer(jsonMapper, views), CLIENT_ADDRESS, auditPublisher);
 		carries(FIRST_UID, FIRST_POLICY);
 
 		expect(getAsConsumer(), false);
@@ -610,7 +710,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		repository = new PolicyEnforcingEntityRepository(delegate, carriers,
 				new PolicyResolver(delegate, carriers, compositionCache, properties),
 				new PolicyDecider(decisionCache, properties), compositionCache, properties,
-				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS);
+				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS, auditPublisher);
 		decides(ROOT_UID, true);
 		decides(CHILD_UID, childPermitted);
 
@@ -704,7 +804,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		repository = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver,
 				new PolicyDecider(decisionCache, properties),
 				TestCaches.compositionCache(cacheManager), properties, new PolicyResourceRenderer(JSON_MAPPER, views),
-				CLIENT_ADDRESS);
+				CLIENT_ADDRESS, auditPublisher);
 		AtomicInteger writes = new AtomicInteger();
 		when(write.apply(delegate)).thenReturn(Mono.fromRunnable(writes::incrementAndGet));
 
