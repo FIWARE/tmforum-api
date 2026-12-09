@@ -363,6 +363,7 @@ publishes exactly one record.
 
 **`AGENTS.md`:** extend the `access-policy/` entry with one line: the audit publisher and sink, `audit.*` keys, and
 summary-per-list.
+_Deferred: step agents may not edit `AGENTS.md`, so this line goes in on the plan branch (`[plan-update]`)._
 
 **Acceptance:** `mvn integration-test -pl product-catalog -Dit.test=AccessPolicyAuditIT -DskipTests` passes on the
 default backend (orion-ld, in-memory), and the existing `AccessPolicy*IT` still pass.

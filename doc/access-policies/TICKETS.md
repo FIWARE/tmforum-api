@@ -959,9 +959,14 @@ cover it.
 * `audit.enabled`, default `false`, and an OTLP-friendly structured log — Micrometer and the OTEL
   agent are already part of how this project is run.
 * No raw token, and no credential claim beyond the identity, in a record.
+* A list writes one summary; `audit.list-detail: denied|all` adds per-entity records. An `observe`
+  `INFO` line is suppressed only when a per-entity record replaces it, so under `summary` a listed
+  would-be denial keeps its line.
 
 **Acceptance criteria.**
-* `observe` mode produces records identical to `enforce` and leaves the body untouched.
+* `observe` mode produces the same record as `enforce` per decision (except `timestamp`) and leaves
+  the body untouched. A paged list and the decisions after a would-be denial can differ in *which*
+  decisions are made ([Audit](./ARCHITECTURE.md#audit)).
 * A slow or failing audit sink does not slow or fail a request.
 * Listing a large filtered collection does not emit one record per scanned entity unless asked to —
   volume control is part of the ticket, not a follow-up.

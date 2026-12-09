@@ -349,7 +349,14 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
                                               GovernedEntityTypes.ALL and additional-governed-types
   GovernedExternalReferences.java      in enforce, has a governed-type reference under an external href
                                               validated as local (AP-9)
-  AccessAuditPublisher.java            one record per decision, best-effort
+  AccessAuditPublisher.java            one record per decision, best-effort: bounded queue, one worker, never blocks
+  AccessAuditRecord.java               sealed: Decision (one decision) | ListSummary (one list); no token, no claims
+  AccessAuditReason.java               POLICY | PDP_UNAVAILABLE | POLICY_UNREADABLE | ENTITY_UNRENDERABLE |
+                                              DEFAULT_DECISION, 1:1 from AccessDecision.Source
+  AccessAuditSink.java                 SPI: write(record), called on the publisher's worker
+  LoggingAccessAuditSink.java          default sink: INFO on org.fiware.tmforum.accesspolicy.audit, audit.* key-values
+  ListAudit.java                       one list's summary counters and its list-detail records; DISABLED is a no-op
+  AccessAuditRequestId.java            X-Request-ID, else traceparent trace id, else UUID; once per request
 ```
 
 Adding a governed type takes three changes: in its shared-models module, the `PolicyCarrier` and a
@@ -911,13 +918,106 @@ and no `derive-catalog-visibility` (removed by [AP-14](./TICKETS.md#ap-14--catal
 
 ## Audit
 
-One record per decision, emitted best-effort and never changing the decision or blocking the
-response: decision, reason, policy uid, resource type and id, subject identity, method, path,
-request id. In `observe` mode the audit record is the entire output of the feature; until the audit
-lands (phase 5), that output is the `INFO` line `observe` logs for each would-be drop.
+[AP-18](./TICKETS.md#ap-18--the-access-audit-log). With `audit.enabled`, the get gate, the
+reference gate and the contract check each publish one `AccessAuditRecord.Decision` per decision,
+and a list publishes one `AccessAuditRecord.ListSummary`. In `observe` mode the audit is the entire
+output of the feature.
 
-The deployment target is an OTLP log sink; Micrometer and the OTEL agent are already part of how
-this project is run, so the exporter is not new ground.
+**Emission.** `AccessAuditPublisher` hands each record to the `AccessAuditSink` on one daemon worker
+through a bounded queue (`audit.queue-capacity`). `publish` never blocks. A full queue or a shutdown
+drops the record, and a sink that throws loses only that record. The decision and the response
+never wait on the audit. Dropped and failed records are counted in the Micrometer counter
+`tmforum.access-policy.audit.records{outcome=dropped|failed}`, and a warning is logged at most once
+per interval. Alert on it when the audit has to be complete.
+
+**What a record says.** It says what was decided, not what happened to the response, so it has no
+`mode` field. Each decision point publishes before it enforces, so an enforced `503` or `403` still
+leaves its record.
+
+| Field | `Decision` | `ListSummary` |
+|---|---|---|
+| `timestamp` | when the record was built | when the list ended |
+| `permitted`, `reason`, `detail`, `policyUid` | the decision | – |
+| `scope` | `catalog` or `contract.negotiation` | `catalog` |
+| `resourceType`, `resourceId` | the entity whose policy was evaluated | `resourceTypes` of the list |
+| `subject` | the identity, or `anonymous` | same |
+| `method`, `path`, `requestId` | the request | same |
+| `writtenType`, `writtenId` | the order or quote being written, contract records only | – |
+| `decided`, `permitted`, `denied`, `undecided` | – | counts |
+| `deniedByReason`, `deniedByPolicy`, `policiesTruncated` | – | denials per reason, per policy uid (at most 10 uids) |
+| `outcome` | – | `COMPLETED`, `FAILED` or `CANCELLED` |
+
+`undecided` counts returned items no decision was made for, which only `observe` leaves.
+
+On a contract record, `resourceType`/`resourceId` name the offering whose `contract.negotiation`
+rule was evaluated, and `writtenType`/`writtenId` the order or quote. There, `ENTITY_UNRENDERABLE`
+means the *written* resource could not be rendered for the PDP, and `detail` says so.
+
+**Reasons.** `AccessAuditReason` maps 1:1 from `AccessDecision.Source`. There is no "bypassed",
+because AP-09 removed bypass.
+
+| `AccessDecision.Source` | `reason` | `detail` |
+|---|---|---|
+| `POLICY` | `POLICY` | omitted: the PDP's reason may echo presented claims |
+| `PDP_FAILURE` | `PDP_UNAVAILABLE` | this module's text |
+| `UNREADABLE_POLICY` | `POLICY_UNREADABLE` | this module's text |
+| `ENTITY_UNRENDERABLE` | `ENTITY_UNRENDERABLE` | this module's text |
+| `DEFAULT` | `DEFAULT_DECISION` | omitted |
+
+**Redaction.** A record holds the subject's identity, or `anonymous`, and nothing else of the
+subject: never the token, the claims or the credential fingerprint. `path` is the request path
+without the query string, because a filter may name what is being probed for.
+
+**Request id.** Resolved once per request and cached as a request attribute, so every record of a
+request shares it: a valid `X-Request-ID` (`[A-Za-z0-9._:-]`, at most 128 characters), else the trace
+id of a valid W3C `traceparent` (32 lowercase hex characters, not all zeros), else a random UUID. A
+header that fails validation is ignored, which prevents log injection.
+
+**List volume.** `audit.list-detail` decides which per-entity records a list writes besides its
+summary:
+* `summary` (default): none. The summary alone.
+* `denied`: one record per denied entity.
+* `all`: one record per decided entity.
+
+To find which listed entity was hidden, set `list-detail: denied`. Under `summary`, only the
+`observe` `INFO` line names it.
+
+**Observe lines.** An `observe` mode `OBSERVED_DENIAL` or `OBSERVED_CONTRACT_DENIAL` `INFO` line is
+suppressed only when a per-entity record is published for the same decision, because only then
+would it duplicate the record. The get gate, the reference gate and the contract check always
+publish one, so with the audit on their line is dropped. A list under `summary` keeps the line of
+each would-be denial.
+
+**`observe` and `enforce`.** The record of a decision on the same entity, scope and subject is the
+same in both modes, except for `timestamp` (and a generated request id). The *set* of decisions a
+request makes can differ, so compare an `observe` log with a later `enforce` log per entity, not per
+request:
+* Paged lists. `enforce` refills through `PageRefill` until `limit` permitted items are found.
+  `observe` decides only the page the storage returned, because it must not change the body or
+  spend refill PDP calls. The summary counts and the number of per-entity list records differ.
+  With `offset` 0, every entity `observe` decides is also decided by `enforce`. With a non-zero
+  `offset` the two scans cover different storage positions, because `enforce`'s offset counts
+  permitted items.
+* After a would-be denial. In `enforce`, a denied read ends the request's work on that entity:
+  reference validation fails, or the contract check reads nothing. `observe` admits the entity and
+  goes on, so it can make further decisions (the contract check, nested references) and publish
+  their records.
+
+**Audit off.** While `audit.enabled` is false no record is built, not just none published. Every
+decision point checks `AccessAuditPublisher.isEnabled()` before building one, so the request id is
+never resolved, and a list uses a no-op `ListAudit` that keeps no counters.
+
+**Log format.** `LoggingAccessAuditSink`, the default sink, logs each record at `INFO` on the logger
+`org.fiware.tmforum.accesspolicy.audit`. It uses the SLF4J 2 fluent API: every field is a key-value
+pair `audit.<field>`, plus `audit.kind` (`decision` or `list-summary`). The two maps of a
+`ListSummary` are the exceptions: `deniedByReason` becomes one key per reason,
+`audit.deniedByReason.<REASON>`, and `deniedByPolicy` is one string under `audit.deniedByPolicy`
+of space-separated `<uid>=<count>` entries, absent when no policy denied, so policy uids never
+become attribute names. It also writes a readable message for the plain console pattern. The OTEL
+Java agent exports the key-value pairs as OTLP log attributes when it runs with
+`-Dotel.instrumentation.logback-appender.experimental.capture-key-value-pair-attributes=true`. Route
+the logger to its own appender, or filter on it, to keep the audit apart from the application log.
+A deployment may replace the sink with its own `AccessAuditSink` bean (`@Replaces(LoggingAccessAuditSink.class)`).
 
 ## Configuration
 
@@ -955,7 +1055,9 @@ access-policy:
     audience:
     identity-claim: verifiableCredential.issuer
   audit:
-    enabled: false
+    enabled: false              # read per call; while false no record is built
+    list-detail: summary        # summary | denied | all: per-entity records a list writes besides its one summary
+    queue-capacity: 10000       # records waiting for the sink; one more is dropped and counted, read at startup
 ```
 
 Governed types are intentionally not configurable: which entity carries which policy is a property
