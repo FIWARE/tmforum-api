@@ -1009,9 +1009,12 @@ never resolved, and a list uses a no-op `ListAudit` that keeps no counters.
 
 **Log format.** `LoggingAccessAuditSink`, the default sink, logs each record at `INFO` on the logger
 `org.fiware.tmforum.accesspolicy.audit`. It uses the SLF4J 2 fluent API: every field is a key-value
-pair `audit.<field>`, plus `audit.kind` (`decision` or `list-summary`). It also writes a readable
-message for the plain console pattern. The OTEL Java agent exports the key-value pairs as OTLP log
-attributes when it runs with
+pair `audit.<field>`, plus `audit.kind` (`decision` or `list-summary`). The two maps of a
+`ListSummary` are the exceptions: `deniedByReason` becomes one key per reason,
+`audit.deniedByReason.<REASON>`, and `deniedByPolicy` is one string under `audit.deniedByPolicy`
+of space-separated `<uid>=<count>` entries, absent when no policy denied, so policy uids never
+become attribute names. It also writes a readable message for the plain console pattern. The OTEL
+Java agent exports the key-value pairs as OTLP log attributes when it runs with
 `-Dotel.instrumentation.logback-appender.experimental.capture-key-value-pair-attributes=true`. Route
 the logger to its own appender, or filter on it, to keep the audit apart from the application log.
 A deployment may replace the sink with its own `AccessAuditSink` bean (`@Replaces(LoggingAccessAuditSink.class)`).

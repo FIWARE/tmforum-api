@@ -1,5 +1,7 @@
 package org.fiware.tmforum.productcatalog;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micronaut.cache.CacheManager;
 import io.micronaut.context.annotation.Property;
 import io.micronaut.http.HttpMethod;
@@ -82,6 +84,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Property(name = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
 @Property(name = AccessPolicyAuditIT.AUDIT_ENABLED_PROPERTY, value = "true")
 @Property(name = RecordingAccessAuditSink.ENABLED_PROPERTY, value = "true")
+// the module's test config turns metrics off, which leaves the publisher without a registry
+@Property(name = "micronaut.metrics.enabled", value = "true")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class AccessPolicyAuditIT extends AbstractApiIT implements TestPropertyProvider {
 
@@ -98,6 +102,7 @@ public class AccessPolicyAuditIT extends AbstractApiIT implements TestPropertyPr
 	private static final Duration AWAIT_TIMEOUT = Duration.ofSeconds(15);
 	/** A get must answer well within the delay a slow sink holds its record for. */
 	private static final Duration MAX_GET_UNDER_SLOW_SINK = RecordingAccessAuditSink.SLOW_DELAY.dividedBy(2);
+	private static final Duration POLL_INTERVAL = Duration.ofMillis(50);
 
 	private static final String OFFERING_NAME = "AP-18 offering";
 	private static final String SPECIFICATION_NAME = "AP-18 specification";
@@ -178,6 +183,8 @@ public class AccessPolicyAuditIT extends AbstractApiIT implements TestPropertyPr
 	private RecordingAccessAuditSink sink;
 	@Inject
 	private AccessAuditPublisher publisher;
+	@Inject
+	private MeterRegistry meterRegistry;
 
 	public AccessPolicyAuditIT() {
 		super(null, null, null);
@@ -387,13 +394,29 @@ public class AccessPolicyAuditIT extends AbstractApiIT implements TestPropertyPr
 				get(deniedId, TOKEN_B, requestId()), list(TOKEN_B, requestId()));
 		resetDecisions();
 		permitToB(fixture.permittedToB());
+		// the healthy records must not reach the degraded sink
+		drain();
+		double failedBefore = failedRecords();
+		List<String> degradedIds = List.of(requestId(), requestId(), requestId());
 
 		sink.behave(behaviour);
 		Instant start = Instant.now();
-		HttpResponse<String> permittedGet = get(permittedId, TOKEN_B, requestId());
+		HttpResponse<String> permittedGet = get(permittedId, TOKEN_B, degradedIds.get(0));
 		Duration getDuration = Duration.between(start, Instant.now());
-		List<HttpResponse<String>> degraded = List.of(permittedGet, get(deniedId, TOKEN_B, requestId()),
-				list(TOKEN_B, requestId()));
+		List<HttpResponse<String>> degraded = List.of(permittedGet, get(deniedId, TOKEN_B, degradedIds.get(1)),
+				list(TOKEN_B, degradedIds.get(2)));
+		// two gets and one list summary: one record per degraded request
+		if (behaviour == Behaviour.FAIL) {
+			awaitFailedRecords(failedBefore + degradedIds.size());
+		}
+		sink.behave(Behaviour.RECORD);
+		for (String degradedId : degradedIds) {
+			int expected = behaviour == Behaviour.SLOW ? 1 : 0;
+			assertEquals(expected, recordsOf(degradedId).size(),
+					"The degraded sink must have been handed the request's record: " + degradedId);
+		}
+		assertEquals(failedBefore + (behaviour == Behaviour.FAIL ? degradedIds.size() : 0), failedRecords(),
+				"Every record the failing sink threw on must be counted as failed.");
 
 		for (int i = 0; i < healthy.size(); i++) {
 			assertEquals(healthy.get(i).getStatus(), degraded.get(i).getStatus(), "The sink must not change a status.");
@@ -479,6 +502,24 @@ public class AccessPolicyAuditIT extends AbstractApiIT implements TestPropertyPr
 		publisher.publish(new ListSummary(Instant.now(), SENTINEL, SENTINEL, SENTINEL, null, null, sentinelId, 0, 0,
 				0, 0, Map.of(), Map.of(), false, ListSummary.Outcome.COMPLETED));
 		sink.await(record -> sentinelId.equals(record.requestId()), 1, AWAIT_TIMEOUT);
+	}
+
+	private double failedRecords() {
+		Counter counter = meterRegistry.find(AccessAuditPublisher.AUDIT_RECORDS_METRIC)
+				.tags(AccessAuditPublisher.OUTCOME_TAG, AccessAuditPublisher.OUTCOME_FAILED).counter();
+		return counter == null ? 0.0 : counter.count();
+	}
+
+	/** Polls the failed-records metric, because the sink fails on the publisher's worker thread. */
+	private void awaitFailedRecords(double expected) throws InterruptedException {
+		Instant deadline = Instant.now().plus(AWAIT_TIMEOUT);
+		while (failedRecords() < expected) {
+			if (Instant.now().isAfter(deadline)) {
+				throw new AssertionError(String.format("Expected %s failed audit records within %s, got %s",
+						expected, AWAIT_TIMEOUT, failedRecords()));
+			}
+			Thread.sleep(POLL_INTERVAL);
+		}
 	}
 
 	/** All records of {@code requestId}, once everything published before is written. */
