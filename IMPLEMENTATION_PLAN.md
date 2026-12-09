@@ -376,10 +376,12 @@ Acceptance: `mvn test -pl access-policy` is green, including the ArchUnit tests 
   - Use `max-scan` 20 with margin, `limit` 5 and the default `overfetch-factor` 4, over a shared fixture of 100
     offerings (5 × `max-scan`) whose deny pattern **strictly alternates in the backend's list order**. Creation
     order need not be list order on every backend, so derive the pattern from the list itself: create the fixture,
-    list it once in `observe` mode, register the stub rules by position (every second one denied), and clear the
-    `decisions` cache before the first enforced request. Each page then spans 10 storage entities (page p ends
-    at storage index 10p + 8 or 10p + 9), the resumed first window is `min(20 + 1, max-window, 21) = 21`, and no
-    run of denials or boundary read can exhaust the budget. A rescan from 0 reaches only pages 0 and 1.
+    list it once in `observe` mode, register the stub rules by position (even positions permitted, odd positions
+    denied, so list position 0 is permitted), and clear the `decisions` cache before the first enforced request.
+    Each page then spans 10 storage entities (page p ends at storage index 10p + 8), the resumed first window is
+    `min(20 + 1, max(max-window, 5), 21) = 21`, and no run of denials or boundary read can exhaust the budget. A
+    rescan from 0 reaches only pages 0 and 1: page 1 needs 19 reads (its last entity sits at index 18), one read of
+    slack under `max-scan` 20, and page 2 needs 29.
   - Page front to back. Every page answers `200`, including pages 2 to 9, which begin past `max-scan` storage
     entities. Their concatenation equals the permitted set in list order, and no id appears twice.
   - A direct request with a deep `offset` off the walk grid (e.g. 17; entries only exist for multiples of the
@@ -387,8 +389,12 @@ Acceptance: `mvn test -pl access-policy` is green, including the ArchUnit tests 
     as well, so the test does not depend on the walk's entries.
   - With `access-policy.cursor-memo.enabled=false`, flipped on the properties bean, the deep sequential page
     answers `400` again.
-  - An offering created after page 0 makes page 1 rescan, and page 1 equals the same request with the memo off.
-  - An offering created after page 4 makes page 5 answer `400` (the documented reset after a governed write).
+  - An offering created after page 0 makes page 1 rescan, and page 1 answers `200` with 5 items and equals the same
+    request with the memo off. Register the new offering as **permitted** in the stub before creating it: it may
+    land anywhere in the list order, and a permitted insert inside the first 19 positions only shortens the page-1
+    rescan, so the rescan stays within `max-scan` and the comparison cannot pass vacuously as two `400`s.
+  - An offering created after page 4 (also registered as permitted) makes page 5 answer `400` (the documented reset
+    after a governed write; the page-5 rescan needs about 59 reads wherever the insert lands).
     Restarting from offset 0 then walks to the end again.
   - Runs on every backend. Each memoised walk must finish within `min(ttl, decision-ttl)` of its page-0 scan
     (Chaining); on a slow CI node raise both `access-policy.cursor-memo.ttl` and `access-policy.decision-ttl` in the
