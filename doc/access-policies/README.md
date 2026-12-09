@@ -82,7 +82,7 @@ answers that `400` too, so writes referencing governed entities fail until the P
   token is, to this filter, anonymous. See
   [ARCHITECTURE.md § Identity](./ARCHITECTURE.md#identity-who-is-calling).
 * **A rate limit in front of the list endpoints.** In `enforce`, one list request may read, render and
-  decide up to `max-scan` entities, and the list caps bound requests in flight per identity, not the
+  decide up to `max-scan` entities (`max-window + max-scan` when a stale cursor-memo entry is discarded), and the list caps bound requests in flight per identity, not the
   number of identities. See
   [ARCHITECTURE.md § Scan budget and load bound](./ARCHITECTURE.md#scan-budget-and-load-bound-enforce-mode).
 * **On Orion-LD or Scorpio, the broker's result count.** Every module ships

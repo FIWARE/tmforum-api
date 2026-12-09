@@ -364,8 +364,12 @@ and a storage that reports a total: PostgreSQL always does, and on Orion-LD or S
 * **Past the scan bound.** The match set exceeds `max-scan`: `X-Total-Count` and `last` are omitted
   rather than reported unverified, the status stays `200`, and `next` falls back to the
   `returnedCount == limit` heuristic — which is correct precisely because pages are refilled. Paging
-  still works for pages that start within `max-scan` storage entities. A deeper page answers `400` until
-  the cursor memo (AP-19) exists; see [TICKETS.md AP-12, known deviation](./TICKETS.md#ap-12-known-deviation).
+  still works for pages that start within `max-scan` storage entities, and past them by sequential
+  paging from offset 0: the cursor memo (AP-19) resumes each page where the previous one ended. A deep
+  random `offset` answers `400`. After a governed write anywhere in the cluster, or once the walk outlives
+  `min(cursor-memo.ttl, decision-ttl)` from its last scan from offset 0, the next deep page answers `400`
+  until the client restarts at offset 0; see
+  [TICKETS.md AP-12, known deviation](./TICKETS.md#ap-12-known-deviation).
 * **`total-count: upstream`.** The unfiltered total is passed through. This leaks the size of the
   hidden set and produces links into it; the test asserts that it does, so nobody enables it by
   accident.
