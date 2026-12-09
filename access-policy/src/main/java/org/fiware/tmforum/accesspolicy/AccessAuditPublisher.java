@@ -20,7 +20,8 @@ import java.util.function.LongConsumer;
 /**
  * Hands audit records to the {@link AccessAuditSink} on one daemon worker, so a decision never waits on the audit.
  * {@link #publish} never blocks: a full queue, or a shutdown, drops the record. Drops and sink failures are counted in
- * {@value #AUDIT_RECORDS_METRIC} and warned about at most once per {@link #DROP_WARN_INTERVAL}.
+ * {@value #AUDIT_RECORDS_METRIC} and warned about at most once per {@link #DROP_WARN_INTERVAL}. A sink that throws
+ * an {@link Error} ends its worker, which is replaced at once.
  */
 @Slf4j
 @Singleton
@@ -42,6 +43,8 @@ public class AccessAuditPublisher {
 			+ "log misses them";
 	private static final String FAILED_LOG = "{} access audit records failed in the sink since the last warning, the "
 			+ "audit log misses them; last failure: {}";
+	private static final String WORKER_ERROR_LOG = "{} access audit records ended the audit worker with an Error "
+			+ "since the last warning, a new worker takes over; last error:";
 	private static final String UNDRAINED_LOG = "{} access audit records were still queued at shutdown (drain timeout "
 			+ "{}), the audit log misses them";
 
@@ -52,6 +55,7 @@ public class AccessAuditPublisher {
 	private final AtomicLong failed = new AtomicLong();
 	private final RateLimitedWarning dropWarning = new RateLimitedWarning();
 	private final RateLimitedWarning failWarning = new RateLimitedWarning();
+	private final RateLimitedWarning errorWarning = new RateLimitedWarning();
 	@Nullable
 	private final Counter droppedCounter;
 	@Nullable
@@ -138,18 +142,30 @@ public class AccessAuditPublisher {
 		return worker != null;
 	}
 
+	// also replaces a worker that died, so a killed worker cannot silence the audit until restart
 	private void startWorker() {
-		if (worker != null) {
+		Thread current = worker;
+		if (current != null && current.isAlive()) {
 			return;
 		}
 		synchronized (this) {
-			if (worker == null && !stopping) {
-				Thread started = new Thread(this::work, WORKER_NAME);
-				started.setDaemon(true);
-				started.start();
-				worker = started;
+			if ((worker == null || !worker.isAlive()) && !stopping) {
+				newWorker();
 			}
 		}
+	}
+
+	private synchronized void replaceWorker() {
+		if (worker == Thread.currentThread() && !stopping) {
+			newWorker();
+		}
+	}
+
+	private void newWorker() {
+		Thread started = new Thread(this::work, WORKER_NAME);
+		started.setDaemon(true);
+		started.start();
+		worker = started;
 	}
 
 	private void work() {
@@ -162,7 +178,11 @@ public class AccessAuditPublisher {
 				return;
 			}
 			if (record != null) {
-				deliver(record);
+				if (!deliver(record)) {
+					// a fresh thread, because an Error may leave this one's state unusable
+					replaceWorker();
+					return;
+				}
 			} else if (stopping) {
 				return;
 			}
@@ -184,14 +204,25 @@ public class AccessAuditPublisher {
 		dropWarning.record(count, total -> log.warn(DROPPED_LOG, total));
 	}
 
-	private void deliver(AccessAuditRecord record) {
+	// false when the sink threw an Error, so this worker must end
+	private boolean deliver(AccessAuditRecord record) {
 		try {
 			sink.write(record);
+			return true;
 		} catch (RuntimeException e) {
-			failed.incrementAndGet();
-			increment(failedCounter);
+			fail();
 			failWarning.record(1, count -> log.warn(FAILED_LOG, count, e.toString()));
+			return true;
+		} catch (Error e) {
+			fail();
+			errorWarning.record(1, count -> log.error(WORKER_ERROR_LOG, count, e));
+			return false;
 		}
+	}
+
+	private void fail() {
+		failed.incrementAndGet();
+		increment(failedCounter);
 	}
 
 	private static Counter counter(@Nullable MeterRegistry meterRegistry, String outcome) {

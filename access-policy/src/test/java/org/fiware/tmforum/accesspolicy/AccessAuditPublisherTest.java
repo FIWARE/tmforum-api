@@ -4,8 +4,10 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
@@ -15,12 +17,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Named.named;
 
 class AccessAuditPublisherTest {
 
@@ -129,6 +134,38 @@ class AccessAuditPublisherTest {
 		assertEquals(RECORDS / 2, publisher.failedCount(), "Every failure must be counted.");
 		assertEquals(publisher.failedCount(), counted(registry, AccessAuditPublisher.OUTCOME_FAILED),
 				"Every failure must be counted in the metric.");
+	}
+
+	private static Stream<Named<Supplier<Error>>> sinkErrors() {
+		return Stream.of(
+				named("AssertionError", () -> new AssertionError("sink broken")),
+				named("StackOverflowError", StackOverflowError::new),
+				named("NoClassDefFoundError", () -> new NoClassDefFoundError("missing sink dependency")));
+	}
+
+	@DisplayName("A sink throwing an Error ends its worker, a new one delivers the later records.")
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("sinkErrors")
+	void sinkErrorReplacesWorker(Supplier<Error> error) throws InterruptedException {
+		MeterRegistry registry = new SimpleMeterRegistry();
+		AtomicInteger calls = new AtomicInteger();
+		CountDownLatch delivered = new CountDownLatch(RECORDS - 1);
+		publisher = new AccessAuditPublisher(properties(true, DEFAULT_CAPACITY), record -> {
+			if (calls.getAndIncrement() == 0) {
+				throw error.get();
+			}
+			written.add(record);
+			delivered.countDown();
+		}, registry);
+		List<AccessAuditRecord> published = records(RECORDS);
+		published.forEach(publisher::publish);
+		assertTrue(delivered.await(SINK_WAIT_SECONDS, TimeUnit.SECONDS),
+				"The records after the Error must still be delivered.");
+		publisher.close();
+		assertEquals(published.subList(1, RECORDS), written, "Only the record that threw is lost, the rest in order.");
+		assertEquals(1, publisher.failedCount(), "The Error must be counted as a failure.");
+		assertEquals(0, publisher.droppedCount(), "Nothing may be dropped because of the Error.");
+		assertEquals(1, counted(registry, AccessAuditPublisher.OUTCOME_FAILED), "The Error must reach the metric.");
 	}
 
 	@DisplayName("Without a meter registry, drops and failures are still counted internally.")
