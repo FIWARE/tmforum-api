@@ -8,6 +8,7 @@ import io.micronaut.http.server.util.HttpClientAddressResolver;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
+import org.fiware.tmforum.accesspolicy.AccessAuditRecord.ListSummary;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
 import org.fiware.tmforum.storage.EntityRepository;
@@ -74,13 +75,14 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	private final AccessPolicyProperties properties;
 	private final PolicyResourceRenderer renderer;
 	private final HttpClientAddressResolver clientAddressResolver;
+	private final AccessAuditPublisher auditPublisher;
 	private final ListSlots listSlots = new ListSlots();
 
 	@Inject
 	public PolicyEnforcingEntityRepository(@StorageAdapter EntityRepository delegate, PolicyCarriers policyCarriers,
 			PolicyResolver policyResolver, PolicyDecider decider, CompositionCache compositionCache,
 			AccessPolicyProperties properties, PolicyResourceRenderer renderer,
-			HttpClientAddressResolver clientAddressResolver) {
+			HttpClientAddressResolver clientAddressResolver, AccessAuditPublisher auditPublisher) {
 		this.delegate = delegate;
 		this.policyCarriers = policyCarriers;
 		this.policyResolver = policyResolver;
@@ -89,6 +91,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		this.properties = properties;
 		this.renderer = renderer;
 		this.clientAddressResolver = clientAddressResolver;
+		this.auditPublisher = auditPublisher;
 	}
 
 	/** The undecorated adapter, exposed so the wiring can be asserted on a running context. */
@@ -131,24 +134,43 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		String type = resourceType(id, entityClass);
 		// a DELETE or PATCH reads first, so the method tells a would-be-blocked write from a GET
 		String method = request.getMethodName();
-		// the one outcome per entity: AP-18 audits it here
+		// the one outcome per entity, audited before it is enforced, so an enforced outage leaves its record
 		return delegate.get(id, entityClass)
 				.filterWhen(entity -> decide(entity, type, id, subject).map(decision -> {
+					boolean audited = audit(request, decision, type, id, subject);
 					if (failOnOutage) {
 						failOnPdpOutage(decision);
 					}
-					return admits(decision, method, type, id, subject);
+					return admits(decision, method, type, id, subject, audited);
 				}));
 	}
 
-	/** Enforces the outcome, or in {@code observe} admits it whatever it is and logs a would-be drop. */
-	boolean admits(AccessDecision decision, String method, String type, URI id, Subject subject) {
+	/**
+	 * Publishes the {@code catalog} record of {@code decision}, building nothing while the audit is off. Returns whether
+	 * it published, so the caller's observe line is decided by the same read of {@code audit.enabled}.
+	 */
+	boolean audit(HttpRequest<?> request, AccessDecision decision, String type, URI id, Subject subject) {
+		if (!auditPublisher.isEnabled()) {
+			return false;
+		}
+		auditPublisher.publish(AccessAuditRecord.decision(decision, PolicyScope.CATALOG, type, id, subject, request));
+		return true;
+	}
+
+	/**
+	 * Enforces the outcome, or in {@code observe} admits it whatever it is and logs a would-be drop, unless
+	 * {@code audited} says an audit record of this decision already holds it.
+	 */
+	boolean admits(AccessDecision decision, String method, String type, URI id, Subject subject, boolean audited) {
 		if (decision.permitted()) {
 			return true;
 		}
 		// read per call, never cached, so the mode can change at runtime
 		if (properties.getMode() != Mode.OBSERVE) {
 			return false;
+		}
+		if (audited) {
+			return true;
 		}
 		log.info(OBSERVED_DENIAL, method, type, Objects.toString(id, ABSENT_ID), subject.isAnonymous() ? ANONYMOUS_IDENTITY : subject.identity(),
 				decision.source(), decision.policyUid(), decision.reason());
@@ -183,7 +205,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		if (request.isEmpty() || !policyCarriers.isGoverned(entityClass)) {
 			return delegate.findEntities(offset, limit, entityClass, query, ids, types);
 		}
-		return list(request.get(), offset, limit,
+		return list(request.get(), entityClass.getSimpleName(), offset, limit,
 				(storageOffset, window) -> delegate.findEntities(storageOffset, window, entityClass, query, ids, types));
 	}
 
@@ -200,7 +222,7 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 		if (request.isEmpty() || !anyGoverned(types, typeToClass)) {
 			return delegate.findEntitiesPolymorphic(offset, limit, types, query, ids, typeToClass);
 		}
-		return list(request.get(), offset, limit, (storageOffset, window) -> delegate.findEntitiesPolymorphic(
+		return list(request.get(), types, offset, limit, (storageOffset, window) -> delegate.findEntitiesPolymorphic(
 				storageOffset, window, types, query, ids, typeToClass));
 	}
 
@@ -210,15 +232,18 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	}
 
 	// called on the request thread, the only one that knows the subject
-	private <T> Mono<PagedResult<T>> list(HttpRequest<?> request, Integer offset, Integer limit,
+	private <T> Mono<PagedResult<T>> list(HttpRequest<?> request, String resourceTypes, Integer offset, Integer limit,
 			BiFunction<Integer, Integer, Mono<PagedResult<T>>> fetch) {
 		Subject subject = SubjectResolutionFilter.subjectOf(request).orElse(Subject.ANONYMOUS);
 		String method = request.getMethodName();
 		String slotKey = subject.isAnonymous() ? anonymousSlotKey(request) : subject.identity();
 		AtomicInteger unusable = new AtomicInteger();
-		Function<T, Mono<Boolean>> admit = entity -> admit(entity, method, subject, unusable);
+		ListAudit listAudit = auditPublisher.isEnabled()
+				? new ListAudit(auditPublisher, properties, request, subject, resourceTypes)
+				: ListAudit.DISABLED;
+		Function<T, Mono<Boolean>> admit = entity -> admit(entity, method, subject, unusable, listAudit);
 		Mono<PagedResult<T>> listed = properties.getMode() == Mode.OBSERVE
-				? fetch.apply(offset, limit).flatMap(page -> observed(page, admit, slotKey))
+				? fetch.apply(offset, limit).flatMap(page -> observed(page, admit, slotKey, listAudit))
 				: withinListCapacity(slotKey, () -> enforced(offset, limit, fetch, admit,
 						reason -> logDegraded(reason, request.getPath(), offset, limit)));
 		// one line per list, however many of its entities lack a usable id; logged before the page is passed on,
@@ -229,8 +254,16 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 				log.warn(UNUSABLE_IDS_LOG, count, request.getPath());
 			}
 		};
-		return listed.doOnSuccess(page -> warnUnusable.run()).doOnError(e -> warnUnusable.run())
-				.doOnCancel(warnUnusable);
+		return listed.doOnSuccess(page -> {
+			warnUnusable.run();
+			listAudit.publishSummary(ListSummary.Outcome.COMPLETED);
+		}).doOnError(e -> {
+			warnUnusable.run();
+			listAudit.publishSummary(ListSummary.Outcome.FAILED);
+		}).doOnCancel(() -> {
+			warnUnusable.run();
+			listAudit.publishSummary(ListSummary.Outcome.CANCELLED);
+		});
 	}
 
 	/**
@@ -253,17 +286,21 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	/**
 	 * Logs the would-be denials of the one page the delegate returned and returns it as is, total included. Never
-	 * fails for capacity: without a slot, or past {@code max-scan} items, the rest stays undecided.
+	 * fails for capacity: without a slot, or past {@code max-scan} items, the rest stays undecided and is counted so.
 	 */
-	private <T> Mono<PagedResult<T>> observed(PagedResult<T> page, Function<T, Mono<Boolean>> admit, String slotKey) {
+	private <T> Mono<PagedResult<T>> observed(PagedResult<T> page, Function<T, Mono<Boolean>> admit, String slotKey,
+			ListAudit listAudit) {
 		List<T> items = page.items();
 		int decided = Math.min(items.size(), properties.getMaxScan());
 		if (decided < items.size()) {
 			log.warn(OBSERVE_PARTIAL_LOG, items.size() - decided, items.size());
+			listAudit.undecided(items.size() - decided);
 		}
 		return withinListCapacity(slotKey, () -> PageRefill.admitted(items.subList(0, decided), admit).then())
 				.onErrorResume(ListCapacityExceededException.class, e -> {
 					log.warn(OBSERVE_UNDECIDED_LOG, items.size(), e.getMessage());
+					// the items past max-scan are counted already
+					listAudit.undecided(decided);
 					return Mono.empty();
 				})
 				.thenReturn(page);
@@ -300,9 +337,11 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	/**
 	 * Decides one listed entity off the event loop. An ungoverned runtime class passes, as {@code get} never decides it.
-	 * A governed one without a usable id is denied undecided and counted in {@code unusable}.
+	 * A governed one without a usable id is denied undecided and counted in {@code unusable}. Every decision goes to
+	 * {@code listAudit} before it is enforced.
 	 */
-	private Mono<Boolean> admit(Object entity, String method, Subject subject, AtomicInteger unusable) {
+	private Mono<Boolean> admit(Object entity, String method, Subject subject, AtomicInteger unusable,
+			ListAudit listAudit) {
 		Class<?> entityClass = entity.getClass();
 		if (!policyCarriers.isGoverned(entityClass)) {
 			// ResolvedPolicies.NONE would apply default-decision: deny to it
@@ -315,16 +354,17 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 			String type = entityClass.getSimpleName();
 			unusable.incrementAndGet();
 			log.debug(UNUSABLE_ID_LOG, entityClass.getName(), listed.unusableReason());
-			return Mono.just(admits(AccessDecision.entityUnrenderable(listed.unusableReason()), method, type, null,
-					subject));
+			AccessDecision decision = AccessDecision.entityUnrenderable(listed.unusableReason());
+			return Mono.just(admits(decision, method, type, null, subject, listAudit.record(decision, type, null)));
 		}
 		String type = resourceType(id, entityClass);
 		// the delegate may emit on the event loop: keep the resolver's synchronous part off it, too
 		return Mono.defer(() -> decideListed(entity, type, id, subject))
 				.subscribeOn(Schedulers.boundedElastic())
 				.map(decision -> {
+					boolean audited = listAudit.record(decision, type, id);
 					failOnPdpOutage(decision);
-					return admits(decision, method, type, id, subject);
+					return admits(decision, method, type, id, subject, audited);
 				});
 	}
 

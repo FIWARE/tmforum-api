@@ -316,9 +316,21 @@ measurable before it is enforced.
 entity carrying the decision, the policy uid, the resource id, the subject and a reason. Before
 narrowing a policy, the operator runs in `observe` mode and counts what *would* be denied.
 
+A get, a reference and a contract check always leave a per-entity record. A list leaves one summary,
+and a record per denied entity only with `audit.list-detail: denied` (or `all`). Under the default
+`summary`, the `observe` `INFO` line still names each would-be denied listed entity. That line is
+suppressed only where a per-entity record replaces it.
+
+`observe` and `enforce` record each decision alike, but a request can make a different set of
+decisions in each mode: on a paged list, `enforce` refills the page and `observe` decides only the
+page the storage returned, and after a would-be denial `observe` goes on to decisions `enforce`
+never makes. Compare the two logs per entity, not per request
+([Audit](./ARCHITECTURE.md#audit)).
+
 **Acceptance criteria.**
 * One record per decision, emitted asynchronously, never changing the decision or the response.
-* `observe` produces identical records to `enforce` and filters nothing.
+* `observe` produces the same record as `enforce` for the same decision (except `timestamp`) and
+  filters nothing.
 * The reason distinguishes "denied by policy X" from "denied because the PDP was unreachable".
 
 **Integration test** — `AccessPolicyAuditIT`, asserting record content and that `observe` leaves the

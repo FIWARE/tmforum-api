@@ -143,12 +143,13 @@ public class PolicyEnforcingReferenceReadRepository implements ReferenceReadRepo
 		return type != null && properties.governedTypes().contains(type);
 	}
 
-	// fails closed like an unrenderable entity: enforce drops it, observe admits it with the usual log
+	// fails closed like an unrenderable entity: enforce drops it, observe admits it, audited or with the usual log
 	// id is null only when the stored id is not a URI; observe mode's INFO line then reads it as absent
 	private boolean admitsUndecidable(HttpRequest<?> request, StoredReference ref, URI id, String reason) {
 		log.debug(UNDECIDABLE_LOG, ref.id(), ref.type(), reason);
 		Subject subject = SubjectResolutionFilter.subjectOf(request).orElse(Subject.ANONYMOUS);
-		return entityDecorator.admits(AccessDecision.entityUnrenderable(reason), request.getMethodName(), ref.type(),
-				id, subject);
+		AccessDecision decision = AccessDecision.entityUnrenderable(reason);
+		boolean audited = entityDecorator.audit(request, decision, ref.type(), id, subject);
+		return entityDecorator.admits(decision, request.getMethodName(), ref.type(), id, subject, audited);
 	}
 }

@@ -37,6 +37,7 @@ public class AccessPolicyProperties {
 	public static final String DEFAULT_PDP_PATH = "/validate";
 	public static final Duration DEFAULT_PDP_TIMEOUT = Duration.ofSeconds(2);
 	public static final String DEFAULT_IDENTITY_CLAIM = "verifiableCredential.issuer";
+	public static final int DEFAULT_AUDIT_QUEUE_CAPACITY = 10_000;
 
 	/**
 	 * Switches the whole feature. Off by default; while off, none of its beans exist.
@@ -160,6 +161,13 @@ public class AccessPolicyProperties {
 	}
 
 	/**
+	 * Which per-entity records a list writes besides its summary.
+	 */
+	public enum ListDetail {
+		SUMMARY, DENIED, ALL
+	}
+
+	/**
 	 * Strategy for the total count of a filtered collection.
 	 */
 	public enum TotalCount {
@@ -228,5 +236,15 @@ public class AccessPolicyProperties {
 		 * Whether each decision is written to the audit log.
 		 */
 		private boolean enabled = false;
+
+		/**
+		 * Per-entity records of a list besides its one summary: none, the denials, or every decision.
+		 */
+		private ListDetail listDetail = ListDetail.SUMMARY;
+
+		/**
+		 * Records waiting for the sink; past it a record is dropped and counted, never waited for. Read at startup.
+		 */
+		private int queueCapacity = DEFAULT_AUDIT_QUEUE_CAPACITY;
 	}
 }

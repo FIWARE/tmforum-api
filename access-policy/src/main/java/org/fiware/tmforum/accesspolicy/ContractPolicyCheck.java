@@ -1,6 +1,7 @@
 package org.fiware.tmforum.accesspolicy;
 
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.core.annotation.Nullable;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.context.ServerRequestContext;
 import jakarta.inject.Singleton;
@@ -57,11 +58,12 @@ public class ContractPolicyCheck {
 	private final PolicyDecider decider;
 	private final PolicyResourceRenderer renderer;
 	private final AccessPolicyProperties properties;
+	private final AccessAuditPublisher auditPublisher;
 
 	public ContractPolicyCheck(@StorageAdapter EntityRepository delegate,
 			PolicyEnforcingEntityRepository entityDecorator, PolicyCarriers policyCarriers,
 			PolicyResolver policyResolver, PolicyDecider decider, PolicyResourceRenderer renderer,
-			AccessPolicyProperties properties) {
+			AccessPolicyProperties properties, AccessAuditPublisher auditPublisher) {
 		this.delegate = delegate;
 		this.entityDecorator = entityDecorator;
 		this.policyCarriers = policyCarriers;
@@ -69,6 +71,7 @@ public class ContractPolicyCheck {
 		this.decider = decider;
 		this.renderer = renderer;
 		this.properties = properties;
+		this.auditPublisher = auditPublisher;
 	}
 
 	/**
@@ -108,7 +111,9 @@ public class ContractPolicyCheck {
 									policyResolver.resolve(entity, id, PolicyScope.CONTRACT_NEGOTIATION)
 											.map(resolved -> subjectSideOnly(resolved, id)),
 									PolicyScope.CONTRACT_NEGOTIATION, PolicyDecider.ACTION_USE, resource, subject))
-							.doOnNext(decision -> enforce(decision, id, resourceType, resourceId, subject)))
+							.doOnNext(decision -> enforce(decision, request.orElse(null), id,
+									PolicyEnforcingEntityRepository.resourceType(id, entityClass), resourceType, resourceId,
+									subject)))
 					.then();
 		});
 	}
@@ -154,7 +159,15 @@ public class ContractPolicyCheck {
 						.withUnreadable(refused);
 	}
 
-	private void enforce(AccessDecision decision, URI id, String resourceType, URI resourceId, Subject subject) {
+	/** Audits the decision before enforcing it, so a refused write still leaves its record. */
+	private void enforce(AccessDecision decision, @Nullable HttpRequest<?> request, URI id, String offeringType,
+			String resourceType, URI resourceId, Subject subject) {
+		// one read for the record and the observe line, so a toggle in between cannot drop both or log both
+		boolean audited = auditPublisher.isEnabled();
+		if (audited) {
+			auditPublisher.publish(AccessAuditRecord.decision(decision, PolicyScope.CONTRACT_NEGOTIATION, offeringType,
+					id, subject, request, resourceType, resourceId));
+		}
 		if (decision.permitted()) {
 			return;
 		}
@@ -163,6 +176,9 @@ public class ContractPolicyCheck {
 		}
 		// read per call, never cached, so the mode can change at runtime
 		if (properties.getMode() == Mode.OBSERVE) {
+			if (audited) {
+				return;
+			}
 			log.info(OBSERVED_CONTRACT_DENIAL, resourceType, resourceId, id,
 					subject.isAnonymous() ? ANONYMOUS_IDENTITY : subject.identity(), decision.source(),
 					Objects.toString(decision.policyUid(), NO_POLICY_UID));
