@@ -13,17 +13,22 @@ this is the common case, and the docs (Step 5) must say so.
 
 ## Design (binding for every step)
 
-**Entry.** `CursorMemo.Entry(int storageOffset, String boundaryId, long generation, String stamp, long validUntil)`
-is stored under the key `(memo key, filtered offset F)`:
+**Entry.** `CursorMemo.Entry(int storageOffset, String boundaryId, String instance, long generation, String stamp,
+long validUntil)` is stored under the key `(memo key, filtered offset F)`:
 - `storageOffset` S is the storage index right after the F-th admitted entity (the last item of the page just
   served), so filtered offset F begins at S.
 - `boundaryId` is the id of that F-th admitted entity, which sits at storage index S-1.
-- `generation` is the process-local write counter and `stamp` is the shared write stamp. Both are read when the
-  scan that produced the entry **starts**, so a write during that scan makes the entry stale.
+- `instance` is the recording `CursorMemo`'s id, a random UUID drawn once per bean (so once per process).
+- `generation` is that instance's process-local write counter and `stamp` is the shared write stamp. Both are read
+  when the scan that produced the entry **starts**, so a write during that scan makes the entry stale. The
+  generation means something only to the instance that recorded it (see the Stamp rule).
 - `validUntil` is `min(scan start + cursor-memo.ttl, scan start + decision-ttl, subject.expiresAt)`, in epoch
   millis, using the same rule as `CachedDecision`. The `decision-ttl` cap keeps a memoised prefix count from
-  outliving the decisions it was counted with, so the memo never pins a stale count longer than a rescan through
-  the decision cache would.
+  outliving the scan's decisions by more than one `decision-ttl`. The admit path sees only the `AccessDecision`,
+  not when a cached decision was made, so a scan may use a decision cached almost `decision-ttl` before it
+  started. A memoised count can therefore rest on a decision up to about **2 × `decision-ttl`** old, against
+  `decision-ttl` for a rescan through the decision cache. This bound is accepted and documented (Step 5); it is
+  not narrowed by threading the cache's expiry through the admit path.
 
 The entry must be a Jackson-serialisable record of plain fields, because Redis stores it through
 `JacksonObjectSerializer`.
@@ -34,6 +39,22 @@ key space. It covers:
   which is safe because they get identical decisions.
 - the list kind (`findEntities` or `findEntitiesPolymorphic`), the entity class name or the `types` string, `ids`,
   `types`, and the `EntityQuery` (filter **and** sort), with `PolicyScope.CATALOG` and `ACTION_READ`.
+
+`CanonicalJson.digest` takes only JSON-shaped maps, never records, so the `EntityQuery` is first encoded into one by
+a package-private `QueryKeyEncoding` (or a static method of `CursorMemo`). The encoding is injective and spelled out
+here, so that two different queries never share a key:
+- the query: `{"queryClass": queryClass.getName(), "filter": <node or null>, "sort": [<sort key>, ...]}`.
+- a filter node, chosen by an exhaustive `switch` over the sealed `QueryFilter` (a new variant fails to compile), each
+  with an explicit `kind` discriminator:
+  - `{"kind": "comparison", "attribute": <attribute>, "operator": operator.name(), "valueType": valueType.name(),
+    "values": [v1, v2, ...]}`, the values as a JSON list in their order, never joined into one string;
+  - `{"kind": "allOf", "filters": [<node>, ...]}` and `{"kind": "anyOf", "filters": [<node>, ...]}`.
+- an attribute: `{"segments": [s1, s2, ...], "declared": true|false}`.
+- a sort key: `{"attribute": <attribute>, "valueType": valueType.name() or null, "descending": true|false}`.
+
+The outer key map holds the subject parts, the list kind, the resource types, `ids`, `types` (null kept as null,
+which `CanonicalJson` tells apart from an absent entry), the encoded query (or null), the scope and the action, each
+under a named constant.
 
 The cache key is `digest(memo key, F)`. Two keys are reserved:
 - `CursorMemo.STAMP_KEY` holds the shared stamp.
@@ -47,9 +68,9 @@ current storage contents, using the decisions the decision cache would serve. Th
 |---|---|
 | insert or delete that shifts storage positions | the entity at S-1 no longer has `boundaryId` |
 | the boundary entity itself became denied | the boundary is re-decided on resume (normally a cache hit) |
-| any create, update or delete of a governed entity through this process (an entity's own policy, or a catalog, category or specification policy it inherits) | `generation` differs from the current local counter |
+| any create, update or delete of a governed entity through this process (an entity's own policy, or a catalog, category or specification policy it inherits) | for an entry this instance recorded, `generation` differs from the current local counter; for any entry, `stamp` differs once the stamp put lands |
 | the same write through another process sharing the Redis cache | `stamp` differs from the current stamp |
-| decision changes the decorator cannot see (PDP-side logic, time-dependent ODRL constraints, a write in a process with its own in-memory cache) | bounded by `validUntil`, which is never later than `decision-ttl` after the scan start, so the staleness never exceeds what `decision-ttl` already accepts |
+| decision changes the decorator cannot see (PDP-side logic, time-dependent ODRL constraints, a write in a process with its own in-memory cache) | bounded by `validUntil`, which is never later than `decision-ttl` after the scan start; with a decision the scan took from `DecisionCache`, the memoised count rests on a verdict up to about 2 × `decision-ttl` old (residual, documented in Step 5) |
 | writes that bypass the API entirely (another NGSI-LD client writing to the broker, a manual SQL change) | positional shifts by the boundary check; a policy change in the prefix without a net shift only by `validUntil` (residual, documented in Step 5) |
 | a transient decision in the producing scan (a `PDP_FAILURE` admitted under `fail-open`) | not possible: such a scan records no entry (see Recording below) |
 
@@ -75,13 +96,22 @@ duplicates or skips either way, and the memo does not change that.
 **Stamp rule.** A governed write increments `generation` and then puts a fresh UUID under `STAMP_KEY`. An entry is
 usable when all of the following hold:
 - `now < validUntil`,
-- `generation` equals the current local counter,
+- if `entry.instance` equals the local instance id: `generation` equals the current local counter. An entry from
+  another instance (another replica on the same Redis cache) is never compared by generation, because the two
+  counters are unrelated; the stamp alone carries that instance's writes and this one's,
 - the current stamp is absent or equal to `entry.stamp`.
+
+Only an entry that fails one of these is invalidated. In particular, `lookup` never deletes another instance's entry
+over a generation difference, so replica B cannot evict an entry that replica A still serves. The local generation
+check exists for the window between a local write and its stamp put, and for a stamp put that fails.
 
 "Absent" is safe because the stamp is written with the cache's `expire-after-write` (`cursor-memo.ttl`), which is
 at least every entry's lifetime, after any write that could make an entry stale. So the stamp outlives every entry
-recorded before that write. If Redis evicts the stamp under
-`maxmemory`, other processes' writes can go undetected until the TTL. This is a documented residual.
+recorded before that write. Two failures leave other instances' entries undetected until their `validUntil`, and
+both are documented residuals:
+- Redis evicts the stamp under `maxmemory`;
+- the stamp `put` on a write fails (a Redis error or timeout), which `entityChanged` swallows like any cache error.
+The writing instance itself is still covered by its generation.
 
 **Resume mechanics.** Only exact hits are used: offset O is looked up as `(memo key, O)`. A UI pages
 O → O + limit, and each served full page records an entry for `O + collected`.
@@ -95,6 +125,11 @@ On a hit, the refill:
    the payload shrinks by one, so no fetch ever asks for more than `max-window` (the backend's page cap).
 3. Checks that the first item's id equals `boundaryId` and that the item is still admitted. Otherwise the entry is
    stale. The boundary is then neither counted nor collected, and `remaining = limit`.
+
+A resumed scan that spends its budget before the page is full raises the existing `ScanBudgetExhaustedException`,
+but with `bounds.maxScan()` as its budget, never the absolute index `(S - 1) + 1 + max-scan`. The exception documents
+`budget()` as `max-scan` entities read, and `ScanBudgetExhaustedExceptionHandler` logs that number as the scan
+budget operators should raise. `PageRefill` therefore keeps the absolute limit in its own field.
 
 A failed verification costs one window of at most `max-window` reads and is followed by a full-budget rescan from 0,
 so one request does at most `max-window + max-scan` reads plus the probe.
@@ -125,7 +160,7 @@ The new keys go into the typed-key list of `AccessPolicyConfigurationGuard`.
   (`DecisionCache.VALUE_SERIALIZER`).
 
 A shared cache, not a module-local map, so that sequential paging across replicas behind a load balancer still hits
-with Redis. Like `DecisionCache`, the bean is `@Context` and fails startup when the cache is not configured.
+with Redis. This relies on the instance rule above: a replica accepts another replica's entry on the stamp alone. Like `DecisionCache`, the bean is `@Context` and fails startup when the cache is not configured.
 
 ## Steps
 
@@ -140,7 +175,8 @@ Add the memo itself, without any caller yet.
     `DecisionCache`.
   - API, all reactive and never erroring:
     - `MemoKey key(Subject, String listKind, String resourceTypes, EntityQuery, String ids, String types)`
-    - `Mono<Start> start()`: captures the generation, the stamp and the scan start time before a scan.
+    - `Mono<Start> start()`: captures the instance id, the generation, the stamp and the scan start time before a
+      scan.
     - `Mono<Entry> lookup(MemoKey, int filteredOffset)`: empty on a miss, an invalid entry or a cache error. An
       expired or stale entry is also invalidated.
     - `Mono<Void> record(MemoKey, int filteredOffset, int storageOffset, String boundaryId, Start, Subject)`
@@ -148,6 +184,8 @@ Add the memo itself, without any caller yet.
     - `Mono<Void> entityChanged(URI id)`: increments the generation and writes a new stamp, only for a governed type
       segment (`PolicyCarriers.typeSegment`, `GovernedEntityTypes`). Writes of ungoverned types leave the memo
       alone, so order traffic never breaks paging.
+  - The `EntityQuery` encoding of the Memo key section (kind discriminators, value lists, sort keys,
+    `queryClass.getName()`).
   - Keep `Entry`, `MemoKey` (record of the hex digest) and `Start` as small records, either nested or in their own
     files. Named constants only, no magic strings for key parts.
 - `AccessPolicyProperties`: add the nested `CursorMemo` properties (`enabled`, `ttl`) with
@@ -165,8 +203,16 @@ Add the memo itself, without any caller yet.
     is earlier still
   - generation mismatch after `entityChanged` on a governed id, no change for an ungoverned id
   - stamp mismatch written by a second `CursorMemo` on the same `CacheManager` (simulating another process)
+  - cross-instance hit: memo A sees a governed write (its generation moves past B's), then records an entry, and
+    memo B on the same `CacheManager` gets a hit for it; after B's lookup, A still gets a hit (B did not
+    invalidate it)
+  - an entry of the local instance with an old generation is a miss and is invalidated, even with an unchanged stamp
+    (the stamp put failed)
   - an absent stamp is accepted
-  - key separation: identity, credential fingerprint, filter, sort, ids, types and list kind each change the key
+  - key separation: identity, credential fingerprint, filter, sort, ids, types and list kind each change the key;
+    so do `AllOf` vs `AnyOf` over the same comparisons, one literal `"a,b"` vs the two values `"a"`, `"b"`, a
+    declared vs an undeclared attribute with the same segments, ascending vs descending sort, and a different
+    `queryClass`; a query whose `queryClass` is a `Class` digests without error
   - a failing cache read or write is a miss
   - a missing cache fails construction
   - `Entry` survives a round trip through `JacksonObjectSerializer`
@@ -194,6 +240,8 @@ in this step.
   - The first window is `min(window + 1, maxWindow, budget - scanned)`, and its first item is the boundary. It is
     verified against `boundaryId` and re-admitted, but it is neither counted nor collected. When `maxWindow` caps
     the window, the payload is one entity smaller; no fetch ever exceeds `maxWindow`.
+  - A `ScanBudgetExhaustedException` from a resumed scan carries `bounds.maxScan()` as its budget, not the
+    absolute index.
   - On a mismatch, an absent item, or a denied boundary, the refill errors with a package-private
     `StaleResumeException`, before anything is collected or any error of the page is raised.
 - `PageRefillTest` (parameterized):
@@ -205,6 +253,7 @@ in this step.
     `exact` counting where windows run past the page
   - a resumed refill past `max-scan` storage entities succeeds, and the payload reads after the boundary never
     exceed `maxScan` (the boundary counts against the budget)
+  - a resumed refill that runs out of budget raises `ScanBudgetExhaustedException` whose `budget()` equals `maxScan`
   - with `window == maxWindow` (e.g. `limit` 250, factor 4, `maxWindow` 1000) the resume fetch asks for exactly
     `maxWindow`, and no fetch in any case asks for more than `maxWindow` (asserted on every recorded fetch limit)
 
@@ -265,8 +314,9 @@ Acceptance: `mvn test -pl access-policy` is green, including the ArchUnit tests 
     run of denials or boundary read can exhaust the budget. A rescan from 0 reaches only pages 0 and 1.
   - Page front to back. Every page answers `200`, including pages 2 to 9, which begin past `max-scan` storage
     entities. Their concatenation equals the permitted set in list order, and no id appears twice.
-  - A direct request with a deep `offset` (e.g. 15) that has no memo entry still answers `400` (the unchanged
-    random-offset path).
+  - A direct request with a deep `offset` off the walk grid (e.g. 17; entries only exist for multiples of the
+    limit 5) still answers `400` (the unchanged random-offset path). Invalidate the `cursor-memo` cache before it
+    as well, so the test does not depend on the walk's entries.
   - With `access-policy.cursor-memo.enabled=false`, flipped on the properties bean, the deep sequential page
     answers `400` again.
   - An offering created after page 0 makes page 1 rescan, and page 1 equals the same request with the memo off.
@@ -274,8 +324,11 @@ Acceptance: `mvn test -pl access-policy` is green, including the ArchUnit tests 
     Restarting from offset 0 then walks to the end again.
   - Runs on every backend.
 - The call-count assertion uses `BrokerRequestRecorder` (enabled through
-  `test.broker-request-recorder.enabled=true`). It counts only list requests (`.../entities` without an id path
-  segment) and asserts a bounded number per page, for example at most 2. Gate that one test so it runs only on the
+  `test.broker-request-recorder.enabled=true`). It counts only list requests for the offering type: `.../entities`
+  without an id path segment **and** with the `type` query parameter equal to the product offering's NGSI-LD type.
+  `PolicyResolver`'s container-index scan (`delegate.findEntities` for catalogs, categories, specifications) also
+  issues `/entities` list requests, and an index reload during the walk would otherwise make the count flaky. It
+  asserts a bounded number per page, for example at most 2. Gate that one test so it runs only on the
   NGSI-LD backends, with `BrokerOnly` / `StorageTags`, because PostgreSQL has no broker requests to count.
 - Make sure the new IT does not break the following IT classes: shared fixtures are removed by the next class's
   cleanup, as in `AccessPolicyScanBudgetIT`.
@@ -299,12 +352,16 @@ Update `doc/access-policies/`:
     exceed `max-scan`", and the `exact` header rule is unchanged. Both channels remain until AP-20. The memo's
     storage offsets are never exposed to the client.
   - § Caching table row: key (subject identity + credential fingerprint + query digest + filtered offset),
-    invalidation (`ttl`, token expiry, local generation, shared stamp, boundary check).
+    invalidation (`ttl`, `decision-ttl`, token expiry, local generation for the recording instance's own entries,
+    shared stamp, boundary check).
   - Configuration table: rows for `cursor-memo.enabled` and `cursor-memo.ttl`.
   - Note the residuals: Redis eviction of the stamp, a separate process with its own in-memory cache, and writes
     that bypass the API (another NGSI-LD client writing to the broker, a manual SQL change), which are detected
-    only through a positional shift at the boundary and otherwise bounded by `min(ttl, decision-ttl)`. Note that
-    a scan with a `fail-open` grant records nothing.
+    only through a positional shift at the boundary and otherwise bounded by `min(ttl, decision-ttl)`, a failed
+    stamp `put` on a write (detected by the writing instance's generation only), and the staleness bound of about
+    2 × `decision-ttl` (a scan may use a decision cached up to `decision-ttl` before it). Note that a scan with a
+    `fail-open` grant records nothing, and that replicas sharing Redis use each other's entries on the stamp
+    alone.
 - `TICKETS.md`:
   - AP-12 known deviation: lifted by AP-19 for sequential paging without an intervening governed write, and still
     present for a random deep offset and for the first deep page after any governed write in the cluster.
@@ -315,6 +372,7 @@ Update `doc/access-policies/`:
 - `AGENTS.md` (repo root): in the `access-policy/` line, mention `CursorMemo` (cache `cursor-memo`, declared in
   every `application-{in-memory,redis}.yaml`, main and test) and `PageRefill` resume.
 
-Acceptance: the docs agree with the code (property names, defaults, cache name, the `decision-ttl` cap), no
+Acceptance: the docs agree with the code (property names, defaults, cache name, the `decision-ttl` cap and the
+2 × `decision-ttl` staleness bound), no
 remaining text says that a sequential page past `max-scan` always answers `400`, and no text claims it never does
 (the governed-write reset is stated wherever sequential paging past `max-scan` is mentioned).
