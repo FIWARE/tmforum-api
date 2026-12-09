@@ -156,6 +156,23 @@ class AccessAuditPublisherTest {
 		assertEquals(RECORDS, written.size(), "A closed publisher must not accept records.");
 	}
 
+	@DisplayName("A record published after closing is counted as dropped, whether or not a worker ever ran.")
+	@ParameterizedTest(name = "worker started: {0}")
+	@ValueSource(booleans = {true, false})
+	void publishAfterCloseCountsDrop(boolean workerStarted) {
+		MeterRegistry registry = new SimpleMeterRegistry();
+		publisher = new AccessAuditPublisher(properties(true, DEFAULT_CAPACITY), written::add, registry);
+		if (workerStarted) {
+			publisher.publish(record(-1));
+		}
+		publisher.close();
+		records(RECORDS).forEach(publisher::publish);
+		assertEquals(RECORDS, publisher.droppedCount(), "Every record refused at shutdown must be counted.");
+		assertEquals(publisher.droppedCount(), counted(registry, AccessAuditPublisher.OUTCOME_DROPPED),
+				"Every shutdown drop must be counted in the metric.");
+		assertEquals(workerStarted ? 1 : 0, written.size(), "Only the record published before closing is written.");
+	}
+
 	private static double counted(MeterRegistry registry, String outcome) {
 		return registry.get(AccessAuditPublisher.AUDIT_RECORDS_METRIC)
 				.tag(AccessAuditPublisher.OUTCOME_TAG, outcome).counter().count();

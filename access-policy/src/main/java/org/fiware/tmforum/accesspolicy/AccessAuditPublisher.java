@@ -10,6 +10,7 @@ import jakarta.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -18,7 +19,7 @@ import java.util.function.LongConsumer;
 
 /**
  * Hands audit records to the {@link AccessAuditSink} on one daemon worker, so a decision never waits on the audit.
- * {@link #publish} never blocks: a full queue drops the record. Drops and sink failures are counted in
+ * {@link #publish} never blocks: a full queue, or a shutdown, drops the record. Drops and sink failures are counted in
  * {@value #AUDIT_RECORDS_METRIC} and warned about at most once per {@link #DROP_WARN_INTERVAL}.
  */
 @Slf4j
@@ -37,11 +38,12 @@ public class AccessAuditPublisher {
 	// bounds how long the idle worker takes to notice a shutdown
 	private static final Duration WORKER_POLL_INTERVAL = Duration.ofMillis(100);
 	private static final String DROPPED_LOG = "{} access audit records were dropped since the last warning, because "
-			+ "the queue of access-policy.audit.queue-capacity was full; the audit log misses them";
+			+ "the queue of access-policy.audit.queue-capacity was full or the publisher was shutting down; the audit "
+			+ "log misses them";
 	private static final String FAILED_LOG = "{} access audit records failed in the sink since the last warning, the "
 			+ "audit log misses them; last failure: {}";
-	private static final String UNDRAINED_LOG = "{} access audit records were still queued after {}, the audit log "
-			+ "misses them";
+	private static final String UNDRAINED_LOG = "{} access audit records were still queued at shutdown (drain timeout "
+			+ "{}), the audit log misses them";
 
 	private final AccessPolicyProperties properties;
 	private final AccessAuditSink sink;
@@ -56,6 +58,8 @@ public class AccessAuditPublisher {
 	private final Counter failedCounter;
 	private volatile Thread worker;
 	private volatile boolean stopping;
+	// set once close() no longer waits for the worker; a record queued after this is discarded by its publisher
+	private volatile boolean closed;
 
 	/** Takes the guard first, so an invalid queue capacity fails on its message. */
 	@Inject
@@ -80,14 +84,19 @@ public class AccessAuditPublisher {
 
 	/** Queues {@code record} for the sink and returns at once; does nothing while the audit is disabled. */
 	public void publish(AccessAuditRecord record) {
-		if (!isEnabled() || stopping) {
+		if (!isEnabled()) {
+			return;
+		}
+		if (stopping) {
+			drop(1);
 			return;
 		}
 		startWorker();
 		if (!queue.offer(record)) {
-			dropped.incrementAndGet();
-			increment(droppedCounter);
-			dropWarning.record(count -> log.warn(DROPPED_LOG, count));
+			drop(1);
+		} else if (closed) {
+			// raced with close(): no worker will take the record any more
+			drop(discardQueued());
 		}
 	}
 
@@ -99,17 +108,21 @@ public class AccessAuditPublisher {
 		synchronized (this) {
 			running = worker;
 		}
-		if (running == null) {
-			return;
+		if (running != null) {
+			try {
+				running.join(SHUTDOWN_DRAIN_TIMEOUT.toMillis());
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+			if (running.isAlive()) {
+				running.interrupt();
+			}
 		}
-		try {
-			running.join(SHUTDOWN_DRAIN_TIMEOUT.toMillis());
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
-		}
-		if (running.isAlive()) {
-			running.interrupt();
-			log.warn(UNDRAINED_LOG, queue.size(), SHUTDOWN_DRAIN_TIMEOUT);
+		closed = true;
+		int undrained = discardQueued();
+		if (undrained > 0) {
+			log.warn(UNDRAINED_LOG, undrained, SHUTDOWN_DRAIN_TIMEOUT);
+			drop(undrained);
 		}
 	}
 
@@ -156,13 +169,28 @@ public class AccessAuditPublisher {
 		}
 	}
 
+	private int discardQueued() {
+		return queue.drainTo(new ArrayList<>());
+	}
+
+	private void drop(int count) {
+		if (count == 0) {
+			return;
+		}
+		dropped.addAndGet(count);
+		if (droppedCounter != null) {
+			droppedCounter.increment(count);
+		}
+		dropWarning.record(count, total -> log.warn(DROPPED_LOG, total));
+	}
+
 	private void deliver(AccessAuditRecord record) {
 		try {
 			sink.write(record);
 		} catch (RuntimeException e) {
 			failed.incrementAndGet();
 			increment(failedCounter);
-			failWarning.record(count -> log.warn(FAILED_LOG, count, e.toString()));
+			failWarning.record(1, count -> log.warn(FAILED_LOG, count, e.toString()));
 		}
 	}
 
@@ -184,8 +212,8 @@ public class AccessAuditPublisher {
 		// so the first event warns at once
 		private final AtomicLong lastWarning = new AtomicLong(System.nanoTime() - DROP_WARN_INTERVAL.toNanos());
 
-		void record(LongConsumer warn) {
-			sinceLastWarning.incrementAndGet();
+		void record(long events, LongConsumer warn) {
+			sinceLastWarning.addAndGet(events);
 			long last = lastWarning.get();
 			long now = System.nanoTime();
 			if (now - last >= DROP_WARN_INTERVAL.toNanos() && lastWarning.compareAndSet(last, now)) {
