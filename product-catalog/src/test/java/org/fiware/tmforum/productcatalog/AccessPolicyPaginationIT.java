@@ -101,6 +101,7 @@ public class AccessPolicyPaginationIT extends AbstractApiIT {
 	private static final Pattern OFFSET_PARAM = Pattern.compile("[?&]offset=(\\d+)");
 	private static final String CATEGORY_PATH = "/category";
 	private static final String TYPE = "type";
+	private static final String CURSOR_MEMO_ENABLED_PROPERTY = AccessPolicyProperties.PREFIX + ".cursor-memo.enabled";
 
 	/** Keeps the lists clear of other tests' offerings. */
 	private static final String RUN_TAG = "ap12" + UUID.randomUUID().toString().replace("-", "");
@@ -117,8 +118,11 @@ public class AccessPolicyPaginationIT extends AbstractApiIT {
 	@Parameter
 	PaginationCase paginationCase;
 
-	/** One {@code access-policy.total-count} configuration under test. */
-	record PaginationCase(TotalCount totalCount, int maxScan) {
+	/**
+	 * One {@code access-policy.total-count} configuration under test. {@code cursorMemo} is off only where a test pages
+	 * sequentially up to the budget and expects the next page to fail, which a memo hit would serve.
+	 */
+	record PaginationCase(TotalCount totalCount, int maxScan, boolean cursorMemo) {
 
 		/** {@code exact} with a budget below the fixture, so every total degrades to none. */
 		boolean degraded() {
@@ -139,10 +143,10 @@ public class AccessPolicyPaginationIT extends AbstractApiIT {
 
 	static Stream<PaginationCase> paginationCases() {
 		return Stream.of(
-				new PaginationCase(TotalCount.EXACT, AccessPolicyProperties.DEFAULT_MAX_SCAN),
-				new PaginationCase(TotalCount.EXACT, DEGRADED_MAX_SCAN),
-				new PaginationCase(TotalCount.OMIT, AccessPolicyProperties.DEFAULT_MAX_SCAN),
-				new PaginationCase(TotalCount.UPSTREAM, AccessPolicyProperties.DEFAULT_MAX_SCAN));
+				new PaginationCase(TotalCount.EXACT, AccessPolicyProperties.DEFAULT_MAX_SCAN, true),
+				new PaginationCase(TotalCount.EXACT, DEGRADED_MAX_SCAN, false),
+				new PaginationCase(TotalCount.OMIT, AccessPolicyProperties.DEFAULT_MAX_SCAN, true),
+				new PaginationCase(TotalCount.UPSTREAM, AccessPolicyProperties.DEFAULT_MAX_SCAN, true));
 	}
 
 	public AccessPolicyPaginationIT() {
@@ -169,6 +173,7 @@ public class AccessPolicyPaginationIT extends AbstractApiIT {
 		properties.put(AccessPolicyProperties.ENABLED_PROPERTY, String.valueOf(true));
 		properties.put(AccessPolicyProperties.PREFIX + ".total-count", paginationCase.totalCount().name());
 		properties.put(AccessPolicyProperties.PREFIX + ".max-scan", String.valueOf(paginationCase.maxScan()));
+		properties.put(CURSOR_MEMO_ENABLED_PROPERTY, String.valueOf(paginationCase.cursorMemo()));
 		// micronaut.environments (cache, storage) comes from the failsafe argLine, as for every @MicronautTest
 		context = new FirstMatchConfigContextBuilder()
 				.packages(PACKAGE)
