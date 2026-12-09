@@ -752,7 +752,8 @@ caller sees it**, or say nothing at all — never something unverified.
   and `206`.
 * Past `max-scan`, `X-Total-Count` and `last` are omitted and the status is `200`. Paging still works for
   pages that start within `max-scan` storage entities, and past them by sequential paging through the cursor
-  memo while no governed entity is written; a random deep page, or the first deep page after a governed write,
+  memo while no governed entity is written; a random deep page, the first deep page after a governed write, or a
+  deep page requested more than `min(cursor-memo.ttl, decision-ttl)` after the walk's last scan from offset 0
   answers `400` ([AP-12 known deviation](#ap-12-known-deviation)). An IT that pages a collection larger than
   `max-scan` sets `max-scan` above its fixture, or asserts the `400` past it with
   `access-policy.cursor-memo.enabled=false`.
@@ -993,7 +994,8 @@ from offset zero.
 filtered offset begins, populated as a client pages forward; short TTL, size-bounded. A deep random
 `offset` without a memo entry stays the expensive case and stays bounded by `max-scan`.
 For sequential paging, the memo lifts the [AP-12 known deviation](#ap-12-known-deviation), the `400` for
-a page that starts past about `max-scan` storage entities, as long as no governed entity is written.
+a page that starts past about `max-scan` storage entities, as long as no governed entity is written and the
+walk is served within `min(cursor-memo.ttl, decision-ttl)` of its last scan from offset 0.
 
 **Acceptance criteria.** Paging a 10 000-entity filtered collection front to back issues a bounded,
 asserted number of delegate calls; a stale memo entry produces a correct page, never a wrong one — the
