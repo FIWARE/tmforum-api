@@ -168,6 +168,11 @@ either.
 - `observe` mode and the `limit == null` path never use the memo.
 - `total-count: exact` keeps its rule `upstream <= max-scan`. On resume, total = F + collected + admittedBeyond.
 - A deep random `offset` without an entry takes today's path and stays bounded by `max-scan`.
+- Because `cursor-memo.enabled` defaults to `true`, an existing test that pages sequentially up to the `max-scan`
+  edge and expects `400` on the next sequential page now gets a memo hit and `200`. Such a test checks the AP-12
+  bound, not the memo, so it turns the memo off (`access-policy.cursor-memo.enabled=false`) rather than changing its
+  expectation. The known case is the degraded case of `AccessPolicyPaginationIT` (Step 4); Steps 3 and 4 check the
+  unit tests and ITs for others.
 
 **Configuration** (`access-policy.cursor-memo.*`, nested `@ConfigurationProperties("cursor-memo")` in
 `AccessPolicyProperties`):
@@ -408,10 +413,21 @@ Acceptance: `mvn test -pl access-policy` is green, including the ArchUnit tests 
   NGSI-LD backends, with `BrokerOnly` / `StorageTags`, because PostgreSQL has no broker requests to count.
 - Make sure the new IT does not break the following IT classes: shared fixtures are removed by the next class's
   cleanup, as in `AccessPolicyScanBudgetIT`.
+- Adapt `AccessPolicyPaginationIT`. In its degraded case (`TotalCount.EXACT`, `DEGRADED_MAX_SCAN` 50),
+  `pagesWithinTheBudgetFillAndThenFail` pages sequentially with full pages, each of which records an entry, and its
+  final `pastTheBudget` request is the next sequential offset, so with the memo on it hits and answers `200`
+  instead of the asserted `400` (limits 1, 5 and 7; the memo key ignores `limit`, so test order does not help).
+  Add a `cursorMemo` component to `PaginationCase`, `false` for the degraded case and `true` for the other three,
+  and put it under `access-policy.cursor-memo.enabled` in `start`'s properties. The degraded case keeps testing
+  the AP-12 bound unchanged, and the three other cases, which page within the budget, keep their assertions and
+  now also run with the memo on. `AccessPolicyScanBudgetIT` needs no change: its only sequential request is offset 0,
+  which records an entry for F = 5 at most, never for its `DEEP_OFFSET` 15, and its exact-fixture request uses its
+  own tag (another memo key).
 
 Acceptance: `mvn integration-test -pl product-catalog -Dit.test=AccessPolicyCursorMemoIT -DskipTests` is green on
 `orion-ld`, and also with `-Dcache=redis` (to cover entry serialisation) and `-Dbroker=postgresql`.
-`AccessPolicyPaginationIT` and `AccessPolicyScanBudgetIT` stay green.
+`AccessPolicyPaginationIT` (with the memo off in its degraded case only) and `AccessPolicyScanBudgetIT` (unchanged)
+stay green.
 
 ### Step 5: Documentation
 Update `doc/access-policies/`:
