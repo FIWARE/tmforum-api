@@ -689,7 +689,8 @@ not walked: the chain is offering → specification → service specifications.
 <a id="ap-12-known-deviation"></a>**Known deviation.** A page that starts past about `max-scan` storage
 entities answers `400` (`ScanBudgetExhaustedException`), even when everything is permitted, unless the
 cursor memo resumes it. [AP-19](#ap-19--the-cursor-memo) lifts the deviation for sequential paging from offset 0
-without an intervening governed write that finishes within the entry lifetime. It is still present for a random
+that sees no governed write and serves every memoised page within `min(cursor-memo.ttl, decision-ttl)` of its
+last scan from offset 0. It is still present for a random
 deep `offset`, for the first deep page after any governed write anywhere in the cluster, and for a deep page
 requested more than `min(cursor-memo.ttl, decision-ttl)` after the walk's last scan from offset 0; in each case
 the client recovers by paging again from offset 0. A match set that ends exactly at the budget is not affected: a one-entity
@@ -1010,9 +1011,9 @@ answer.
   `min(cursor-memo.ttl, decision-ttl, token exp)` from the walk origin `prefixSince`, carried over by every
   chained entry. Another replica's entry is accepted on the stamp alone. A scan with a `PDP_FAILURE` decision
   records nothing.
-* `PageRefill` resumes from S-1 with `max-scan` reads past the boundary, inside `max-window`, and reports
+* `PageRefill` resumes from S-1 with `max-scan` reads past the boundary, the boundary inside a first window capped at `max(max-window, limit)`, and reports
   `max-scan` (never the absolute index) in `ScanBudgetExhaustedException`. A stale entry is removed and the list
-  rescans from 0, so one request reads at most `max-window + max-scan` entities plus the probe.
+  rescans from 0, so one request reads at most `max(max-window, limit) + max-scan` entities plus the probe.
 * `PolicyEnforcingEntityRepository` uses it for enforced lists with a `limit` while `cursor-memo.enabled`
   (default `true`, read per call). A resumed page audits only what it decides after the boundary.
 * `access-policy.cursor-memo.enabled` and `access-policy.cursor-memo.ttl` (default `60s`, must be positive) in

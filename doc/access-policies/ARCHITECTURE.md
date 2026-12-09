@@ -657,9 +657,10 @@ still answers `400`. **Any governed write anywhere in the cluster** makes every 
 deep sequential page falls back to the `max-scan` bound and answers `400` until the client restarts from
 offset 0, which rebuilds the entries; on an active catalog that is the common case. Running out of the
 entry lifetime has the same effect: a scripted walk meets it, a slow human walk may not. A resumed scan
-gets `max-scan` reads past the boundary; the boundary counts against the budget and is inside
-`max-window`. A stale resume costs one window of at most `max-window` reads before the rescan from 0, so
-one request reads at most `max-window + max-scan` entities plus the probe. The `WARN` log of a `400`
+gets `max-scan` reads past the boundary; the boundary counts against the budget and is part of the first
+window, which is capped at `max(max-window, limit)`. A stale resume costs that one window before the rescan
+from 0, so one request reads at most `max(max-window, limit) + max-scan` entities plus the probe (with
+`limit <= max-window`, the normal case, `max-window + max-scan`). The `WARN` log of a `400`
 always names `max-scan` as the budget, never the absolute storage index a resumed scan stops at.
 
 Whether a request fails tells whether its match set, hidden entities included, exceeds `max-scan`: the
