@@ -30,7 +30,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -98,8 +99,12 @@ public class AccessPolicyCursorMemoIT extends AbstractApiIT implements TestPrope
 	private static final String LATE_NAME = "ap19-memo-late";
 	private static final String ID = "id";
 	private static final String POLICY_UID = "odrl:uid";
-	private static final String ENTITIES_PATH_SUFFIX = "/entities";
+	// a target makes the policy resource-side, so the decision cache keys each listed offering on its own
+	private static final String POLICY_TARGET = "target";
+	private static final String FIXTURE_TARGET = "urn:ngsi-ld:product-offering:ap-19-memo";
+	private static final String ENTITIES_LIST_PATH = ".*/entities/?";
 	private static final String OFFERING_TYPE_PARAMETER = "type=" + ProductOffering.TYPE_PRODUCT_OFFERING;
+	private static final String QUERY_START = "?";
 	private static final String QUERY_SEPARATOR = "&";
 
 	// alphanumeric, so it needs no encoding in the filter
@@ -187,11 +192,13 @@ public class AccessPolicyCursorMemoIT extends AbstractApiIT implements TestPrope
 
 			assertFullPage(list(page * LIMIT), page);
 
-			long listRequests = brokerRequestRecorder.requests().stream()
-					.filter(AccessPolicyCursorMemoIT::isOfferingListRequest)
-					.count();
+			List<String> requests = brokerRequestRecorder.requests().stream()
+					.map(uri -> URLDecoder.decode(uri.toString(), StandardCharsets.UTF_8))
+					.toList();
+			long listRequests = requests.stream().filter(AccessPolicyCursorMemoIT::isOfferingListRequest).count();
 			assertTrue(listRequests >= 1 && listRequests <= MAX_LIST_REQUESTS_PER_PAGE,
-					"Page " + page + " must cost about one window, but listed offerings " + listRequests + " times.");
+					"Page " + page + " must cost about one window, but listed offerings " + listRequests + " times: "
+							+ requests);
 		}
 	}
 
@@ -251,7 +258,7 @@ public class AccessPolicyCursorMemoIT extends AbstractApiIT implements TestPrope
 			AccessPolicyTestSupport.createOffering(httpClient, jsonMapper, String.format(NAME_FORMAT, i),
 					request -> request.bearerAuth(TOKEN_A), offering -> {
 						offering.put(DESCRIPTION, tag);
-						offering.putArray(PRODUCT_OFFERING_TERM).add(uc1Term());
+						offering.putArray(PRODUCT_OFFERING_TERM).add(targetedUc1Term());
 						return offering;
 					});
 		}
@@ -271,6 +278,12 @@ public class AccessPolicyCursorMemoIT extends AbstractApiIT implements TestPrope
 		// B has no (uid, identity) rule, so the stub denies every other offering by default
 		permitted.forEach(id -> support.pdp().permitEntity(UC1_ACCESS_POLICY_UID, id, IDENTITY_B));
 		return permitted;
+	}
+
+	private static ObjectNode targetedUc1Term() {
+		ObjectNode term = uc1Term();
+		((ObjectNode) term.get(ProductOfferingPolicyCarrier.ACCESS_POLICY)).put(POLICY_TARGET, FIXTURE_TARGET);
+		return term;
 	}
 
 	/** A governed write under the open policy: B may read it wherever the backend lists it. */
@@ -329,10 +342,12 @@ public class AccessPolicyCursorMemoIT extends AbstractApiIT implements TestPrope
 	}
 
 	/** A broker list of offerings; the policy resolver's container-index scans list other types. */
-	private static boolean isOfferingListRequest(URI request) {
-		String query = request.getRawQuery();
-		return request.getPath().endsWith(ENTITIES_PATH_SUFFIX) && query != null
-				&& Arrays.asList(query.split(QUERY_SEPARATOR)).contains(OFFERING_TYPE_PARAMETER);
+	private static boolean isOfferingListRequest(String request) {
+		int queryStart = request.indexOf(QUERY_START);
+		// the client sends the list path with a trailing slash
+		return queryStart >= 0 && request.substring(0, queryStart).matches(ENTITIES_LIST_PATH)
+				&& Arrays.asList(request.substring(queryStart + 1).split(QUERY_SEPARATOR))
+				.contains(OFFERING_TYPE_PARAMETER);
 	}
 
 	private String filter() {
