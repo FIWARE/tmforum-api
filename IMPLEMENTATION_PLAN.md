@@ -43,9 +43,17 @@ produces the same records as `enforce`, that a bad sink is harmless, and that li
     `otel.instrumentation.logback-appender.experimental.capture-key-value-pair-attributes=true`. The docs say so.
 - **Toggling at runtime.** `audit.enabled` and `audit.list-detail` are read on every call, as `mode` already is, so
   ITs can toggle them on the properties bean. `audit.queue-capacity` is read once, at bean creation.
-- **Observe `INFO` lines.** The existing `OBSERVED_DENIAL` and `OBSERVED_CONTRACT_DENIAL` lines are logged only while
-  `audit.enabled` is `false`. With the audit on they would duplicate its records. `ARCHITECTURE.md` § Audit already
-  calls them the stopgap until the audit lands.
+- **Observe `INFO` lines.** An `OBSERVED_DENIAL` or `OBSERVED_CONTRACT_DENIAL` line is suppressed only when a
+  per-entity audit record is published for that same decision, because only then would it duplicate the record.
+  `ARCHITECTURE.md` § Audit already calls these lines the stopgap until the audit lands.
+  - The get gate, the reference gate and the contract check always publish a record, so with the audit on their
+    line is dropped.
+  - A list publishes a per-entity record only under `list-detail: denied|all`. Under the default `summary` the
+    observe line of each listed would-be denial stays, so the denied ids remain findable. To get those ids as audit
+    records, set `list-detail: denied`.
+- **Metrics.** Dropped and failed audit records are counted in Micrometer, following `CompositionCache`'s
+  `@Nullable MeterRegistry` pattern. The metric is `tmforum.access-policy.audit.records` with tag
+  `outcome=dropped|failed`. An operator can alert on it when the audit has to be complete.
 
 ## Steps
 
@@ -58,15 +66,25 @@ Add the building blocks in `access-policy/src/main/java/org/fiware/tmforum/acces
   - `Decision`: `timestamp` (`Instant`), `permitted` (boolean), `reason` (`AccessAuditReason`), `detail` (nullable,
     filled per the "No secrets" rule), `policyUid` (nullable), `scope` (`PolicyScope.value()`: `catalog` or
     `contract.negotiation`), `resourceType`, `resourceId` (nullable when the id is unusable), `subject` (identity or
-    `anonymous`), `method`, `path`, `requestId`. The last three are null when no request exists, as for a contract
-    check outside a request.
+    `anonymous`), `method`, `path`, `requestId`, `writtenType`, `writtenId`. `method`, `path` and `requestId` are
+    null when no request exists, as for a contract check outside a request.
+    - `writtenType`/`writtenId` name the order or quote being written. They are filled only on
+      `contract.negotiation` records and are null otherwise. `resourceType`/`resourceId` remain the offering whose
+      policy was evaluated.
+    - On a `contract.negotiation` record with reason `ENTITY_UNRENDERABLE`, the entity that could not be rendered is
+      the written one (`renderer.renderTmf(tmfResource)`), not the offering. The `detail` text says so, and the docs
+      state it.
   - `ListSummary`: `timestamp`, `scope`, `resourceTypes`, `subject`, `method`, `path`, `requestId`, `decided`,
-    `permitted`, `denied`, `deniedByReason` (`Map<AccessAuditReason, Long>`), `deniedByPolicy` (`Map<String, Long>`,
-    capped at a named constant `MAX_SUMMARY_POLICIES = 10` distinct uids), `policiesTruncated` (boolean) and `outcome`
-    (`COMPLETED | FAILED | CANCELLED`).
+    `permitted`, `denied`, `undecided`, `deniedByReason` (`Map<AccessAuditReason, Long>`), `deniedByPolicy`
+    (`Map<String, Long>`, capped at a named constant `MAX_SUMMARY_POLICIES = 10` distinct uids), `policiesTruncated`
+    (boolean) and `outcome` (`COMPLETED | FAILED | CANCELLED`).
+    - `undecided` counts the returned items that no decision was made for. It is only non-zero in `observe`, where
+      `observed(...)` decides at most `max-scan` items of the page and skips the page entirely when there is no
+      list slot (`ListCapacityExceededException`). An observe impact count is complete only when `undecided == 0`.
   - The decision record gets a static factory taking `(AccessDecision, PolicyScope, String type, URI id, Subject,
-    HttpRequest<?> request /* nullable */)`. It applies the detail rule and calls `AccessAuditRequestId`, so the
-    redaction logic lives in exactly one place.
+    HttpRequest<?> request /* nullable */)`, plus an overload that adds `writtenType`/`writtenId` for the contract
+    check. It applies the detail rule and calls `AccessAuditRequestId`, so the redaction logic lives in exactly one
+    place.
 - `AccessAuditRequestId`: `static String of(HttpRequest<?>)` implements the resolution order above. It caches the
   result under a request attribute named after the class, synchronizing on the request as
   `PolicyEnforcingReferenceReadRepository.overBudget` does. Header names, the pattern, the maximum length and the
@@ -88,6 +106,10 @@ Add the building blocks in `access-policy/src/main/java/org/fiware/tmforum/acces
   - The worker catches every `RuntimeException` from the sink and counts it, with a `WARN` rate-limited the same way,
     then carries on with the next record.
   - `@PreDestroy` stops the worker after draining for at most `SHUTDOWN_DRAIN_TIMEOUT`.
+  - It takes a `@Nullable MeterRegistry`, as `CompositionCache` does. Each drop and each sink failure increments
+    `Counter.builder(AUDIT_RECORDS_METRIC).tag(OUTCOME_TAG, "dropped"|"failed")`, with
+    `AUDIT_RECORDS_METRIC = "tmforum.access-policy.audit.records"` and the tag values as public constants. Without a
+    registry, only the internal counters move.
   - The class exposes `droppedCount()` and `failedCount()` (package-private) for tests.
 
 **Configuration:**
@@ -109,7 +131,8 @@ Add the building blocks in `access-policy/src/main/java/org/fiware/tmforum/acces
   - no field contains the token, a claim value or the fingerprint (build a `Subject` with `TestTokens` or
     `Subject.of`);
   - an anonymous subject renders as `anonymous`;
-  - the path carries no query string.
+  - the path carries no query string;
+  - `writtenType`/`writtenId` are set only through the contract overload.
 - `AccessAuditRequestIdTest`, `@MethodSource` cases:
   - a valid `X-Request-ID` is used;
   - an `X-Request-ID` with CR/LF, spaces or more than 128 characters falls through;
@@ -123,6 +146,8 @@ Add the building blocks in `access-policy/src/main/java/org/fiware/tmforum/acces
   - a sink blocked on a latch with capacity 1: N publishes return within a small bound and `droppedCount() == N - 1`
     (the record held by the worker is not counted);
   - a throwing sink: later records are still delivered and `failedCount()` counts the failures;
+  - with a `SimpleMeterRegistry`, the `dropped` and `failed` counters match `droppedCount()`/`failedCount()`. With a
+    null registry, nothing fails;
   - `@PreDestroy` drains the queue.
 - `LoggingAccessAuditSinkTest`: attach a logback `ListAppender` to the audit logger, as in `AccessPolicyCompositionIT`.
   Assert the key-value pairs of both record kinds, and that neither the message nor any pair contains the token.
@@ -139,8 +164,10 @@ Wire the publisher into every single-entity decision point. Lists stay unaudited
 - In `gated(request, id, entityClass, failOnOutage)`, publish
   `AccessAuditRecord.decision(decision, PolicyScope.CATALOG, type, id, subject, request)` for every decision, permit
   or deny. It must run before `failOnPdpOutage` and `admits`, so an enforced outage still leaves its record.
-- Make `admits(...)` log `OBSERVED_DENIAL` only when `!properties.getAudit().isEnabled()`. It keeps its
-  enforce/observe semantics and does not publish, because the list path in Step 3 must aggregate instead.
+- `admits(...)` gains a boolean `audited` parameter: whether a per-entity record was published for this decision.
+  It logs `OBSERVED_DENIAL` only when `audited` is false. `gated` passes `properties.getAudit().isEnabled()`. Until
+  Step 3, the list path passes `false`. `admits` keeps its enforce/observe semantics and does not publish, because
+  the list path in Step 3 must aggregate instead.
 - Add a package-private `audit(HttpRequest<?> request, AccessDecision decision, String type, URI id, Subject subject)`
   that the reference gate calls.
 
@@ -153,9 +180,10 @@ through `gated`.
 - In `enforce(decision, id, resourceType, resourceId, subject)`, publish a `CONTRACT_NEGOTIATION` record for every
   decision, permit or deny, before the observe/throw branch. Pass the request captured in `contractCheckFor`, which
   may be empty.
-- The resource of the record is the referenced offering (`id`, type from `PolicyEnforcingEntityRepository.resourceType`).
-  The order or quote being written is identified by `method`/`path`.
-- Log `OBSERVED_CONTRACT_DENIAL` only while the audit is off.
+- The record's resource is the referenced offering (`id`, type from `PolicyEnforcingEntityRepository.resourceType`).
+  The written order or quote goes into `writtenType`/`writtenId` (the `resourceType`/`resourceId` that `enforce`
+  already receives). For `ENTITY_UNRENDERABLE`, the detail names the written resource as the unrenderable one.
+- Log `OBSERVED_CONTRACT_DENIAL` only while the audit is off, because a record is always published here.
 - The catalog read the check makes through `gatedOrUnavailable` is already audited as a `catalog` record.
 
 **Tests:**
@@ -168,7 +196,9 @@ through `gated`.
     `enforce`;
   - the enforced `PolicyDecisionPointUnavailableException` and `ContractPolicyDeniedException` still occur, with their
     record already published;
-  - the observe `INFO` line appears only with the audit off.
+  - the observe `INFO` line appears only with the audit off;
+  - a contract record carries the written order's type and id in `writtenType`/`writtenId`. An unrenderable order
+    yields `ENTITY_UNRENDERABLE` with a detail naming the written resource.
 - Ungoverned classes and reads outside a request publish nothing.
 
 **Acceptance:** `mvn test -pl access-policy` passes, and with `audit.enabled` false the behaviour and the logs are
@@ -188,7 +218,11 @@ Audit `findEntities` / `findEntitiesPolymorphic` without one record per scanned 
   - on a deny, increments `deniedByReason`, and `deniedByPolicy` for a non-null uid, until `MAX_SUMMARY_POLICIES`
     distinct uids are held. Past that it only sets `policiesTruncated`;
   - publishes a per-entity `Decision` record when `audit.list-detail` (read per call) is `ALL`, or is `DENIED` and the
-    decision denies.
+    decision denies;
+  - returns whether it published a per-entity record. `admit` passes that as `admits(..., audited)`, so the observe
+    `OBSERVED_DENIAL` line of a listed entity is suppressed only when that entity got its own record. Under the
+    default `summary`, the line stays.
+- `undecided(long count)` adds to the `undecided` counter.
 - `publishSummary(outcome)` publishes one `ListSummary` exactly once, guarded by an `AtomicBoolean`.
 
 **Wiring in `PolicyEnforcingEntityRepository`:**
@@ -200,6 +234,11 @@ Audit `findEntities` / `findEntitiesPolymorphic` without one record per scanned 
   - `FAILED` in `doOnError`, covering a `503` outage, a `400` scan-budget error and `ListCapacityExceededException`;
   - `CANCELLED` in `doOnCancel`.
 - The summary is emitted in both modes. In `observe` it covers the one page `observed(...)` decided.
+  `observed(...)` gets the `ListAudit` and reports items it does not decide as `undecided`:
+  - `items.size() - decided` past `max-scan`, where `OBSERVE_PARTIAL_LOG` is logged;
+  - all `items.size()` when `ListCapacityExceededException` is swallowed, where `OBSERVE_UNDECIDED_LOG` is logged.
+
+  The outcome stays `COMPLETED`, because the response did complete, and `undecided` explains the gap.
 - No summary is published when the audit is off, when there is no request, or when the type is ungoverned. Those
   paths already return before `list`.
 
@@ -213,7 +252,11 @@ Audit `findEntities` / `findEntitiesPolymorphic` without one record per scanned 
   - a refilled list over a stub adapter of N entities with K denied emits exactly one summary, with
     `decided`/`denied`/`deniedByPolicy` matching the scan, and 0, K or `decided` per-entity records;
   - an enforced PDP outage emits a `FAILED` summary;
-  - an unpaged list (`limit == null`) gives identical records in `observe` and `enforce`.
+  - an unpaged list (`limit == null`) gives identical records in `observe` and `enforce`;
+  - in `observe`, a page longer than `max-scan` gives `undecided == items - max-scan`. With the list slots exhausted
+    (capacity 0, or a held slot), the summary is `COMPLETED` with `decided == 0` and `undecided == items`;
+  - parameterized over `ListDetail` with the audit on and off, in `observe`: the `OBSERVED_DENIAL` line of a listed
+    denial appears exactly when no per-entity record was published for it (audit off, or `summary`).
 
 **Acceptance:** `mvn test -pl access-policy` passes, and with the default `summary` setting a list of any size
 publishes exactly one record.
@@ -263,11 +306,17 @@ publishes exactly one record.
 
 **Docs** (`doc/access-policies/`):
 - `ARCHITECTURE.md` § Audit: the record fields, the reason mapping, the summary vs per-entity volume control, the
-  request-id resolution, the redaction rules, the logger name and the OTEL agent setting.
+  request-id resolution, the redaction rules, the logger name and the OTEL agent setting. It also covers:
+  - `writtenType`/`writtenId` on contract records, and what `ENTITY_UNRENDERABLE` means there;
+  - `undecided` on the summary;
+  - the `tmforum.access-policy.audit.records{outcome=dropped|failed}` metric;
+  - that finding which listed entity was hidden needs `list-detail: denied`. Under `summary` only the observe
+    `INFO` line names it.
 - `ARCHITECTURE.md` § Configuration YAML: `audit.list-detail` and `audit.queue-capacity`, with comments.
 - `ARCHITECTURE.md` module tree: add `AccessAuditRecord`, `AccessAuditSink`, `LoggingAccessAuditSink`, `ListAudit` and
   `AccessAuditRequestId`.
-- Note in UC-11 / TICKETS that the observe `INFO` lines are now logged only while the audit is off.
+- Note in UC-11 and TICKETS that an observe `INFO` line is suppressed only when a per-entity record replaces it.
+  UC-11's "one audit record per denied entity" flow on a list needs `list-detail: denied`.
 
 **`AGENTS.md`:** extend the `access-policy/` entry with one line: the audit publisher and sink, `audit.*` keys, and
 summary-per-list.
