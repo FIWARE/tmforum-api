@@ -687,8 +687,13 @@ not walked: the chain is offering → specification → service specifications.
 `AccessPolicyScanBudgetIT` for the budget.
 
 <a id="ap-12-known-deviation"></a>**Known deviation.** A page that starts past about `max-scan` storage
-entities answers `400` (`ScanBudgetExhaustedException`), even when everything is permitted, until
-[AP-19](#ap-19--the-cursor-memo). A match set that ends exactly at the budget is not affected: a one-entity
+entities answers `400` (`ScanBudgetExhaustedException`), even when everything is permitted, unless the
+cursor memo resumes it. [AP-19](#ap-19--the-cursor-memo) lifts the deviation for sequential paging from offset 0
+that sees no governed write and serves every memoised page within `min(cursor-memo.ttl, decision-ttl)` of its
+last scan from offset 0. It is still present for a random
+deep `offset`, for the first deep page after any governed write anywhere in the cluster, and for a deep page
+requested more than `min(cursor-memo.ttl, decision-ttl)` after the walk's last scan from offset 0; in each case
+the client recovers by paging again from offset 0. A match set that ends exactly at the budget is not affected: a one-entity
 probe detects the end and answers `200`. The budget does not grow with the client's `limit`: a `limit` above
 `max-scan` is served only when the match set ends within it.
 
@@ -711,8 +716,10 @@ entity with that attribute exists, the existence a `404` hides. A caller who can
 pad any smaller collection the same way. The probe is cheaper with a lower `max-scan`; response timing carries
 a weaker form of the same signal. The `400` body does not name the budget (only the `WARN` log does), so it
 has to be calibrated. This is still strictly less than the lists leaked before AP-12. It is an accepted risk
-that the maintainer has to confirm, until [AP-19](#ap-19--the-cursor-memo) and
-[AP-20](#ap-20--predicate-push-down) reduce it.
+that the maintainer has to confirm, until [AP-20](#ap-20--predicate-push-down) reduces it.
+[AP-19](#ap-19--the-cursor-memo) does not close it: on a resumed page the `400` tells whether the matches after
+the last memoised boundary exceed `max-scan` rather than the whole match set, and the `exact` header rule is
+unchanged.
 
 ---
 
@@ -744,9 +751,12 @@ caller sees it**, or say nothing at all — never something unverified.
 * `exact` over 100 offerings with 40 hidden yields `X-Total-Count: 60`, a `last` link inside the 60
   and `206`.
 * Past `max-scan`, `X-Total-Count` and `last` are omitted and the status is `200`. Paging still works for
-  pages that start within `max-scan` storage entities; a deeper page answers `400`
-  ([AP-12 known deviation](#ap-12-known-deviation)) until AP-19. An IT that pages a collection larger than
-  `max-scan` sets `max-scan` above its fixture, or asserts the `400` past it.
+  pages that start within `max-scan` storage entities, and past them by sequential paging through the cursor
+  memo while no governed entity is written; a random deep page, the first deep page after a governed write, or a
+  deep page requested more than `min(cursor-memo.ttl, decision-ttl)` after the walk's last scan from offset 0
+  answers `400` ([AP-12 known deviation](#ap-12-known-deviation)). An IT that pages a collection larger than
+  `max-scan` sets `max-scan` above its fixture, or asserts the `400` past it with
+  `access-policy.cursor-memo.enabled=false`.
 * The headers and status are asserted, not only the body — a test that checks the array and not the
   `Link` header passes while the feature is broken.
 
@@ -984,14 +994,56 @@ from offset zero.
 filtered offset begins, populated as a client pages forward; short TTL, size-bounded. A deep random
 `offset` without a memo entry stays the expensive case and stays bounded by `max-scan`.
 For sequential paging, the memo lifts the [AP-12 known deviation](#ap-12-known-deviation), the `400` for
-a page that starts past about `max-scan` storage entities.
+a page that starts past about `max-scan` storage entities, as long as no governed entity is written and the
+walk is served within `min(cursor-memo.ttl, decision-ttl)` of its last scan from offset 0.
 
 **Acceptance criteria.** Paging a 10 000-entity filtered collection front to back issues a bounded,
 asserted number of delegate calls; a stale memo entry produces a correct page, never a wrong one — the
 memo is an optimisation and must be verifiable, so a wrong entry costs a rescan rather than a wrong
 answer.
 
-**Tests.** `CursorMemoTest`, and a paging IT that asserts the call count.
+**Shipped.** Design in [ARCHITECTURE.md, *Cursor memo*](./ARCHITECTURE.md#cursor-memo).
+* `CursorMemo` (`@Context`, cache `cursor-memo`, declared next to `decisions` in every
+  `application-{in-memory,redis}.yaml`, main and test; a missing cache fails the startup). Entries
+  `(storageOffset, boundaryId, instance, generation, stamp, prefixSince, validUntil)` under a SHA-256 of the
+  subject (identity, credential fingerprint), the list kind, types, `ids` and the `EntityQuery` (filter and sort,
+  `QueryKeyEncoding`), plus the filtered offset. Never errors: a failing cache is a miss.
+* Evidence: the boundary id at S-1 and its re-decision on resume; a local generation and a shared stamp, both
+  moved by any governed write (`additional-governed-types` included) through `entityChanged`; `validUntil` at
+  `min(cursor-memo.ttl, decision-ttl, token exp)` from the walk origin `prefixSince`, carried over by every
+  chained entry. Another replica's entry is accepted on the stamp alone. A scan with a `PDP_FAILURE` decision
+  records nothing.
+* `PageRefill` resumes from S-1 with `max-scan` reads past the boundary, the boundary inside a first window capped at `max(max-window, limit)`, and reports
+  `max-scan` (never the absolute index) in `ScanBudgetExhaustedException`. A stale entry is removed and the list
+  rescans from 0, so one request reads at most `max(max-window, limit) + max-scan` entities plus the probe.
+* `PolicyEnforcingEntityRepository` uses it for enforced lists with a `limit` while `cursor-memo.enabled`
+  (default `true`, read per call). A resumed page audits only what it decides after the boundary.
+* `access-policy.cursor-memo.enabled` and `access-policy.cursor-memo.ttl` (default `60s`, must be positive) in
+  `AccessPolicyProperties` and the guard's typed keys.
+
+**Limits.** Any governed write anywhere in the cluster makes every entry stale, so the next deep sequential page
+answers `400` until the client restarts from offset 0; on an active catalog that is the common case. Memoised
+pages past the `max-scan` reach must be served within `min(ttl, decision-ttl)` (default 60 s) of the last scan
+from offset 0. A memoised prefix can rest on a decision up to about 2 × `decision-ttl` old. The count oracles of
+the [AP-12 residual risk](#ap-12--page-refill-for-findentities) remain, shifted to the matches after the last
+memoised boundary. Residuals (stamp eviction, failed stamp `put`, writes bypassing the API) are listed in
+ARCHITECTURE.md.
+
+**Tests.**
+* `CursorMemoTest`: hits, misses, F = 0, expiry at each bound of `validUntil`, chained expiry from the walk
+  origin, generation and stamp staleness (local, other process, other instance, absent stamp), key separation
+  per part and for look-alike queries, failing and missing cache, Redis serialisation of the entry; a nested
+  decorator walk asserting one delegate call per page, the stop past `max-scan` without the memo, and the reset
+  after a governed write.
+* `PageRefillTest`: resumed pages equal fresh pages over hiding patterns, limits, factors and `total-count`
+  modes; a stale resume fails before any admit; the resumed budget and its reported `max-scan`; the window cap.
+* `PolicyEnforcingEntityRepositoryTest`: one delegate call per sequential page for both list kinds, stale entries
+  rescanning to the unmemoised page, `observe`/unpaged/disabled lists untouched, per-subject keys, direct
+  governed writes, chained expiry, fail-open grants never memoised, and the resumed page's audit.
+* `AccessPolicyCursorMemoIT` (product-catalog): sequential pages past the budget are served at
+  about one window each, a deep offset off the walk grid and a disabled memo answer `400`, and a governed write
+  within or past the `max-scan` reach rescans or resets the walk. `AccessPolicyPaginationIT`'s degraded case
+  turns the memo off, since it pins the AP-12 bound.
 
 ---
 

@@ -340,6 +340,10 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
                                               Source source); Source POLICY | PDP_FAILURE | UNREADABLE_POLICY |
                                               ENTITY_UNRENDERABLE | DEFAULT
   PolicyEnforcingEntityRepository.java @Primary decorator of EntityRepository
+  PageRefill.java                      page refill within max-scan, total-count; resumes from a memoised boundary
+  CursorMemo.java                      cache `cursor-memo`: where filtered offset F begins in storage, per subject
+                                              and query; generation + shared stamp, see Pagination (AP-19)
+  QueryKeyEncoding.java                injective JSON encoding of an EntityQuery for the memo key
   PolicyEnforcingReferenceReadRepository.java
                                        @Primary decorator of ReferenceReadRepository: drops references the
                                               subject may not read, through the `get` gate (AP-9)
@@ -534,28 +538,134 @@ Cost control, in the order it should be built:
    number of items. Each window is sized from the work still remaining (offset still to skip plus items
    still to collect) × `overfetch-factor`, capped by `max-window` (the backend's page cap) but never below
    the client's `limit`, unless the scan budget left is smaller.
-2. **Cursor memo.** Cache, per `(subject, query fingerprint)`, the storage offset at which each
-   filtered offset begins, populated as a client pages forward. Sequential paging — what every UI
-   does — then costs one window per page instead of rescanning from zero. A deep random `offset`
-   without a memo entry is the expensive case, and `max-scan` bounds it.
+2. **Cursor memo** ([AP-19](./TICKETS.md#ap-19--the-cursor-memo), `CursorMemo`, cache `cursor-memo`).
+   After an enforced refill serves a full page, it records where the next filtered offset begins in
+   storage, so the next sequential page (offset O → O + limit, what every UI does) resumes there for
+   about one window instead of rescanning from 0. A deep random `offset` without an entry takes the
+   rescan from 0 and stays bounded by `max-scan`. Details below.
 3. **Predicate push-down.** When every governing policy for a type reduces to an attribute predicate
    (`relatedParty`, `category`, `lifecycleStatus`), translate it into the NGSI-LD query instead of
    deciding per entity, and let the broker do offset, limit and count. `QueryParser` / `QueryParams`
    already build that syntax. This is exact and O(1) and is the proper endgame for large catalogs;
    it is a later phase because it only covers policies of a particular shape.
 
+### Cursor memo
+
+Only enforced lists with a `limit` use it, and only while `cursor-memo.enabled` is `true` (read per
+call). `observe` mode and unpaged lists never do.
+
+**Entry.** `CursorMemo.Entry(storageOffset, boundaryId, instance, generation, stamp, prefixSince, validUntil)`
+is stored under `(memo key, filtered offset F)`:
+
+* `storageOffset` S is the storage index right after the F-th admitted entity, the last item of the page
+  just served, so filtered offset F begins at S. `boundaryId` is that entity's id, at storage index S-1.
+* `instance` is the recording `CursorMemo`'s id, a UUID drawn once per process. `generation` is that
+  instance's local write counter and `stamp` the shared write stamp, both read when the producing scan
+  **starts**, so a write during the scan makes the entry stale at once.
+* `prefixSince` is the start of the **walk origin**, the scan from storage offset 0 that first decided
+  the prefix [0, S). A scan from 0 records its own start; a resumed scan carries over the `prefixSince`
+  of the entry it resumed from. `validUntil` is `min(prefixSince + cursor-memo.ttl, prefixSince +
+  decision-ttl, token exp)`.
+
+No entry is ever stored for F = 0, since offset 0 always scans from 0.
+
+**Key.** A hex SHA-256 (`CanonicalJson.digest`) over the subject's identity and credential fingerprint
+(as in the decision key, so anonymous callers share one key), the list kind (`findEntities` or
+`findEntitiesPolymorphic`), the resource types, `ids`, `types`, the `EntityQuery` (filter **and** sort,
+encoded injectively by `QueryKeyEncoding`), the `catalog` scope and the `read` action; the cache key is
+the digest of that and F. No identity or filter reaches the cache's key space. `STAMP_KEY` holds the
+shared stamp.
+
+**Resume and verification.** Only exact hits are used: offset O is looked up as `(memo key, O)`. On a
+hit the refill fetches its first window from S-1, so the boundary is one read of the window and of the
+budget, and before anything else is decided it checks that the first item still has `boundaryId` and
+is still admitted (normally a decision-cache hit). If either check fails, the entry is removed and the
+list rescans from storage offset 0 with the normal budget, logging one `DEBUG` line; nothing of the
+discarded window was decided or audited. Otherwise the boundary is neither counted nor served, and the
+scan collects `limit` entities from S with `max-scan` reads left past the boundary. A served full page
+records an entry for `O + limit`; a short page (end of the collection), a boundary without a usable
+governed id, or a scan that saw a `PDP_FAILURE` decision records nothing.
+
+**Correctness model.** A memoised page must equal the page a rescan from storage offset 0 would return
+on the current storage contents, using the decisions the decision cache would serve. The memo does not
+observe the prefix [0, S); instead every change that can move the prefix's admitted count is detected:
+
+| Change upstream of the boundary | Detected by |
+|---|---|
+| insert or delete that shifts storage positions | the entity at S-1 no longer has `boundaryId` |
+| the boundary entity itself became denied | the boundary is re-decided on resume |
+| a create, update or delete of a governed entity through this process (its own policy, or a catalog, category or specification policy it inherits; `additional-governed-types` count as governed) | for an entry this instance recorded, `generation` differs from the local counter; for any entry, `stamp` differs once the stamp `put` lands |
+| the same write through another process sharing the Redis cache | `stamp` differs |
+| decision changes the decorator cannot see (PDP-side logic, time-dependent ODRL constraints, a write in a process with its own in-memory cache) | bounded by `validUntil`, at most `min(ttl, decision-ttl)` after the walk origin `prefixSince`; residual, see below |
+| writes that bypass the API (another NGSI-LD client writing to the broker, a manual SQL change) | a positional shift by the boundary check; a policy change in the prefix without a net shift only by `validUntil`; residual |
+| a transient decision in the producing scan (a `PDP_FAILURE` admitted under `fail-open`) | not possible: such a scan records nothing, for the reason `DecisionCache` does not cache it |
+
+A failing cache read or write counts as a miss and never fails the list. Offset pagination is not
+snapshot-stable, with or without the memo: a client paging during writes can see duplicates or skips
+either way.
+
+**Stamp rule.** A governed write (`entityChanged`, reached from both write paths like `CompositionCache`)
+increments the local generation and then puts a fresh UUID under `STAMP_KEY`. An entry is usable when
+`now < validUntil`, when its `generation` equals the local counter **if** its `instance` is this one, and
+when the current stamp is absent or equal to its `stamp`. An entry of another instance (a replica on the
+same Redis) is never compared by generation, as the counters are unrelated: replicas use each other's
+entries on the stamp alone, and a replica never evicts an entry another one still serves. The local
+generation covers the window between a write and its stamp `put`, and a `put` that fails. "Absent" is
+safe because the stamp is written with the cache's `expire-after-write` (`cursor-memo.ttl`), so it
+outlives every entry recorded before the write.
+
+Generation and stamp are global, not per entry: **any governed write anywhere in the cluster makes every
+entry of every subject stale.** Per-type or per-entry write evidence would need the inheritance graph of
+the policy carriers and is not built.
+
+**Chaining and lifetime.** A deep sequential walk is a chain of entries, each recorded by a scan that
+resumed from the previous one. Stamp and generation chain by themselves (a hit requires them unchanged,
+and the resumed scan records the values it started with). Time chains through `prefixSince`, so every
+entry of a chain expires `min(ttl, decision-ttl)` after the walk origin, however many pages were chained
+since. Memoised pages past the `max-scan` reach must therefore all be served within `min(ttl,
+decision-ttl)` (default 60 s) of the last scan from offset 0. A scripted walk finishes well within that;
+a human clicking through more than `max-scan` entities may not. Raising the lifetime means raising
+`decision-ttl` too, which accepts staler decisions everywhere; a `cursor-memo.ttl` above `decision-ttl`
+has no effect.
+
+**Residuals.**
+
+* The admit path sees only the `AccessDecision`, not when a cached decision was made, so the origin scan
+  may use a decision cached almost `decision-ttl` before it started. A memoised prefix can therefore rest
+  on a verdict up to about **2 × `decision-ttl`** old, against `decision-ttl` for a rescan.
+* Redis evicting the stamp under `maxmemory`, or the stamp `put` of a write failing (swallowed like any
+  cache error), leaves other instances' entries undetected until their `validUntil`; the writing instance
+  is still covered by its generation.
+* A separate process with its own in-memory cache, and writes that bypass the API, are seen only through
+  a positional shift at the boundary, and are otherwise bounded by `min(ttl, decision-ttl)` from the walk
+  origin.
+
 ### Scan budget and load bound (enforce mode)
 
-One list request reads at most `max-scan` entities from storage, whatever the
-client's `limit`. If that budget runs out before the page is full and the match set continues, the
+One list request reads at most `max-scan` entities from storage past its start (past the memoised
+boundary on a resumed page; a stale resume adds one window, see below), whatever the client's `limit`. If
+that budget runs out before the page is full and the match set continues, the
 request answers `400` with an `ErrorDetails` body asking the caller to narrow the filter or use a
 smaller offset, and a `WARN` log names the path, offset, limit and budget. A short page is never
 returned, because with no total a client would read it as the last page. If the match set ends
-exactly at the budget, a one-entity probe detects this and the page is served with `200`. As a
-result, a page that starts past about `max-scan` storage entities, or a `limit` above `max-scan` on a
-longer match set, is unreachable until the cursor memo (cost-control item 2) exists, even when every entity is
-permitted. Whether a request fails tells whether its whole match set, hidden entities included,
-exceeds `max-scan`. On a collection larger than `max-scan` this count oracle needs no write access:
+exactly at the budget, a one-entity probe detects this and the page is served with `200`.
+
+A `limit` above `max-scan` on a longer match set is unreachable, even when every entity is permitted. A
+page that starts past about `max-scan` storage entities is reachable only through the cursor memo: by
+sequential paging from offset 0 while no governed entity is written, with every memoised page served
+within `min(ttl, decision-ttl)` of the last scan from offset 0. A random deep `offset` without an entry
+still answers `400`. **Any governed write anywhere in the cluster** makes every entry stale, so the next
+deep sequential page falls back to the `max-scan` bound and answers `400` until the client restarts from
+offset 0, which rebuilds the entries; on an active catalog that is the common case. Running out of the
+entry lifetime has the same effect: a scripted walk meets it, a slow human walk may not. A resumed scan
+gets `max-scan` reads past the boundary; the boundary counts against the budget and is part of the first
+window, which is capped at `max(max-window, limit)`. A stale resume costs that one window before the rescan
+from 0, so one request reads at most `max(max-window, limit) + max-scan` entities plus the probe (with
+`limit <= max-window`, the normal case, `max-window + max-scan`). The `WARN` log of a `400`
+always names `max-scan` as the budget, never the absolute storage index a resumed scan stops at.
+
+Whether a request fails tells whether its match set, hidden entities included, exceeds `max-scan`: the
+whole match set on a scan from 0, the matches after the last memoised boundary on a resumed one. On a collection larger than `max-scan` this count oracle needs no write access:
 a read-only caller can sweep a range filter (`.gt`/`.lt`) until the answer flips and so learn how many
 hidden entities match, and whether one with a given attribute exists. A lower `max-scan` makes it
 cheaper to probe. The `400` body does not name the budget; only the `WARN` log does. Under
@@ -570,8 +680,11 @@ hidden entity matching the predicate exists. Regex prefixes recover a hidden val
 budget, and one `INFO` line in the rarer case where the collection grew past the budget while it was counted.
 The line names the remedy (raise `max-scan`, or switch to `omit`) but not the filter, so it cannot tell a probe
 from ordinary paging through a collection larger than `max-scan`, where every page degrades. It is not a
-detection mechanism. Both channels are an accepted risk until [AP-19](./TICKETS.md#ap-19--the-cursor-memo) and
-[AP-20](./TICKETS.md#ap-20--predicate-push-down). In `observe` mode lists are not refilled: one
+detection mechanism. Both channels are an accepted risk until
+[AP-20](./TICKETS.md#ap-20--predicate-push-down). The cursor memo ([AP-19](./TICKETS.md#ap-19--the-cursor-memo))
+closes neither: the `400` channel moves from "the whole match set exceeds `max-scan`" to "the matches after
+the last memoised boundary exceed `max-scan`", and the `exact` header rule (storage total above `max-scan`)
+is unchanged, on a resumed page too. The memo's storage offsets are never exposed to the client. In `observe` mode lists are not refilled: one
 storage call, as with the feature off.
 
 A PDP call that returns no verdict (timeout, error, unparsable answer) ends an enforced list at once
@@ -783,7 +896,7 @@ to `enforce`. Each step is independently verifiable.
 |---|---|---|
 | decision | policy uid + subject identity + credential fingerprint (+ `type`, `id` and an entity digest, only for resource-constrained policies) | `min(token exp, decision-ttl)` |
 | composition walk | composed entity id (one node per entry), plus `CONTAINER_INDEX_KEY` and `CONTAINER_INDEX_STAMP_KEY` | TTL `decision-ttl`; a catalog or category write drops its own node, the container index and its stamp; any other governed write drops its own id only. Evicted at once after a create, update or delete commits, by the API write path (both `EntityEventPublisher`s notify every `EntityChangeListener`, and `CompositionCache` is one) and by a direct `EntityRepository` write through the decorator. That reaches only this process's cache, so it is immediate in `all-in-one` or with one Redis shared by the modules; in the split deployment a `ServiceSpecification` written through `service-catalog` stays stale in product-catalog for up to the TTL. A load overlapping a write this process commits is marked stale and not stored (see "Stale stores"); a load overlapping a write committed in another process (shared Redis, split deployment) can still store the old node after that process's eviction, and that node lives until the TTL |
-| cursor memo | subject + query fingerprint | short TTL, size-bounded |
+| cursor memo (`cursor-memo`) | subject identity + credential fingerprint + query digest (list kind, types, `ids`, filter and sort) + filtered offset; one `STAMP_KEY` | `validUntil` = `min(cursor-memo.ttl, decision-ttl)` after the walk origin `prefixSince`, capped at token `exp`; the recording instance's local generation for its own entries; the shared stamp, renewed by any governed write; the boundary check on resume. In-memory `maximumSize: 10000`; `expire-after-write: cursor-memo.ttl` in both profiles. See *Cursor memo* under [Pagination](#pagination) |
 | JWKS | issuer | standard refresh |
 
 Micronaut `@Cacheable` over the already-wired in-memory or Redis backend. The credential fingerprint
@@ -853,7 +966,7 @@ stop constant rebuilds: past the limit every contained offering and category is 
 | `enabled` | `false` | the feature is opt-in and its beans do not exist when off |
 | `default-decision` | `allow` | an entity no policy governs behaves as it does today; a deployment with no policies makes zero PDP calls |
 | `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. A `POST` or `PATCH` of `/productOrder` or `/quote` whose contract check gets no verdict answers `503` the same way, and writes nothing. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, a PDP call without a verdict and an unreadable policy permit, on reads, lists and order or quote writes alike, with two exceptions. The unreadables a catalog or category write can cause still deny (see the failure-mode table). A contract policy that is not subject-only always refuses the order or quote ([Writes: ordering and quoting](#writes-ordering-and-quoting)) |
-| `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls, including the count `total-count: exact` computes on every page, and on an NGSI-LD broker the uncached stored-node reads (one `get` each) of a list. A page that cannot be filled within it answers `400` instead of a short page, so raise it if clients page deep into large governed collections |
+| `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls, including the count `total-count: exact` computes on every page, and on an NGSI-LD broker the uncached stored-node reads (one `get` each) of a list. A page that cannot be filled within it answers `400` instead of a short page. Sequential paging resumes through the cursor memo with a fresh `max-scan` past its boundary, but a random deep `offset`, the first deep page after any governed write in the cluster, and a deep page after the entry lifetime are bounded by it, so raise it if clients page deep into large governed collections |
 | `max-concurrent-lists` | `32` | bounds the decided lists in flight across all requests, so list work is at most about this × `max-scan`. One more answers `503` instead of queueing in `enforce`; `observe` returns its page undecided |
 | `max-concurrent-lists-per-subject` | `4` | bounds the decided lists in flight per identity, anonymous callers per client address, so one caller cannot take every slot of `max-concurrent-lists` |
 | `overfetch-factor` | `4` | each storage window is the remaining work × this, so a collection where most entities are hidden needs fewer round trips; higher values read more entities per request (still bounded by `max-scan`) |
@@ -865,6 +978,8 @@ stop constant rebuilds: past the limit every contained offering and category is 
 | `max-contract-offerings` | `100` | the most distinct product offerings one `POST` or `PATCH` of `/productOrder` or `/quote` may reference; each costs a storage read and possibly a PDP call. More answer `400` before anything is read, in `observe` too. Must be positive |
 | `index-load-timeout` | `60s` | how long one container index load may take, its scan and one `get` per container included. A slower load fails like a failed scan, so every offering and category in a container is denied (also under `fail-open: true`) until a load succeeds; the `ERROR` log names this property. The default fits 5000 containers at about 190 ms per `get` (`CONTAINER_READ_CONCURRENCY`, 16, in flight); raise it with `max-container-scan` or on a slow broker. Must be positive |
 | `total-count` | `exact` | What an enforced list of a governed type reports as its total. `exact`: the permitted count, so `X-Total-Count`, `last` and `206` are correct. To get it, **every page reads and decides the whole match set, up to `max-scan` entities**, so list latency grows with the collection, not with `limit`, and a PDP outage while counting fails the request with `503` (unless `fail-open` is set) even when the page was already full. It reports no total, as `omit` does, when the storage reports none, reports more than `max-scan`, or the collection grows past `max-scan` while it is counted. `omit`: no `X-Total-Count`, no `last`, always `200`, and each page reads only what it needs. Choose it when list latency matters more than a total. `upstream`: the storage's unfiltered total, which leaks the size of the hidden set, so an enabled deployment logs a `WARN` at startup. A page at or past the total answers `206` under `exact` and `upstream`, and `200` under `omit`. See *`X-Total-Count`* above. |
+| `cursor-memo.enabled` | `true` | an enforced, paged list records where the next filtered page begins in storage and resumes there on the next sequential page (see *Cursor memo* under [Pagination](#pagination)). Read per call. `false` rescans every page from storage offset 0, bounded by `max-scan` |
+| `cursor-memo.ttl` | `60s` | the longest age of a memoised prefix, measured from the walk origin `prefixSince` (the last scan from offset 0 the entry rests on), **not** the gap between two pages; capped at `decision-ttl`, so a larger value has no effect. Also the `expire-after-write` of the `cursor-memo` cache, so the shared stamp outlives every entry. Must be positive |
 
 With `enabled: true` on an NGSI-LD broker, `general.countHeader` must be set, and the broker must
 send that header: the container index checks every scan against the reported `totalCount`, and
@@ -894,7 +1009,7 @@ Failure modes that are not settings:
 | a `contract.negotiation` policy that is not provably subject-only (it reads `odrl:target`, a `tmf:*` operand, an item field, an unknown operand, or names an untrusted remote context), checked on an order or quote write | **deny**, whatever `fail-open` is; the PDP is not called; a `WARN` names the policy uid and the offering | `UNREADABLE_POLICY` |
 | a governed entity cannot be rendered for the PDP (no `PolicyResourceView` for its type, or the view or mapper throws) | **deny**, whatever `fail-open` is; the PDP is not called | `ENTITY_UNRENDERABLE` |
 | a reference names a governed type whose carrier is not on this module's classpath | the reference is dropped in `enforce`, even when the caller may read the entity, and validation answers `400` as for an unknown id; `observe` admits it and logs it at `INFO`. No module is affected today: every module whose refs may name a governed type depends on that type's shared-models module (document-management, service-catalog, service-inventory and service-order-management on `product-shared-models`, for `entitySpecRelationship`). The branch is a safety net for a type added without that dependency | `ENTITY_UNRENDERABLE` |
-| a list page cannot be filled within `max-scan` storage entities and the match set continues | `400`, `ErrorDetails` asks the caller to narrow the filter or use a smaller offset or limit and does not name the budget; `WARN` log names path, offset, limit, budget | — |
+| a list page cannot be filled within `max-scan` storage entities (read past the memoised boundary on a resumed page) and the match set continues | `400`, `ErrorDetails` asks the caller to narrow the filter or use a smaller offset or limit and does not name the budget; `WARN` log names path, offset, limit, budget | — |
 | more than `max-concurrent-lists`, or `max-concurrent-lists-per-subject` for one identity (or one anonymous client address), decided lists in flight | `503` with `Retry-After`; `WARN` log names the cap to raise | — |
 | the catalog/category container index cannot be loaded: more than `max-container-scan` catalogs and categories, a scan whose pages disagree with the broker's total count (also caused by a catalog or category created or deleted during the scan), or a storage error | every offering and category that a catalog or category could list is **denied**, whatever `fail-open` is; catalogs themselves are unaffected. The `ERROR` log starts with *The container index cannot be loaded*, names the cause and what to change. A load running longer than `index-load-timeout` fails too, with an `ERROR` of the same start that names that property. The load is retried after 5 s, doubling with each further failure up to 60 s, or at once after a catalog or category write | `UNREADABLE_POLICY` |
 | an offering or category sits more than `MAX_COMPOSITION_DEPTH` (8) hops below a catalog along its shortest path: an offering may sit at most 7 category levels below its catalog (8 links, counting the one to the catalog) | the levels past the limit add an unreadable policy, so the entity is **denied**, whatever `fail-open` is | `UNREADABLE_POLICY` |
@@ -997,7 +1112,10 @@ request:
   spend refill PDP calls. The summary counts and the number of per-entity list records differ.
   With `offset` 0, every entity `observe` decides is also decided by `enforce`. With a non-zero
   `offset` the two scans cover different storage positions, because `enforce`'s offset counts
-  permitted items.
+  permitted items. A page `enforce` resumes from the cursor memo audits only the entities read after
+  the memoised boundary: the boundary's verification and the discarded window of a stale resume are
+  not audited. The summary counts of the same page therefore differ between a memo hit and a rescan
+  from offset 0, so compare per entity, not per request.
 * After a would-be denial. In `enforce`, a denied read ends the request's work on that entity:
   reference validation fails, or the contract check reads nothing. `observe` admits the entity and
   goes on, so it can make further decisions (the contract check, nested references) and publish
@@ -1031,7 +1149,7 @@ access-policy:
   mode: enforce                 # enforce | observe
   default-decision: allow       # allow | deny
   total-count: exact            # exact | omit | upstream
-  max-scan: 2000                # storage entities one list request may read; a page needing more answers 400
+  max-scan: 2000                # storage entities one list request may read past its start (or memoised boundary); a page needing more answers 400
   overfetch-factor: 4           # window = remaining work × this, so sparse collections need fewer round trips
   max-window: 1000              # largest storage page; Orion-LD and Scorpio reject a limit above 1000, PostgreSQL has no cap
   max-container-scan: 5000      # catalogs + categories the container index may scan; more denies contained entities
@@ -1042,6 +1160,9 @@ access-policy:
   max-concurrent-lists: 32      # decided lists in flight process-wide; one more answers 503
   max-concurrent-lists-per-subject: 4  # decided lists in flight per identity, anonymous counting as one
   decision-ttl: 60s             # a unit is mandatory, a unit-less value is silently dropped
+  cursor-memo:
+    enabled: true               # read per call; resume sequential pages from a memoised storage offset
+    ttl: 60s                    # age bound of a memoised prefix from its last scan from offset 0, capped at decision-ttl
   fail-open: false
   pdp:
     url: http://odrl-pap:8080
