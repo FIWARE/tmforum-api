@@ -7,6 +7,7 @@ import io.micronaut.context.exceptions.ConfigurationException;
 import io.micronaut.core.type.Argument;
 import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.ListDetail;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
 
@@ -75,7 +76,9 @@ public class AccessPolicyConfigurationGuard {
 			Map.entry(INDEX_LOAD_TIMEOUT_KEY, Duration.class),
 			typedKey("fail-open", Boolean.class),
 			Map.entry(PDP_TIMEOUT_KEY, Duration.class),
-			typedKey("audit.enabled", Boolean.class));
+			typedKey("audit.enabled", Boolean.class),
+			typedKey("audit.list-detail", ListDetail.class),
+			typedKey("audit.queue-capacity", Integer.class));
 
 	// a window below 1 would loop on empty pages or reach the backend as a negative limit, a capacity below 1 lists nothing
 	private static final int MIN_POSITIVE = 1;
@@ -85,7 +88,8 @@ public class AccessPolicyConfigurationGuard {
 			AccessPolicyProperties.PREFIX + ".max-concurrent-lists-per-subject",
 			AccessPolicyProperties.PREFIX + ".max-container-scan",
 			AccessPolicyProperties.PREFIX + ".max-contract-offerings",
-			AccessPolicyProperties.PREFIX + ".max-references");
+			AccessPolicyProperties.PREFIX + ".max-references",
+			AccessPolicyProperties.PREFIX + ".audit.queue-capacity");
 
 	private static final String PDP_DECIDES = "the PDP now decides it";
 	private static final String NO_UPWARD_RULE = "no rule derives it any more";
