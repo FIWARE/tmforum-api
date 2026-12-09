@@ -18,6 +18,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
@@ -37,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -60,6 +62,8 @@ class ContractPolicyCheckTest {
 	private static final URI ORDER_ID = URI.create("urn:ngsi-ld:product-order:order-1");
 	private static final URI OTHER_ORDER_ID = URI.create("urn:ngsi-ld:product-order:order-2");
 	private static final String ORDER_TYPE = "product-order";
+	private static final String OFFERING_TYPE = "product-offering";
+	private static final String REQUEST_ID = "request-1";
 	private static final String CONTRACT_UID = "urn:policy:contract";
 	private static final String OTHER_CONTRACT_UID = "urn:policy:other-contract";
 	private static final String CATALOG_UID = "urn:policy:catalog";
@@ -114,6 +118,7 @@ class ContractPolicyCheckTest {
 	private PolicyResolver policyResolver;
 	private DecisionCache decisionCache;
 	private AccessPolicyProperties properties;
+	private RecordingAuditPublisher auditPublisher;
 	private PolicyResourceViews views;
 	private PolicyResourceRenderer renderer;
 	private ContractPolicyCheck check;
@@ -125,6 +130,7 @@ class ContractPolicyCheckTest {
 		policyResolver = mock(PolicyResolver.class);
 		decisionCache = mock(DecisionCache.class);
 		properties = new AccessPolicyProperties();
+		auditPublisher = new RecordingAuditPublisher(properties);
 		// no view for Offering: rendering the offering instead of the order would end unrenderable
 		views = mock(PolicyResourceViews.class);
 		renderer = spy(new PolicyResourceRenderer(JSON_MAPPER, views));
@@ -142,7 +148,7 @@ class ContractPolicyCheckTest {
 
 	private ContractPolicyCheck newCheck(DecisionCache cache) {
 		return new ContractPolicyCheck(delegate, entityDecorator, policyCarriers, policyResolver,
-				new PolicyDecider(cache, properties), renderer, properties);
+				new PolicyDecider(cache, properties), renderer, properties, auditPublisher);
 	}
 
 	private static Map<String, Object> order(URI id) {
@@ -152,6 +158,7 @@ class ContractPolicyCheckTest {
 
 	private static <T> T asConsumer(Supplier<T> call) {
 		return ServerRequestContext.with(HttpRequest.POST(PATH, ORDER)
+				.header(AccessAuditRequestId.REQUEST_ID_HEADER, REQUEST_ID)
 				.setAttribute(SubjectResolutionFilter.SUBJECT_ATTR, CONSUMER), call);
 	}
 
@@ -265,6 +272,99 @@ class ContractPolicyCheckTest {
 		assertFalse(message.contains(TestTokens.UNVALIDATED_TOKEN) || message.contains(ORDER_MARKER), message);
 	}
 
+	/** The source each scenario decides with, fail-closed. */
+	private static Source sourceOf(Scenario scenario) {
+		return switch (scenario) {
+			case POLICY_PERMIT, POLICY_DENY -> Source.POLICY;
+			case PDP_FAILURE -> Source.PDP_FAILURE;
+			case UNREADABLE, UNREADABLE_FAIL_CLOSED -> Source.UNREADABLE_POLICY;
+			case DEFAULT_DENY -> Source.DEFAULT;
+			case UNRENDERABLE -> Source.ENTITY_UNRENDERABLE;
+		};
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(Scenario.class)
+	void auditsEveryContractDecisionTheSameInEitherModeBeforeEnforcingIt(Scenario scenario) {
+		properties.getAudit().setEnabled(true);
+		Object order = arrange(scenario, false);
+		boolean permitted = scenario == Scenario.POLICY_PERMIT;
+		Map<Mode, AccessAuditRecord.Decision> byMode = new HashMap<>();
+		for (Mode mode : Mode.values()) {
+			properties.setMode(mode);
+			auditPublisher.records.clear();
+			StepVerifier.FirstStep<Void> verifier = StepVerifier.create(checkAsConsumer(List.of(OFFERING_ID),
+					ORDER_ID, order));
+
+			List<ILoggingEvent> logged = infoLogged(() -> {
+				if (permitted || mode == Mode.OBSERVE) {
+					verifier.verifyComplete();
+				} else {
+					// the record is published before the write is refused
+					verifier.verifyErrorSatisfies(error -> {
+						Class<? extends RuntimeException> refusal = scenario == Scenario.PDP_FAILURE
+								? PolicyDecisionPointUnavailableException.class
+								: ContractPolicyDeniedException.class;
+						assertInstanceOf(refusal, error);
+						assertEquals(1, auditPublisher.records.size());
+					});
+				}
+			});
+
+			assertEquals(List.of(), logged, "The audit record replaces the observe line.");
+			byMode.put(mode, RecordingAuditPublisher.untimed(auditPublisher.single()));
+		}
+
+		AccessAuditRecord.Decision record = byMode.get(Mode.ENFORCE);
+		assertEquals(record, byMode.get(Mode.OBSERVE));
+		assertEquals(permitted, record.permitted());
+		assertEquals(AccessAuditReason.of(sourceOf(scenario)), record.reason());
+		assertEquals(PolicyScope.CONTRACT_NEGOTIATION.value(), record.scope());
+		assertEquals(OFFERING_TYPE, record.resourceType());
+		assertEquals(OFFERING_ID.toString(), record.resourceId());
+		assertEquals(ORDER_TYPE, record.writtenType());
+		assertEquals(ORDER_ID.toString(), record.writtenId());
+		assertEquals(IDENTITY, record.subject());
+		assertEquals(PATH, record.path());
+		assertEquals(REQUEST_ID, record.requestId());
+		if (scenario == Scenario.UNRENDERABLE) {
+			assertTrue(record.detail().contains(ORDER_TYPE) && record.detail().contains(ORDER_ID.toString()),
+					record.detail());
+		}
+		if (sourceOf(scenario) == Source.POLICY) {
+			assertNull(record.detail(), "A PDP's reason may echo presented claims.");
+		}
+	}
+
+	@ParameterizedTest(name = "audit enabled {0}")
+	@ValueSource(booleans = {true, false})
+	void observeLogsAWouldBeContractDenialOnlyWhileTheAuditIsOff(boolean auditEnabled) {
+		properties.setMode(Mode.OBSERVE);
+		properties.getAudit().setEnabled(auditEnabled);
+		arrange(Scenario.POLICY_DENY, false);
+
+		List<ILoggingEvent> logged = infoLogged(() -> StepVerifier.create(checkAsConsumer(List.of(OFFERING_ID)))
+				.verifyComplete());
+
+		assertEquals(auditEnabled ? 0 : 1, logged.size());
+		assertEquals(auditEnabled ? 1 : 0, auditPublisher.records.size());
+	}
+
+	@Test
+	void aCheckOutsideARequestIsAuditedWithoutRequestFields() {
+		properties.getAudit().setEnabled(true);
+		arrange(Scenario.POLICY_PERMIT, false);
+
+		StepVerifier.create(check.contractCheckFor(Offering.class, ORDER_TYPE, ORDER_ID, ORDER)
+				.apply(List.of(OFFERING_ID))).verifyComplete();
+
+		AccessAuditRecord.Decision record = auditPublisher.single();
+		assertEquals(AccessAuditRecord.ANONYMOUS_SUBJECT, record.subject());
+		assertNull(record.method());
+		assertNull(record.path());
+		assertNull(record.requestId());
+	}
+
 	@Test
 	void thePdpSeesTheOrderAtContractNegotiationNeverTheOffering() {
 		carries(OFFERING, OFFERING_ID, CONTRACT_UID, CONTRACT_POLICY);
@@ -335,7 +435,7 @@ class ContractPolicyCheckTest {
 		}));
 		entityDecorator = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver,
 				new PolicyDecider(decisionCache, properties), TestCaches.compositionCache(new HashMap<>()), properties,
-				renderer, request -> null);
+				renderer, request -> null, auditPublisher);
 		check = newCheck(decisionCache);
 	}
 

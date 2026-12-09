@@ -33,6 +33,7 @@ import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -82,6 +83,7 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 	private PolicyResolver policyResolver;
 	private DecisionCache decisionCache;
 	private AccessPolicyProperties properties;
+	private RecordingAuditPublisher auditPublisher;
 	private PolicyEnforcingEntityRepository entityDecorator;
 	private PolicyEnforcingReferenceReadRepository repository;
 
@@ -110,6 +112,7 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 		policyResolver = mock(PolicyResolver.class);
 		decisionCache = mock(DecisionCache.class);
 		properties = new AccessPolicyProperties();
+		auditPublisher = new RecordingAuditPublisher(properties);
 		when(policyCarriers.isGoverned(Offering.class)).thenReturn(true);
 		when(policyCarriers.governedTypeOf(anyString())).thenReturn(Optional.empty());
 		when(policyCarriers.governedTypeOf(GOVERNED_TYPE)).thenReturn(Optional.of(Offering.class));
@@ -128,7 +131,7 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 		when(views.find(Offering.class)).thenReturn(Optional.of(new OfferingView()));
 		entityDecorator = spy(new PolicyEnforcingEntityRepository(entityDelegate, policyCarriers, policyResolver,
 				new PolicyDecider(cache, properties), TestCaches.compositionCache(new HashMap<>()), properties,
-				new PolicyResourceRenderer(JSON_MAPPER, views), request -> null));
+				new PolicyResourceRenderer(JSON_MAPPER, views), request -> null, auditPublisher));
 		repository = new PolicyEnforcingReferenceReadRepository(delegate, entityDecorator, policyCarriers,
 				properties);
 	}
@@ -244,7 +247,56 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 		verify(entityDecorator, never()).gated(any(), any(), any());
 		// the observe log names the reference, so an operator can tell which one enforce would drop
 		verify(entityDecorator).admits(any(), anyString(), eq(CARRIERLESS_TYPE), eq(URI.create(carrierless.id())),
-				any());
+				any(), eq(false));
+	}
+
+	@ParameterizedTest(name = "{0} in {1}")
+	@MethodSource("methodsAndModes")
+	void anUndecidableReferenceIsAuditedInsteadOfLogged(Method method, Mode mode) {
+		properties.setMode(mode);
+		properties.getAudit().setEnabled(true);
+		StoredReference carrierless = new StoredReference("urn:ngsi-ld:" + CARRIERLESS_TYPE + ":spec",
+				CARRIERLESS_TYPE, VERSION);
+		stores(carrierless);
+
+		StepVerifier.create(callAsConsumer(method, carrierless.id())).expectNextCount(mode == Mode.OBSERVE ? 1 : 0)
+				.verifyComplete();
+
+		AccessAuditRecord.Decision record = auditPublisher.single();
+		assertFalse(record.permitted());
+		assertEquals(AccessAuditReason.ENTITY_UNRENDERABLE, record.reason());
+		assertEquals(PolicyEnforcingReferenceReadRepository.NO_CARRIER_REASON, record.detail());
+		assertEquals(CARRIERLESS_TYPE, record.resourceType());
+		assertEquals(carrierless.id(), record.resourceId());
+		assertEquals(PolicyScope.CATALOG.value(), record.scope());
+		verify(entityDecorator).admits(any(), anyString(), eq(CARRIERLESS_TYPE), eq(URI.create(carrierless.id())),
+				any(), eq(true));
+	}
+
+	static Stream<Arguments> methodsAndReferences() {
+		return Arrays.stream(Method.values()).flatMap(method -> Stream.of(
+				Arguments.of(method, PERMITTED, PERMITTED_UID, true),
+				Arguments.of(method, DENIED, DENIED_UID, false)));
+	}
+
+	@ParameterizedTest(name = "{0}, {1}")
+	@MethodSource("methodsAndReferences")
+	void aDecidedReferenceIsAuditedByTheGetGate(Method method, StoredReference reference, String uid,
+			boolean permitted) {
+		properties.getAudit().setEnabled(true);
+		stores(reference, UNGOVERNED);
+
+		StepVerifier.create(callAsConsumer(method, reference.id())).expectNextCount(permitted ? 1 : 0)
+				.verifyComplete();
+		StepVerifier.create(callAsConsumer(method, UNGOVERNED.id())).expectNext(UNGOVERNED).verifyComplete();
+
+		AccessAuditRecord.Decision record = auditPublisher.single();
+		assertEquals(permitted, record.permitted());
+		assertEquals(AccessAuditReason.POLICY, record.reason());
+		assertEquals(uid, record.policyUid());
+		assertEquals(reference.id(), record.resourceId());
+		assertEquals(CONSUMER.identity(), record.subject());
+		assertEquals(PATH, record.path());
 	}
 
 	@ParameterizedTest
