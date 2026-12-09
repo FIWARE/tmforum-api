@@ -435,7 +435,7 @@ class ContractPolicyCheckTest {
 		}));
 		entityDecorator = new PolicyEnforcingEntityRepository(delegate, policyCarriers, policyResolver,
 				new PolicyDecider(decisionCache, properties), TestCaches.compositionCache(new HashMap<>()), properties,
-				renderer, request -> null, auditPublisher);
+				renderer, request -> null, auditPublisher, TestCaches.cursorMemo(properties));
 		check = newCheck(decisionCache);
 	}
 
