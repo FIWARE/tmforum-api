@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Asserts on a running context that the decorators are the {@code EntityRepository} and {@code ReferenceReadRepository}
@@ -63,7 +64,7 @@ class PolicyEnforcingEntityRepositoryContextTest {
 	/** Configuration-properties definitions, which Micronaut registers ungated; they carry no behaviour. */
 	private static final Set<String> PROPERTIES_BEANS = Set.of(AccessPolicyProperties.class.getName(),
 			AccessPolicyProperties.Jwt.class.getName(), AccessPolicyProperties.Pdp.class.getName(),
-			AccessPolicyProperties.Audit.class.getName());
+			AccessPolicyProperties.Audit.class.getName(), AccessPolicyProperties.CursorMemoSettings.class.getName());
 	/** Joins once {@code access-policy.*} is configured at all, so it can reject a non-canonical {@code enabled}. */
 	private static final Set<String> CONFIGURED_BEANS = Stream.concat(PROPERTIES_BEANS.stream(),
 			Stream.of(AccessPolicyConfigurationGuard.class.getName())).collect(Collectors.toSet());
@@ -100,6 +101,7 @@ class PolicyEnforcingEntityRepositoryContextTest {
 						"With the feature on, the reference decorator must be the injected reference port.");
 				assertSame(referenceAdapter, referenceDecorator.getDelegate(),
 						"The reference decorator must delegate to the adapter.");
+				assertTrue(context.containsBean(CursorMemo.class), "With the feature on, the cursor memo must exist.");
 			} else {
 				assertSame(adapter, primary, "With the feature off, the adapter must be the injected repository.");
 				assertSame(referenceAdapter, primaryReferences,

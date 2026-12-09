@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -21,15 +22,16 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * Cache configuration an enabled test context needs, since {@link DecisionCache} and {@link CompositionCache} each
- * fail the startup without theirs.
+ * Cache configuration an enabled test context needs, since {@link DecisionCache}, {@link CompositionCache} and
+ * {@link CursorMemo} each fail the startup without theirs.
  */
 final class TestCaches {
 
 	static final int MAXIMUM_SIZE = 1000;
 	static final Map<String, Object> ENABLED_CACHES = Map.of(
 			"micronaut.caches." + DecisionCache.CACHE_NAME + ".maximum-size", MAXIMUM_SIZE,
-			"micronaut.caches." + CompositionCache.CACHE_NAME + ".maximum-size", MAXIMUM_SIZE);
+			"micronaut.caches." + CompositionCache.CACHE_NAME + ".maximum-size", MAXIMUM_SIZE,
+			"micronaut.caches." + CursorMemo.CACHE_NAME + ".maximum-size", MAXIMUM_SIZE);
 
 	private TestCaches() {
 	}
@@ -56,6 +58,15 @@ final class TestCaches {
 			MeterRegistry meterRegistry) {
 		return new CompositionCache(cacheManager, ContainmentFixture.policyCarriers(), clock,
 				AccessPolicyProperties.DEFAULT_DECISION_TTL, loadTimeout, loadTimeout, meterRegistry);
+	}
+
+	/** A {@link CursorMemo} over a fresh store, for a test without an application context. */
+	static CursorMemo cursorMemo(AccessPolicyProperties properties) {
+		return cursorMemo(properties, new HashMap<>(), Clock.systemUTC());
+	}
+
+	static CursorMemo cursorMemo(AccessPolicyProperties properties, Map<Object, Object> store, Clock clock) {
+		return new CursorMemo(properties, mapBacked(CursorMemo.CACHE_NAME, store), clock);
 	}
 
 	/** A clock a test moves by hand. */

@@ -6,6 +6,10 @@ redis:
     decisions:
       expire-after-write: ${access-policy.decision-ttl:60s}
       value-serializer: io.micronaut.jackson.serialize.JacksonObjectSerializer
+    # access-policy cursor memo: where the next filtered page begins in storage (CursorMemo); entries also carry their own validUntil
+    cursor-memo:
+      expire-after-write: ${access-policy.cursor-memo.ttl:60s}
+      value-serializer: io.micronaut.jackson.serialize.JacksonObjectSerializer
     # access-policy composition walk: one node per governed entity read, plus the catalog/category container index (CompositionCache)
     policy-compositions:
       expire-after-write: ${access-policy.decision-ttl:60s}

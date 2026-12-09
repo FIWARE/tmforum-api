@@ -131,7 +131,8 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 		when(views.find(Offering.class)).thenReturn(Optional.of(new OfferingView()));
 		entityDecorator = spy(new PolicyEnforcingEntityRepository(entityDelegate, policyCarriers, policyResolver,
 				new PolicyDecider(cache, properties), TestCaches.compositionCache(new HashMap<>()), properties,
-				new PolicyResourceRenderer(JSON_MAPPER, views), request -> null, auditPublisher));
+				new PolicyResourceRenderer(JSON_MAPPER, views), request -> null, auditPublisher,
+				TestCaches.cursorMemo(properties)));
 		repository = new PolicyEnforcingReferenceReadRepository(delegate, entityDecorator, policyCarriers,
 				properties);
 	}

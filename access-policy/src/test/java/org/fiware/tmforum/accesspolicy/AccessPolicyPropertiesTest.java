@@ -101,7 +101,12 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) p -> p.getJwt().getIdentityClaim(),
 						"verifiableCredential.issuer"),
 				Arguments.of("audit.enabled",
-						(Function<AccessPolicyProperties, Object>) p -> p.getAudit().isEnabled(), false));
+						(Function<AccessPolicyProperties, Object>) p -> p.getAudit().isEnabled(), false),
+				Arguments.of("cursor-memo.enabled",
+						(Function<AccessPolicyProperties, Object>) p -> p.getCursorMemo().isEnabled(), true),
+				Arguments.of("cursor-memo.ttl",
+						(Function<AccessPolicyProperties, Object>) p -> p.getCursorMemo().getTtl(),
+						Duration.ofSeconds(60)));
 	}
 
 	@DisplayName("The defaults are applied if nothing is configured.")
@@ -116,7 +121,8 @@ class AccessPolicyPropertiesTest {
 
 	@DisplayName("Without any access-policy key, neither the guard, the PDP client nor the decision cache exists.")
 	@ParameterizedTest(name = "{0}")
-	@ValueSource(classes = {AccessPolicyConfigurationGuard.class, PolicyDecisionPoint.class, DecisionCache.class})
+	@ValueSource(classes = {AccessPolicyConfigurationGuard.class, PolicyDecisionPoint.class, DecisionCache.class,
+			CursorMemo.class})
 	void featureBeansAreAbsentWhenUnconfigured(Class<?> bean) {
 		try (ApplicationContext context = ApplicationContext.run()) {
 			assertFalse(context.containsBean(bean), "Without configuration, the module must not create any bean.");
@@ -180,6 +186,11 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) p -> p.getAudit().getListDetail(), ListDetail.ALL),
 				Arguments.of("audit.queue-capacity", "1",
 						(Function<AccessPolicyProperties, Object>) p -> p.getAudit().getQueueCapacity(), 1),
+				Arguments.of("cursor-memo.enabled", "false",
+						(Function<AccessPolicyProperties, Object>) p -> p.getCursorMemo().isEnabled(), false),
+				Arguments.of("cursor-memo.ttl", "30s",
+						(Function<AccessPolicyProperties, Object>) p -> p.getCursorMemo().getTtl(),
+						Duration.ofSeconds(30)),
 				Arguments.of("pdp.url", "http://odrl-pap:8080",
 						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().getUrl(), "http://odrl-pap:8080"));
 	}
@@ -228,6 +239,8 @@ class AccessPolicyPropertiesTest {
 						"max-concurrent-lists-per-subject"),
 				Arguments.of(Map.of(key("max-container-scan"), "many"), "max-container-scan"),
 				Arguments.of(Map.of(key("max-references"), "many"), "max-references"),
+				Arguments.of(Map.of(key("cursor-memo.enabled"), "yes"), "cursor-memo.enabled"),
+				Arguments.of(Map.of(key("cursor-memo.ttl"), "60"), "cursor-memo.ttl"),
 				Arguments.of(Map.of(key("enabled"), "false", key("decision-ttl"), "60"), "decision-ttl")));
 	}
 
@@ -396,7 +409,11 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("zero index load timeout", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
 						key("index-load-timeout"), "0s")), key("index-load-timeout")),
 				Arguments.of("negative index load timeout", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
-						key("index-load-timeout"), "PT-1S")), key("index-load-timeout")));
+						key("index-load-timeout"), "PT-1S")), key("index-load-timeout")),
+				Arguments.of("zero cursor memo ttl", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
+						key("cursor-memo.ttl"), "0s")), key("cursor-memo.ttl")),
+				Arguments.of("negative cursor memo ttl", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
+						key("cursor-memo.ttl"), "PT-1S")), key("cursor-memo.ttl")));
 	}
 
 	@DisplayName("An enabled access control needs exactly one absolute http(s) PDP endpoint, a path and positive timeouts.")
