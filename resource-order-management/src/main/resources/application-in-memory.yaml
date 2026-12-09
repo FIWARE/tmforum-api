@@ -14,6 +14,10 @@ micronaut:
     decisions:
       maximumSize: 10000
       expire-after-write: ${access-policy.decision-ttl:60s}
+    # access-policy cursor memo: where the next filtered page begins in storage (CursorMemo); entries also carry their own validUntil
+    cursor-memo:
+      maximumSize: 10000
+      expire-after-write: ${access-policy.cursor-memo.ttl:60s}
     # access-policy composition walk: one node per governed entity read, plus the catalog/category container index; keep maximumSize well above access-policy.max-container-scan (CompositionCache)
     policy-compositions:
       maximumSize: 10000
