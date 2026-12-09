@@ -68,7 +68,7 @@ current storage contents, using the decisions the decision cache would serve. Th
 |---|---|
 | insert or delete that shifts storage positions | the entity at S-1 no longer has `boundaryId` |
 | the boundary entity itself became denied | the boundary is re-decided on resume (normally a cache hit) |
-| any create, update or delete of a governed entity through this process (an entity's own policy, or a catalog, category or specification policy it inherits) | for an entry this instance recorded, `generation` differs from the current local counter; for any entry, `stamp` differs once the stamp put lands |
+| any create, update or delete of a governed entity through this process (an entity's own policy, or a catalog, category or specification policy it inherits; governed means a type in `properties.governedTypes()`, so `additional-governed-types` included) | for an entry this instance recorded, `generation` differs from the current local counter; for any entry, `stamp` differs once the stamp put lands |
 | the same write through another process sharing the Redis cache | `stamp` differs from the current stamp |
 | decision changes the decorator cannot see (PDP-side logic, time-dependent ODRL constraints, a write in a process with its own in-memory cache) | bounded by `validUntil`, which is never later than `decision-ttl` after the scan start; with a decision the scan took from `DecisionCache`, the memoised count rests on a verdict up to about 2 × `decision-ttl` old (residual, documented in Step 5) |
 | writes that bypass the API entirely (another NGSI-LD client writing to the broker, a manual SQL change) | positional shifts by the boundary check; a policy change in the prefix without a net shift only by `validUntil` (residual, documented in Step 5) |
@@ -123,8 +123,10 @@ On a hit, the refill:
 2. Fetches its first window from S-1 with size `min(window + 1, max-window, budget - scanned)`, where `window` is
    the normal `remaining × overfetch-factor` size. The boundary is part of the window: when `max-window` caps it,
    the payload shrinks by one, so no fetch ever asks for more than `max-window` (the backend's page cap).
-3. Checks that the first item's id equals `boundaryId` and that the item is still admitted. Otherwise the entry is
-   stale. The boundary is then neither counted nor collected, and `remaining = limit`.
+3. Checks that the first item's id equals `boundaryId` and that the item is still admitted, before any other item
+   of the window is decided. The boundary's decision is not audited (see Step 3, Audit). If either check fails, the
+   entry is stale and nothing of the window has been decided or audited. Otherwise the boundary is neither
+   counted nor collected, and `remaining = limit`.
 
 A resumed scan that spends its budget before the page is full raises the existing `ScanBudgetExhaustedException`,
 but with `bounds.maxScan()` as its budget, never the absolute index `(S - 1) + 1 + max-scan`. The exception documents
@@ -181,9 +183,12 @@ Add the memo itself, without any caller yet.
       expired or stale entry is also invalidated.
     - `Mono<Void> record(MemoKey, int filteredOffset, int storageOffset, String boundaryId, Start, Subject)`
     - `Mono<Void> invalidate(MemoKey, int filteredOffset)`
-    - `Mono<Void> entityChanged(URI id)`: increments the generation and writes a new stamp, only for a governed type
-      segment (`PolicyCarriers.typeSegment`, `GovernedEntityTypes`). Writes of ungoverned types leave the memo
-      alone, so order traffic never breaks paging.
+    - `Mono<Void> entityChanged(URI id)`: increments the generation and writes a new stamp, only when the id's type
+      segment (`PolicyCarriers.typeSegment`) is in `properties.governedTypes()`, that is `GovernedEntityTypes.ALL`
+      plus `access-policy.additional-governed-types`, the same test as `GovernedExternalReferences.validatesLocally`.
+      Not `GovernedEntityTypes` alone and not `PolicyCarriers.isGovernedId`, which knows only the carriers
+      registered in this module: a type governed by a third-party carrier must move the memo too. Writes of
+      ungoverned types leave the memo alone, so order traffic never breaks paging.
   - The `EntityQuery` encoding of the Memo key section (kind discriminators, value lists, sort keys,
     `queryClass.getName()`).
   - Keep `Entry`, `MemoKey` (record of the hex digest) and `Start` as small records, either nested or in their own
@@ -202,6 +207,8 @@ Add the memo itself, without any caller yet.
   - expiry at `validUntil`: at `ttl`, at `decision-ttl` when that is shorter, and at token `expiresAt` when that
     is earlier still
   - generation mismatch after `entityChanged` on a governed id, no change for an ungoverned id
+  - with `additional-governed-types` configured, a write to that type invalidates the memo (generation and stamp
+    move), although no carrier in the test context governs it
   - stamp mismatch written by a second `CursorMemo` on the same `CacheManager` (simulating another process)
   - cross-instance hit: memo A sees a governed write (its generation moves past B's), then records an entry, and
     memo B on the same `CacheManager` gets a hit for it; after B's lookup, A still gets a hit (B did not
@@ -226,8 +233,9 @@ Acceptance: `mvn test -pl access-policy` is green, and `mvn install -DskipTests 
 Teach the pure refill to start from a memo entry and to report where the page ended. There is no memo dependency
 in this step.
 
-- `PageRefill.fill(...)` gets an optional `Resume(int filteredOffset, int storageOffset, String boundaryId)` input
-  and an `idOf` function (`Function<T, Optional<String>>`). Its result gains a `Continuation(int filteredOffset, int
+- `PageRefill.fill(...)` gets an optional `Resume(int filteredOffset, int storageOffset, String boundaryId)` input,
+  an `idOf` function (`Function<T, Optional<String>>`) and a `verify` function (`Function<T, Mono<Boolean>>`) that
+  decides the boundary only (see Step 3, Audit). Its result gains a `Continuation(int filteredOffset, int
   storageOffset, String boundaryId)`. Return a small `RefillResult<T>(PagedResult<T> page, Optional<Continuation>
   next)` record and keep a thin overload with the old signature for existing callers and tests.
 - Track the storage index of every decided item, for example by deciding `(index, item)` pairs through `admitted`
@@ -237,9 +245,12 @@ in this step.
 - With a `Resume` (see Resume mechanics in the Design):
   - `scanned` starts at `storageOffset - 1` (absolute), `skipped` at `filteredOffset`, and `budget` at
     `(storageOffset - 1) + 1 + maxScan`.
-  - The first window is `min(window + 1, maxWindow, budget - scanned)`, and its first item is the boundary. It is
-    verified against `boundaryId` and re-admitted, but it is neither counted nor collected. When `maxWindow` caps
-    the window, the payload is one entity smaller; no fetch ever exceeds `maxWindow`.
+  - The first window is `min(window + 1, maxWindow, budget - scanned)`, and its first item is the boundary. When
+    `maxWindow` caps the window, the payload is one entity smaller; no fetch ever exceeds `maxWindow`.
+  - The boundary is verified before any other item of that window is decided: first its id against `boundaryId`
+    (no decision), then, alone, through `verify`, not `admit`. Only after it passes are the window's remaining items
+    passed to `admit`. The boundary is neither counted nor collected. A stale resume therefore calls `admit` for
+    nothing.
   - A `ScanBudgetExhaustedException` from a resumed scan carries `bounds.maxScan()` as its budget, not the
     absolute index.
   - On a mismatch, an absent item, or a denied boundary, the refill errors with a package-private
@@ -248,7 +259,8 @@ in this step.
   - a resumed page equals the page a fresh refill from 0 returns, over several admit patterns, limits and window
     sizes
   - each verification failure (shifted boundary, deleted boundary, denied boundary) raises
-    `StaleResumeException`
+    `StaleResumeException`, and `admit` is never called (the boundary goes through `verify` only, and a shifted or
+    deleted boundary is not decided at all)
   - the continuation is absent on a short page and present with the right values on a full page, including under
     `exact` counting where windows run past the page
   - a resumed refill past `max-scan` storage entities succeeds, and the payload reads after the boundary never
@@ -273,6 +285,16 @@ Acceptance: `mvn test -pl access-policy` is green, and the existing `PageRefillT
      set.
 - `idOf` for the refill is `policyCarriers.idOf(entity).id()`, mapped to a string, or empty for an ungoverned or
   unusable entity.
+- Audit. `verify` is an admit variant that decides the boundary like `admit` (same decider, same per-request
+  `PDP_FAILURE` flag) but never calls `listAudit.record`, never calls `failOnPdpOutage` (a boundary that is not
+  permitted is just stale, and the rescan from 0 meets the outage itself) and never logs an observe line. So:
+  - a resumed page's `ListSummary` and per-entity records cover exactly the entities decided after the boundary.
+    The boundary was audited on the page that recorded the entry, and the memoised prefix [0, S) is not decided
+    and not audited at all;
+  - a stale resume audits nothing of the discarded window, so the summary of a request that fell back equals that
+    of the same request without the memo;
+  - a resumed page's summary is therefore smaller than the summary of the same page served by a rescan from 0,
+    which audits the whole prefix. Step 5 documents this.
 - Direct writes (`createDomainEntity`, `updateDomainEntity`, `deleteDomainEntity`) also call
   `memo.entityChanged(id)` after the write commits, next to `compositionCache.evict`. API writes reach it through
   `EntityChangeListener`.
@@ -285,6 +307,10 @@ Acceptance: `mvn test -pl access-policy` is green, and the existing `PageRefillT
   - a direct governed write invalidates
   - under `fail-open` with the PDP failing for one entity of the page, the page is served but no entry is
     recorded, and the next page after the PDP recovers equals the page a fresh refill returns
+  - audit, with `audit.enabled` and `list-detail: all` on a capturing sink: a resumed page publishes no record for
+    the boundary id, and its summary counts (`decided`, `permitted`, `denied`) equal the entities decided after
+    the boundary; a stale resume (shifted boundary, and denied boundary) publishes a summary and records equal to
+    those of the same request with `cursor-memo.enabled=false`
 - Add a nested group to `CursorMemoTest` that drives the decorator end to end. It uses a counting fake delegate over
   **10 000** offerings with every other one admitted, `limit` 100, `overfetch-factor` 2, `max-window` 1000,
   `max-scan` 1000, and `total-count: omit`:
@@ -361,7 +387,11 @@ Update `doc/access-policies/`:
     stamp `put` on a write (detected by the writing instance's generation only), and the staleness bound of about
     2 × `decision-ttl` (a scan may use a decision cached up to `decision-ttl` before it). Note that a scan with a
     `fail-open` grant records nothing, and that replicas sharing Redis use each other's entries on the stamp
-    alone.
+    alone. State that `entityChanged` treats `additional-governed-types` as governed.
+  - § Audit, "`observe` and `enforce`" paged-lists bullet: a resumed page's summary and per-entity records cover
+    only the entities read after the memoised boundary; the boundary's verification and a stale resume's
+    discarded window are not audited. Per-request summary counts therefore differ between a memo hit and a
+    rescan of the same page, so compare per entity, not per request.
 - `TICKETS.md`:
   - AP-12 known deviation: lifted by AP-19 for sequential paging without an intervening governed write, and still
     present for a random deep offset and for the first deep page after any governed write in the cluster.
