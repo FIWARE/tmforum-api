@@ -1492,6 +1492,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		assertEquals(AccessAuditRecord.ListSummary.Outcome.FAILED, summary.outcome());
 		assertTrue(summary.denied() >= 1, summary.toString());
 		assertEquals(summary.denied(), summary.deniedByReason().get(AccessAuditReason.PDP_UNAVAILABLE));
+		assertEquals(summary.permitted() + summary.denied(), summary.decided());
 	}
 
 	@ParameterizedTest(name = "{0}")

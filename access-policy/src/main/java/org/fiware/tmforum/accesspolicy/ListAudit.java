@@ -42,9 +42,7 @@ class ListAudit {
 	private final HttpRequest<?> request;
 	private final Subject subject;
 	private final String resourceTypes;
-	private final LongAdder decided = new LongAdder();
 	private final LongAdder permitted = new LongAdder();
-	private final LongAdder denied = new LongAdder();
 	private final LongAdder undecided = new LongAdder();
 	private final Map<AccessAuditReason, LongAdder> deniedByReason = new ConcurrentHashMap<>();
 	// insertions are synchronized on the map, so it never holds more than MAX_SUMMARY_POLICIES uids
@@ -71,11 +69,9 @@ class ListAudit {
 	 * it did, so the caller logs an observe line only for a denial no record holds.
 	 */
 	boolean record(AccessDecision decision, String type, @Nullable URI id) {
-		decided.increment();
 		if (decision.permitted()) {
 			permitted.increment();
 		} else {
-			denied.increment();
 			deniedByReason.computeIfAbsent(AccessAuditReason.of(decision.source()), reason -> new LongAdder())
 					.increment();
 			countPolicy(decision.policyUid());
@@ -100,13 +96,17 @@ class ListAudit {
 		if (!summaryPublished.compareAndSet(false, true)) {
 			return;
 		}
-		Map<AccessAuditReason, Long> byReason = new EnumMap<>(AccessAuditReason.class);
-		deniedByReason.forEach((reason, count) -> byReason.put(reason, count.sum()));
+		// a failed list may still be recording on other threads, so the totals are derived from one snapshot: the
+		// policies first, as record counts a denial's reason before its policy, so no policy count exceeds its reason's
 		Map<String, Long> byPolicy = new LinkedHashMap<>();
 		deniedByPolicy.forEach((uid, count) -> byPolicy.put(uid, count.sum()));
+		Map<AccessAuditReason, Long> byReason = new EnumMap<>(AccessAuditReason.class);
+		deniedByReason.forEach((reason, count) -> byReason.put(reason, count.sum()));
+		long denied = byReason.values().stream().mapToLong(Long::longValue).sum();
+		long permittedCount = permitted.sum();
 		publisher.publish(new ListSummary(Instant.now(), PolicyScope.CATALOG.value(), resourceTypes,
 				AccessAuditRecord.subjectOf(subject), request.getMethodName(), request.getPath(),
-				AccessAuditRequestId.of(request), decided.sum(), permitted.sum(), denied.sum(), undecided.sum(),
+				AccessAuditRequestId.of(request), permittedCount + denied, permittedCount, denied, undecided.sum(),
 				byReason, byPolicy, policiesTruncated.get(), outcome));
 	}
 
