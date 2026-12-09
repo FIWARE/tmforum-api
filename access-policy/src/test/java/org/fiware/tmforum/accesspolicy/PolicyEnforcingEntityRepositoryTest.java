@@ -10,6 +10,7 @@ import io.micronaut.http.context.ServerRequestContext;
 import io.micronaut.http.server.util.HttpClientAddressResolver;
 import io.micronaut.json.JsonMapper;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.ListDetail;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.TotalCount;
 import org.fiware.tmforum.storage.EntityRepository;
@@ -49,6 +50,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -1400,5 +1402,230 @@ class PolicyEnforcingEntityRepositoryTest {
 		} finally {
 			delegateThread.dispose();
 		}
+	}
+
+	private static final int NO_LIST_CAPACITY = 0;
+
+	private Mono<? extends PagedResult<?>> listWithRequestId(ListCall listCall, Integer offset, Integer limit) {
+		HttpRequest<Object> request = HttpRequest.GET(PATH).header(AccessAuditRequestId.REQUEST_ID_HEADER, REQUEST_ID)
+				.setAttribute(SubjectResolutionFilter.SUBJECT_ATTR, CONSUMER);
+		return ServerRequestContext.with(request,
+				(Supplier<Mono<? extends PagedResult<?>>>) () -> listCall.client().invoke(repository, offset, limit));
+	}
+
+	private List<AccessAuditRecord.ListSummary> summaries() {
+		return auditPublisher.records.stream().filter(AccessAuditRecord.ListSummary.class::isInstance)
+				.map(AccessAuditRecord.ListSummary.class::cast).toList();
+	}
+
+	private AccessAuditRecord.ListSummary singleSummary() {
+		List<AccessAuditRecord.ListSummary> summaries = summaries();
+		assertEquals(1, summaries.size(), "Exactly one summary per list: " + auditPublisher.records);
+		return summaries.getFirst();
+	}
+
+	/** The per-entity records, timestamps cleared, as a set: a list decides concurrently, in any order. */
+	private Set<AccessAuditRecord.Decision> untimedDecisions() {
+		return auditPublisher.records.stream().filter(AccessAuditRecord.Decision.class::isInstance)
+				.map(record -> RecordingAuditPublisher.untimed((AccessAuditRecord.Decision) record))
+				.collect(Collectors.toSet());
+	}
+
+	private static AccessAuditRecord.ListSummary untimed(AccessAuditRecord.ListSummary summary) {
+		return new AccessAuditRecord.ListSummary(Instant.EPOCH, summary.scope(), summary.resourceTypes(),
+				summary.subject(), summary.method(), summary.path(), summary.requestId(), summary.decided(),
+				summary.permitted(), summary.denied(), summary.undecided(), summary.deniedByReason(),
+				summary.deniedByPolicy(), summary.policiesTruncated(), summary.outcome());
+	}
+
+	private static String listedTypes(ListCall listCall) {
+		return listCall == FIND_ENTITIES_POLYMORPHIC ? TYPES : Offering.class.getSimpleName();
+	}
+
+	static Stream<Arguments> callsDetailsAndModes() {
+		return listCalls().flatMap(call -> Stream.of(ListDetail.values()).flatMap(detail -> Stream.of(Mode.values())
+				.map(mode -> Arguments.of(call, detail, mode))));
+	}
+
+	@ParameterizedTest(name = "{0}, {1}, {2}")
+	@MethodSource("callsDetailsAndModes")
+	void aListPublishesOneSummaryAndTheDetailItAsksFor(ListCall listCall, ListDetail detail, Mode mode) {
+		properties.setMode(mode);
+		properties.getAudit().setEnabled(true);
+		properties.getAudit().setListDetail(detail);
+		governsListedOfferings();
+		stores(listCall, offerings(STORED));
+
+		listWithRequestId(listCall, OFFSET, LIMIT).block(BLOCK_TIMEOUT);
+
+		// enforce scans the whole collection to fill its page, observe decides the one page storage returns
+		long decided = recordingView.rendered.size();
+		long denied = recordingView.rendered.stream().filter(PolicyEnforcingEntityRepositoryTest::denied).count();
+		assertEquals(mode == Mode.ENFORCE ? STORED : LIMIT, decided);
+		assertEquals(new AccessAuditRecord.ListSummary(Instant.EPOCH, PolicyScope.CATALOG.value(),
+				listedTypes(listCall), CONSUMER.identity(), HttpMethod.GET.name(), PATH, REQUEST_ID, decided,
+				decided - denied, denied, 0, Map.of(AccessAuditReason.POLICY, denied), Map.of(DENIED_UID, denied),
+				false, AccessAuditRecord.ListSummary.Outcome.COMPLETED), untimed(singleSummary()));
+		long expectedRecords = switch (detail) {
+			case SUMMARY -> 0;
+			case DENIED -> denied;
+			case ALL -> decided;
+		};
+		assertEquals(expectedRecords, auditPublisher.records.size() - 1L);
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listCalls")
+	void anEnforcedPdpOutagePublishesAFailedSummary(ListCall listCall) {
+		properties.getAudit().setEnabled(true);
+		governsListedOfferings();
+		when(decisionCache.decide(anyString(), any(), anyString(), anyString(), any(), any()))
+				.thenAnswer(invocation -> Mono.just(AccessDecision.failure(invocation.getArgument(0), PDP_TIMEOUT,
+						false)));
+		stores(listCall, offerings(STORED));
+
+		StepVerifier.create(listAsConsumer(listCall, OFFSET, SMALL_LIMIT))
+				.expectError(PolicyDecisionPointUnavailableException.class)
+				.verify(BLOCK_TIMEOUT);
+
+		AccessAuditRecord.ListSummary summary = singleSummary();
+		assertEquals(AccessAuditRecord.ListSummary.Outcome.FAILED, summary.outcome());
+		assertTrue(summary.denied() >= 1, summary.toString());
+		assertEquals(summary.denied(), summary.deniedByReason().get(AccessAuditReason.PDP_UNAVAILABLE));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listCalls")
+	void anUnpagedListAuditsTheSameInEitherMode(ListCall listCall) {
+		properties.getAudit().setEnabled(true);
+		properties.getAudit().setListDetail(ListDetail.ALL);
+		governsListedOfferings();
+		stores(listCall, offerings(STORED));
+		Map<Mode, Set<AccessAuditRecord.Decision>> decisions = new LinkedHashMap<>();
+		Map<Mode, AccessAuditRecord.ListSummary> summaries = new LinkedHashMap<>();
+		for (Mode mode : Mode.values()) {
+			properties.setMode(mode);
+			auditPublisher.records.clear();
+
+			listWithRequestId(listCall, OFFSET, null).block(BLOCK_TIMEOUT);
+
+			decisions.put(mode, untimedDecisions());
+			summaries.put(mode, untimed(singleSummary()));
+		}
+
+		assertEquals(STORED, decisions.get(Mode.ENFORCE).size());
+		assertEquals(decisions.get(Mode.ENFORCE), decisions.get(Mode.OBSERVE));
+		assertEquals(summaries.get(Mode.ENFORCE), summaries.get(Mode.OBSERVE));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listCalls")
+	void everyEntityObserveDecidesOnAPageIsDecidedAlikeByEnforce(ListCall listCall) {
+		properties.getAudit().setEnabled(true);
+		properties.getAudit().setListDetail(ListDetail.ALL);
+		governsListedOfferings();
+		stores(listCall, offerings(STORED));
+		Map<Mode, Set<AccessAuditRecord.Decision>> decisions = new LinkedHashMap<>();
+		for (Mode mode : Mode.values()) {
+			properties.setMode(mode);
+			auditPublisher.records.clear();
+
+			listWithRequestId(listCall, OFFSET, OBSERVED_LIMIT).block(BLOCK_TIMEOUT);
+
+			decisions.put(mode, untimedDecisions());
+		}
+
+		Set<AccessAuditRecord.Decision> observed = decisions.get(Mode.OBSERVE);
+		Set<AccessAuditRecord.Decision> enforced = decisions.get(Mode.ENFORCE);
+		assertEquals(OBSERVED_LIMIT, observed.size());
+		assertTrue(observed.stream().anyMatch(record -> !record.permitted()), "The page holds a denial.");
+		assertTrue(enforced.containsAll(observed), "Observe " + observed + " not within enforce " + enforced);
+		assertTrue(enforced.size() >= observed.size());
+	}
+
+	@ParameterizedTest(name = "{0}, {1}")
+	@MethodSource("callsAndModes")
+	@SuppressWarnings("unchecked")
+	void aListWithTheAuditOffAuditsNothing(ListCall listCall, Mode mode) {
+		properties.setMode(mode);
+		properties.getAudit().setListDetail(ListDetail.ALL);
+		governsListedOfferings();
+		stores(listCall, offerings(STORED));
+		HttpRequest<Object> request = mock(HttpRequest.class);
+		when(request.getAttribute(SubjectResolutionFilter.SUBJECT_ATTR, Subject.class))
+				.thenReturn(Optional.of(CONSUMER));
+
+		ServerRequestContext.with(request, (Supplier<Mono<? extends PagedResult<?>>>) () -> listCall.client()
+				.invoke(repository, OFFSET, LIMIT)).block(BLOCK_TIMEOUT);
+
+		assertEquals(List.of(), auditPublisher.records);
+		verify(request, never()).getHeaders();
+		verify(request, never()).getAttribute(eq(AccessAuditRequestId.ATTRIBUTE), any());
+		verify(request, never()).setAttribute(any(), any());
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("listCalls")
+	void observeCountsThePageItemsPastMaxScanAsUndecided(ListCall listCall) {
+		properties.setMode(Mode.OBSERVE);
+		properties.getAudit().setEnabled(true);
+		properties.setMaxScan(SMALL_MAX_SCAN);
+		governsListedOfferings();
+		stores(listCall, offerings(STORED));
+
+		pageAsConsumer(listCall, OFFSET, STORED);
+
+		AccessAuditRecord.ListSummary summary = singleSummary();
+		assertEquals(SMALL_MAX_SCAN, summary.decided());
+		assertEquals(STORED - SMALL_MAX_SCAN, summary.undecided());
+		assertEquals(AccessAuditRecord.ListSummary.Outcome.COMPLETED, summary.outcome());
+	}
+
+	static Stream<Arguments> callsAndMaxScans() {
+		return listCalls().flatMap(call -> Stream.of(AccessPolicyProperties.DEFAULT_MAX_SCAN, SMALL_MAX_SCAN)
+				.map(maxScan -> Arguments.of(call, maxScan)));
+	}
+
+	@ParameterizedTest(name = "{0}, max-scan {1}")
+	@MethodSource("callsAndMaxScans")
+	void observeWithoutASlotCountsTheWholePageAsUndecided(ListCall listCall, int maxScan) {
+		properties.setMode(Mode.OBSERVE);
+		properties.getAudit().setEnabled(true);
+		properties.setMaxScan(maxScan);
+		properties.setMaxConcurrentLists(NO_LIST_CAPACITY);
+		governsListedOfferings();
+		stores(listCall, offerings(STORED));
+
+		pageAsConsumer(listCall, OFFSET, STORED);
+
+		AccessAuditRecord.ListSummary summary = singleSummary();
+		assertEquals(0, summary.decided());
+		assertEquals(STORED, summary.undecided());
+		assertEquals(AccessAuditRecord.ListSummary.Outcome.COMPLETED, summary.outcome());
+	}
+
+	static Stream<Arguments> observeLines() {
+		return Stream.of(ListDetail.values()).flatMap(detail -> Stream.of(true, false)
+				.map(enabled -> Arguments.of(detail, enabled)));
+	}
+
+	@ParameterizedTest(name = "{0}, audit enabled {1}")
+	@MethodSource("observeLines")
+	void anObservedListDenialIsLoggedOnlyWithoutItsOwnRecord(ListDetail detail, boolean auditEnabled) {
+		properties.setMode(Mode.OBSERVE);
+		properties.getAudit().setEnabled(auditEnabled);
+		properties.getAudit().setListDetail(detail);
+		governsListedOfferings();
+		List<Object> stored = offerings(STORED);
+		stores(FIND_ENTITIES, stored);
+		long denied = stored.stream().filter(PolicyEnforcingEntityRepositoryTest::denied).count();
+
+		List<ILoggingEvent> logged = infoLogged(() -> pageAsConsumer(FIND_ENTITIES, OFFSET, STORED));
+
+		boolean ownRecords = auditEnabled && detail != ListDetail.SUMMARY;
+		assertEquals(ownRecords ? 0 : denied, logged.size());
+		assertEquals(ownRecords ? denied : 0, auditPublisher.records.stream()
+				.filter(record -> record instanceof AccessAuditRecord.Decision decision && !decision.permitted())
+				.count());
 	}
 }
