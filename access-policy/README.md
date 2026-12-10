@@ -51,6 +51,16 @@ In the `redis` profile the same three go under `redis.caches`, without `maximumS
 `src/{main,test}/resources/application-{in-memory,redis}.yaml` already declares them, e.g.
 [product-catalog](../product-catalog/src/test/resources/application-in-memory.yaml).
 
+**On an NGSI-LD broker, the count header must arrive.** The container index checks every scan against the broker's
+total, so `general.countHeader` (env `GENERAL_COUNT_HEADER`) must name the header the broker sends,
+`NGSILD-Results-Count` for Orion-LD and Scorpio. Every module's `application.yaml` sets it; an empty override (e.g. a
+blank Helm value) fails the boot in `common`'s
+[AccessPolicyCountHeaderGuard](../common/src/main/java/org/fiware/tmforum/common/configuration/AccessPolicyCountHeaderGuard.java).
+A broker or proxy that does not send the header is only caught at read time: the index never loads, and every
+offering and category in a catalog answers `404`, also under `fail-open: true`
+([ARCHITECTURE § Defaults and failure modes](../doc/access-policies/ARCHITECTURE.md#defaults-and-failure-modes)).
+PostgreSQL needs nothing.
+
 **Migrate observe-first.** In `mode: observe` the PDP is asked exactly as in `enforce` for reads by id and for the
 contract check, and for a list over the one page it returns. Nothing is filtered or refused: every would-be drop is
 logged once at `INFO` (type, id, subject or `anonymous`, decision source, policy uid, reason), and recorded by the
