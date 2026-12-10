@@ -27,6 +27,16 @@ access-policy:
     audience: tmforum-api
 ```
 
+The PDP must answer `POST {pdp.url}{pdp.path}` with `200 {"permitted": true|false, "reason": "…"}`; any other
+answer counts as a PDP failure. The request shape is in
+[ARCHITECTURE.md § The PDP contract](../doc/access-policies/ARCHITECTURE.md#the-pdp-contract). Policies are not
+registered at the PDP, they travel with the entity: an offering carries them as `accessPolicy`/`contractPolicy` on a
+`productOfferingTerm`, a catalog or category as a top-level `accessPolicy`, a product or service specification in a
+characteristic value. An extension needs a `@schemaLocation` that admits it, or the write answers `400`. An entity
+without a policy is decided by `default-decision` (default `allow`), so an observe run against unpoliced entities
+logs no would-be drop. See
+[POLICY_EXAMPLES.md](../doc/access-policies/POLICY_EXAMPLES.md#an-entity-restricted-by-a-subject-attribute).
+
 The feature needs three caches. `DecisionCache`, `CursorMemo` and `CompositionCache` are eager and fail the boot
 with `No cache configured for name: <cache>` when theirs is missing, whatever `cursor-memo.enabled` says. In the
 `in-memory` profile:
@@ -61,8 +71,9 @@ offering and category in a catalog answers `404`, also under `fail-open: true`
 ([ARCHITECTURE § Defaults and failure modes](../doc/access-policies/ARCHITECTURE.md#defaults-and-failure-modes)).
 PostgreSQL needs nothing.
 
-**Migrate observe-first.** In `mode: observe` the PDP is asked exactly as in `enforce` for reads by id and for the
-contract check, and for a list over the one page it returns. Nothing is filtered or refused: every would-be drop is
+**Migrate observe-first.** In `mode: observe`, reads by id and the contract check ask the PDP exactly as in
+`enforce`. A list is decided only over the one page storage returns: no refill, no `exact` count scan, no cursor
+memo. So do not size PDP load or `max-scan` from an observe run, because `enforce` asks more. Nothing is filtered or refused: every would-be drop is
 logged once at `INFO` (type, id, subject or `anonymous`, decision source, policy uid, reason), and recorded by the
 audit when `audit.enabled` is on. Read those lines for the callers that do not forward a user token (see
 [What it does not protect](#what-it-does-not-protect)), give them tokens and write the policies that permit them,
@@ -83,7 +94,7 @@ Durations need a unit (`60s`).
 | `overfetch-factor` | `4` | Multiple of the remaining page read per storage call while refilling. |
 | `max-window` | `1000` | Largest window of one storage call; keep it at or below 1000 on Orion-LD and Scorpio. |
 | `max-concurrent-lists` | `32` | Decided lists in flight per process; one more answers `503` in `enforce`. |
-| `max-concurrent-lists-per-subject` | `4` | Decided lists in flight per identity (anonymous callers per client address). |
+| `max-concurrent-lists-per-subject` | `4` | Decided lists in flight per identity; one more answers `503` in `enforce`. Anonymous callers are keyed by client address, which is only as trustworthy as the proxy setting the forwarding header; without one, all anonymous lists share these slots. |
 | `max-container-scan` | `5000` | Catalogs plus categories the container index may scan; past it every contained offering and category is denied. |
 | `max-contract-offerings` | `100` | Distinct offerings one order or quote write may reference; more answer `400`. |
 | `max-references` | `1000` | Ids the reference checks of one request may name in total; more answer `400`. |

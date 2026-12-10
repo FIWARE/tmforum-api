@@ -18,8 +18,10 @@ beans exist, so nothing is decided, cached, logged or audited. The exceptions ar
 
 ## Shipped phases
 
-The phases are those of [ARCHITECTURE.md § Rollout](./doc/access-policies/ARCHITECTURE.md#rollout), the ticket ids
-those of [TICKETS.md](./doc/access-policies/TICKETS.md).
+The phases and ticket ids are those of [TICKETS.md](./doc/access-policies/TICKETS.md), which follows
+[ARCHITECTURE.md § Rollout](./doc/access-policies/ARCHITECTURE.md#rollout). Ticket ids are zero-padded (AP-01 …
+AP-23). Decision records are not (AP-1 … AP-10 in [DECISIONS.md](./doc/access-policies/DECISIONS.md)), and AP-10
+the ticket is not AP-10 the decision.
 
 | Phase | Content | Status | Tickets |
 |---|---|---|---|
@@ -54,7 +56,7 @@ What phase 6 not shipping means:
 * **PDP failures** follow `fail-open` (default `false`) and `mode`: under `enforce` a single `get` hides the entity,
   a list and the contract check answer `503` with `Retry-After`, and a write referencing a governed entity answers
   `400`. Limits (`max-scan`, `max-references`, `max-contract-offerings`) answer `400`, a full
-  `max-concurrent-lists` answers `503`.
+  `max-concurrent-lists` or `max-concurrent-lists-per-subject` answers `503`.
 * **`mode: observe`** asks the PDP as `enforce` does for reads by id and for the contract check, but for a list only
   over the one page storage returns: no refill, no `exact` count scan, no cursor memo. It filters and refuses
   nothing; every would-be drop is logged once at `INFO`. Start here, but do not size PDP load or `max-scan` from an
@@ -92,7 +94,7 @@ silently ignored. Delete them:
 
 | Key | Why it is gone |
 |---|---|
-| `access-policy.owner-exempt` | an owner exemption is a rule in the policy ([DECISIONS.md AP-6](./doc/access-policies/DECISIONS.md#ap-6--optional-default-allow-and-every-decision-the-paps)) |
+| `access-policy.owner-exempt` | an owner exemption is a rule in the policy ([decision record AP-6](./doc/access-policies/DECISIONS.md#ap-6--optional-default-allow-and-every-decision-the-paps)) |
 | `access-policy.anonymous-decision` | an anonymous caller is decided by the PDP like any other |
 | `access-policy.bypass-unauthenticated` | no caller is exempted locally ([ARCHITECTURE.md § Bypass](./doc/access-policies/ARCHITECTURE.md#bypass-no-caller-is-exempted-locally)) |
 | `access-policy.bypass-roles` | as above |
@@ -119,11 +121,11 @@ them at the switch.
   before it, a forbidden outcome had no reason and rendered `500`.
 * `DELETE` reads the entity first, as `PATCH` already did: one extra `get` per delete, a `DELETE` of a missing id
   answers `404` before any write, and an entity that cannot be mapped on read can no longer be deleted through the
-  API ([DECISIONS.md AP-8](./doc/access-policies/DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it)).
+  API ([decision record AP-8](./doc/access-policies/DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it)).
 * `Catalog` moved from `product-catalog` to `product-shared-models` and kept its package
   `org.fiware.tmforum.productcatalog.domain`. Code depending on `product-catalog` for it must depend on
   `product-shared-models`
-  ([DECISIONS.md AP-10](./doc/access-policies/DECISIONS.md#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules)).
+  ([decision record AP-10](./doc/access-policies/DECISIONS.md#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules)).
 * `agreement`, `party-role`, `usage-management`, `document-management` and `customer-bill-management` ship
   `resource-shared-models` (and `customer-bill-management` also `service-shared-models`); document-management,
   service-catalog, service-inventory and service-order-management ship `product-shared-models`.

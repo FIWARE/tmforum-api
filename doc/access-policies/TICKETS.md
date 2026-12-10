@@ -1135,7 +1135,7 @@ the two subjects differently.
 * `RELEASE_NOTES_ACCESS_POLICIES.md` in the project root, per the global workflow.
 
 **As built** (ticket 201). [`access-policy/README.md`](../../access-policy/README.md) maps the module's
-Javadoc, with pointers from `AGENTS.md` and the root [README.md](../../README.md).
+Javadoc, with a pointer from the root [README.md](../../README.md).
 [DECISIONS.md](./DECISIONS.md) records the carriers' home as
 [AP-10](./DECISIONS.md#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules), marks
 AP-1..AP-6 accepted and corrects D1–D6 in place. The work-in-progress banners are replaced by status lines.
