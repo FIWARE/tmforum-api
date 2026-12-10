@@ -29,7 +29,8 @@ The project also contains 4 non-module folders:
   inside the K3S setup. Also contains a kubernetes manifest for running the api-implementations.
 - [doc](doc) - design documentation for features that need more than a release note. Currently:
   [access policies](doc/access-policies/README.md), an optional per-entity access control layer for
-  the catalog, ordering and quote APIs.
+  the catalog, ordering and quote APIs. Its code is the [access-policy](access-policy) module;
+  [access-policy/README.md](access-policy/README.md) explains how to enable it and what it does not protect.
 
 ## Building
 
