@@ -59,11 +59,11 @@ None of them should be discovered during Phase 2.
 
 | # | What the design says | What the code says | Ticket |
 |---|---|---|---|
-| **D1** | `PolicyEnforcingEntityRepository` is `@Primary` and injects `NgsiLdEntityRepository` by concrete type | Three ways wrong on `ticket-88/work`. `access-policy` cannot see that class, and **both ArchUnit rules forbid it anyway**: [`StorageBoundaryTest`](../../common/src/test/java/org/fiware/tmforum/common/architecture/StorageBoundaryTest.java) and [`ControllerStorageBoundaryTest`](../../all-in-one/src/test/java/org/fiware/tmforum/architecture/ControllerStorageBoundaryTest.java). There are now **two** adapters, so naming one leaves the other undecorated. And **`@Primary` is already taken**: `PostgresEntityRepository` and `PostgresReferencesRepository` are both `@Singleton @Primary @Requires(env = postgresql)`, which is how an adapter wins over the NGSI-LD one — a third `@Primary` bean makes the injection ambiguous | [AP-02](#ap-02--a-qualifier-for-the-storage-adapter-so-a-decorator-is-possible-at-all) |
+| **D1** | `PolicyEnforcingEntityRepository` is `@Primary` and injects `NgsiLdEntityRepository` by concrete type | Three ways wrong on `ticket-88/work`. `access-policy` cannot see that class, and **both ArchUnit rules forbid it anyway**: [`StorageBoundaryTest`](../../common/src/test/java/org/fiware/tmforum/common/architecture/StorageBoundaryTest.java) and [`ControllerStorageBoundaryTest`](../../all-in-one/src/test/java/org/fiware/tmforum/architecture/ControllerStorageBoundaryTest.java). There are now **two** adapters, so naming one leaves the other undecorated. And **`@Primary` is already taken**: `PostgresEntityRepository` and `PostgresReferencesRepository` are both `@Singleton @Primary @Requires(env = postgresql)`, which is how an adapter wins over the NGSI-LD one — a third `@Primary` bean makes the injection ambiguous. **Resolved by AP-02** ([ticket 180](#ap-02--a-qualifier-for-the-storage-adapter-so-a-decorator-is-possible-at-all)): the adapters carry `@StorageAdapter` and none is `@Primary`, so the decorator injects `@StorageAdapter EntityRepository` | [AP-02](#ap-02--a-qualifier-for-the-storage-adapter-so-a-decorator-is-possible-at-all) |
 | **D2** | "One seam covers everything … and reads from `ReferenceValidationService` — all of them" ([AP-3](./DECISIONS.md#ap-3--enforce-at-the-storage-port)) | `ReferenceValidationService` reads through [`ReferenceReadRepository`](../../storage-api/src/main/java/org/fiware/tmforum/storage/ReferenceReadRepository.java), a **different port**. A decorator on `EntityRepository` does not see it, which leaves an existence oracle open against [C7](./ANALYSIS.md#constraints-that-shape-any-solution). On `ticket-88/work` the port grew a bulk `findReferences` and `StoredReference.version`, so the oracle now leaks the current version label of a hidden entity too — every governed type is in `VersionedEntity.VERSIONED_TYPES`. **Resolved by AP-17** ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)): `PolicyEnforcingReferenceReadRepository` decorates the port and drops references the subject may not read | [AP-17](#ap-17--close-the-reference-port-existence-oracle) |
-| **D3** | A denied order answers `403` | [`TmForumExceptionReason`](../../common/src/main/java/org/fiware/tmforum/common/exception/TmForumExceptionReason.java) has no `FORBIDDEN`, and [`TmForumExceptionHandler`](../../common/src/main/java/org/fiware/tmforum/common/exception/TmForumExceptionHandler.java)'s `default ->` renders `500` | [AP-15](#ap-15--a-forbidden-exception-reason) |
+| **D3** | A denied order answers `403` | [`TmForumExceptionReason`](../../common/src/main/java/org/fiware/tmforum/common/exception/TmForumExceptionReason.java) has no `FORBIDDEN`, and [`TmForumExceptionHandler`](../../common/src/main/java/org/fiware/tmforum/common/exception/TmForumExceptionHandler.java)'s `default ->` renders `500`. **Resolved by AP-15** ([AP-5](./DECISIONS.md#ap-5--a-denied-read-answers-404-a-denied-order-answers-403)): `TmForumExceptionReason.FORBIDDEN` exists and renders `403` | [AP-15](#ap-15--a-forbidden-exception-reason) |
 | **D4** | "The policy arrives with the entity … `productOfferingTerm.accessPolicy` is deserialised with the offering" | [`ProductOfferingTerm`](../../product-shared-models/src/main/java/org/fiware/tmforum/product/ProductOfferingTerm.java) has four fields and none of them is a policy. The pair survives in `Entity.additionalProperties` as `UnmappedProperty`, through a nested `PROPERTY_LIST` mapping. **Resolved by AP-01: preserved** on all three storages and through the Redis cache, except the offering term on Scorpio, where it is lossy: the single-element `permission` is compacted to an object, which `ScopedPolicyResolution` still resolves ([correction](./AP-01_FINDINGS.md)). This holds provided the term carries a `@schemaLocation` (without one the POST is a `400`). Both specification carriers are preserved too ([finding](./AP-01_FINDINGS.md)) | [AP-01](#ap-01--prove-the-policy-survives-the-entity-round-trip) |
-| **D5** | "Writes pass straight through" | New on `ticket-88/work`: `ControllerStorageBoundaryTest` now fails any class outside the two adapter packages that calls `createDomainEntity`/`updateDomainEntity`/`deleteDomainEntity` without implementing `EntityEventPublisher`. A decorator of `EntityRepository` has to implement those three methods, and delegating them **violates that rule** | [AP-08](#ap-08--the-decorator-get-only) |
+| **D5** | "Writes pass straight through" | New on `ticket-88/work`: `ControllerStorageBoundaryTest` now fails any class outside the two adapter packages that calls `createDomainEntity`/`updateDomainEntity`/`deleteDomainEntity` without implementing `EntityEventPublisher`. A decorator of `EntityRepository` has to implement those three methods, and delegating them **violates that rule**. **Resolved by AP-08** ([AP-8](./DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it)): `ControllerStorageBoundaryTest` exempts `PolicyEnforcingEntityRepository`, whose write methods delegate to the `@StorageAdapter` and then evict its caches | [AP-08](#ap-08--the-decorator-get-only) |
 | **D6** | A denied read answers `404`, and the architecture's action model covers `delete` | [`AbstractApiController#delete`](../../common/src/main/java/org/fiware/tmforum/common/rest/AbstractApiController.java) goes straight to `eventPublisher.deleteWithEvent`, which reads nothing first on either backend (`DirectEntityEventPublisher.deleteWithEvent` is `repository.deleteDomainEntity`; the PostgreSQL one delegates straight to its own repository). A read-side decorator therefore lets anyone who learns an id delete a restricted entity. `patch` does read first, so it is covered. **Resolved by AP-23** ([AP-8](./DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it)): `delete` reads through the port first, as `patch` does | [AP-23](#ap-23--deny-writes-to-entities-the-subject-cannot-read) |
 
 D4 is still the one that matters. Every later ticket assumes the policy is readable from the domain object
@@ -210,6 +210,12 @@ exactly how the active adapter wins. A decorator that is also `@Primary` makes t
   of the ticket and the only thing in it that can be wrong.
 
 **Tests.** `StorageAdapterQualifierTest` in `storage-api` or `common`, plus the existing suite green.
+
+**Resolved** (ticket 180). The adapters carry `@StorageAdapter` and are selected by `@Requires` alone
+(PostgreSQL `env = postgresql`, NGSI-LD `notEnv = postgresql`); none is `@Primary` any more, so the
+decorator is the only primary bean. `@Replaces` was not used, because it hides the adapter from the
+decorator. The problem statement above describes the state before this ticket
+([AP-3](./DECISIONS.md#ap-3--enforce-at-the-storage-port)).
 
 ---
 
@@ -1119,12 +1125,19 @@ the two subjects differently.
   [AP-07](#ap-07--the-policycarrier-spi-and-direct-policy-resolution) (where the carriers live) and
   [AP-17](#ap-17--close-the-reference-port-existence-oracle) (the reference port) into
   [DECISIONS.md](./DECISIONS.md), and correct the claims
-  [D1–D4](#blocking-design-corrections) falsify.
+  [D1–D6](#blocking-design-corrections) falsify.
 * `CLAUDE.md` was dropped on this base in favour of `AGENTS.md` alone, so every pointer added here goes
   into `AGENTS.md` — its *Project Structure* and *Important Files* blocks, beside the `storage-api` and
   `storage-postgresql` entries.
 * Remove the `:construction:` banners from this folder once the feature ships.
 * `RELEASE_NOTES_ACCESS_POLICIES.md` in the project root, per the global workflow.
+
+**As built** (ticket 201). [`access-policy/README.md`](../../access-policy/README.md) maps the module's
+Javadoc, with pointers from `AGENTS.md` and the root [README.md](../../README.md).
+[DECISIONS.md](./DECISIONS.md) records the carriers' home as
+[AP-10](./DECISIONS.md#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules), marks
+AP-1..AP-6 accepted and corrects D1–D6 in place. `RELEASE_NOTES_ACCESS_POLICIES.md` in the project root
+is the epic's release note.
 
 ---
 

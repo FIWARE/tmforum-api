@@ -25,10 +25,12 @@ and orderable only to participants established in DE, AT or CH."*
 
 ## Why it lands in this project
 
-The short version — the long one is [DECISIONS.md AP-2](./DECISIONS.md#ap-3--enforce-at-the-storage-port):
+The short version — the long one is [DECISIONS.md AP-3](./DECISIONS.md#ap-3--enforce-at-the-storage-port):
 
-* **The policy is a field of the entity.** The component that just loaded the offering already holds
-  its policy. Anything outside has to fetch it again, over HTTP, with privileged credentials.
+* **The policy is carried by the entity.** The component that just loaded the offering already holds
+  its policy. Anything outside has to fetch it again, over HTTP, with privileged credentials. It is
+  not a typed field: it survives in `Entity.additionalProperties` and needs a `@schemaLocation`
+  ([D4](./TICKETS.md#blocking-design-corrections), [AP-01_FINDINGS](./AP-01_FINDINGS.md)).
 * **Paging.** This project implements TMF630 pagination properly — `X-Result-Count`,
   `X-Total-Count`, `Link` with `self`/`first`/`prev`/`next`/`last`, and `206 Partial Content`, all
   derived from `PagedResult` in [`AbstractApiController#list`](../../common/src/main/java/org/fiware/tmforum/common/rest/AbstractApiController.java)
