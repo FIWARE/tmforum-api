@@ -176,19 +176,6 @@ data:
           }
       }
     }
-  entity-access-policy-schema.json: |-
-    {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "$id": "http://localhost:3000/entity-access-policy-schema.json",
-      "title": "Test Schema - ODRL access policy on a catalog or category",
-      "description": "Test Schema - ODRL access policy on a catalog or category",
-      "type": "object",
-      "properties": {
-          "accessPolicy": {
-              "type": "object"
-          }
-      }
-    }
   tmf-access-policy.json: |-
     {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
