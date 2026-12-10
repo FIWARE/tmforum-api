@@ -399,9 +399,12 @@ read that does ([Bypass](#bypass-no-caller-is-exempted-locally)). Every other go
 one `AccessDecision`. A denial is an empty `Mono`, so the controller answers the same `404` as for a
 genuine miss; in `mode: observe` it is logged instead.
 
-Writes pass straight through. The port's write side is untouched; `update` and `delete` are gated by
-the controller's `get` before the write ([AP-8](./DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it)),
-and ordering is handled separately ([Writes](#writes-ordering-and-quoting)).
+The decorator decides no write. API writes go through an `EntityEventPublisher` straight to the adapter
+and never reach it; its `createDomainEntity`/`updateDomainEntity`/`deleteDomainEntity` serve direct port
+writers only, delegate, and then evict the `CompositionCache`/`CursorMemo` entries the write invalidates.
+`update` and `delete` are gated by the controller's `get` before the write
+([AP-8](./DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it)), and ordering is handled
+separately ([Writes](#writes-ordering-and-quoting)).
 
 ### `SubjectResolutionFilter`
 

@@ -211,6 +211,12 @@ exactly how the active adapter wins. A decorator that is also `@Primary` makes t
 
 **Tests.** `StorageAdapterQualifierTest` in `storage-api` or `common`, plus the existing suite green.
 
+**Resolved** (ticket 180). The adapters carry `@StorageAdapter` and are selected by `@Requires` alone
+(PostgreSQL `env = postgresql`, NGSI-LD `notEnv = postgresql`); none is `@Primary` any more, so the
+decorator is the only primary bean. `@Replaces` was not used, because it hides the adapter from the
+decorator. The problem statement above describes the state before this ticket
+([AP-3](./DECISIONS.md#ap-3--enforce-at-the-storage-port)).
+
 ---
 
 ## Phase 1 — the module, the subject, the PDP
@@ -1119,12 +1125,19 @@ the two subjects differently.
   [AP-07](#ap-07--the-policycarrier-spi-and-direct-policy-resolution) (where the carriers live) and
   [AP-17](#ap-17--close-the-reference-port-existence-oracle) (the reference port) into
   [DECISIONS.md](./DECISIONS.md), and correct the claims
-  [D1–D4](#blocking-design-corrections) falsify.
+  [D1–D6](#blocking-design-corrections) falsify.
 * `CLAUDE.md` was dropped on this base in favour of `AGENTS.md` alone, so every pointer added here goes
   into `AGENTS.md` — its *Project Structure* and *Important Files* blocks, beside the `storage-api` and
   `storage-postgresql` entries.
 * Remove the `:construction:` banners from this folder once the feature ships.
 * `RELEASE_NOTES_ACCESS_POLICIES.md` in the project root, per the global workflow.
+
+**As built** (ticket 201). [`access-policy/README.md`](../../access-policy/README.md) maps the module's
+Javadoc, with pointers from `AGENTS.md` and the root [README.md](../../README.md).
+[DECISIONS.md](./DECISIONS.md) records the carriers' home as
+[AP-10](./DECISIONS.md#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules), marks
+AP-1..AP-6 accepted and corrects D1–D6 in place. `RELEASE_NOTES_ACCESS_POLICIES.md` in the project root
+is the epic's release note.
 
 ---
 
