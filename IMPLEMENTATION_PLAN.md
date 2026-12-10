@@ -387,10 +387,19 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   `authorizationPolicy`; `contractPolicy` excluded) is checked:
   - Every action check here (and the `use` check above) goes through
     `ResourceConstraintDetector.applicableRules(policy, action, vocabulary)`. The vocabulary is
-    `Vocabulary.of(...)` over the `AccessPolicyProperties` bound in the migrator's broker context, which reads the
-    same `access-policy.resource-constraints.*` keys as the API (the properties bean is not gated by
-    `access-policy.enabled`, so it binds with the feature off), falling back to the `DEFAULT_*` constants. Running
-    the migrator with the API's configuration therefore expands bodies exactly as the deployed detector does.
+    `Vocabulary.of(...)` over the `AccessPolicyProperties` bound in the one context `--storage` starts: the source
+    (broker) context through `MigrationContexts.startSource()` for `--storage broker`, the target context through
+    `startTarget()` for `--storage postgresql`. A PostgreSQL-only deployment therefore needs no broker. The
+    properties bean is not gated by `access-policy.enabled`, so it binds with the feature off, and falls back to the
+    `DEFAULT_*` constants.
+  - The configuration reaches that context one way: a new option `--access-policy-config <file>` (the API's YAML,
+    or a file holding just the block). The command reads it and forwards only the `access-policy.resource-constraints.*`
+    keys into the started context's properties, next to `sourceProperties()`/`targetProperties()`. Other keys in
+    the file are ignored, so the API's `access-policy.enabled` cannot switch filtering on. Micronaut's own env-var
+    and system-property sources stay as they are, but the README names only the option, because map keys such as
+    `prefixes.vc` do not survive the env-var form reliably. Running the migrator with the API's file therefore
+    expands bodies exactly as the deployed detector does; without it, the defaults apply and the report's header
+    says so.
   - `hidden-on-deploy`: no `permission` applies to `read` (action absent, non-string, or `read` / `odrl:read` /
     `http://www.w3.org/ns/odrl/2/read`). Message: "add a `read` permission where the body should keep the entity
     visible". It is a conservative heuristic (Decision 8): when the body has a `use`-applicable permission, the
@@ -408,13 +417,16 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   `contract.negotiation` rules and a top-level policy with only `use` rules are each flagged `hidden-on-deploy`
   (the `use`-only ones with the exact-matching qualifier, a body with only an unrelated action such as `odrl:print`
   without it); a body with a `read` permission, or a rule without `action`, is not; a body whose `read` action
-  is written under a trusted remote ODRL `@context` resolves as it does in the detector; a body with a non-string or unknown
+  is written under a trusted remote ODRL `@context` resolves as it does in the detector; a body whose `read`
+  action uses a prefix defined only in an `--access-policy-config` file is `hidden-on-deploy` without the file and
+  not with it, for both `--storage broker` and `--storage postgresql` (the latter starting no source context); a body with a non-string or unknown
   `dspace:scope` is flagged `previously-unreadable`) and `MigrateAccessPoliciesIT`
   against broker and postgresql (idempotence, no TMForum event and no outbox row, round trip read through the new
   carrier, and a lost-update case: an unrelated attribute changed after the migrator's read, through a test hook
   between read and write, survives the write).
 - Document the command in `data-migrator/README.md`, and in `RUNBOOK_POSTGRESQL.md` if it is relevant there,
-  including the NGSI-LD subscription note.
+  including the NGSI-LD subscription note and `--access-policy-config` (pass the API's configuration file, or
+  the flags use the default vocabulary).
 
 ### Step 8: Documentation: AP-11 and the corrected model
 - `doc/access-policies/DECISIONS.md`: add **AP-11 - One plain access policy as a schema extension**. It covers
@@ -449,7 +461,7 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   defect is resolved by `tmf-access-policy.json`) and `USE_CASES.md` where they describe two policies or scopes.
 - Document the production hosting obligation in the README. Every deployment must serve `tmf-access-policy.json`
   (or a schema that `allOf`s it) at a URL reachable by the API, and an unreachable `@schemaLocation` answers `400`.
-- Document the upgrade procedure: before deploying, run `migrate-access-policies --dry-run` against the current
+- Document the upgrade procedure: before deploying, run `migrate-access-policies --dry-run --access-policy-config <the API's file>` against the current
   storage; add a `use` permission to every existing top-level offering or spec `accessPolicy` that should stay
   orderable, add a `read` permission where the body should keep the entity visible (`hidden-on-deploy`, any binding,
   containers included), and review every `previously-unreadable` body. A flagged term `accessPolicy` is also the
