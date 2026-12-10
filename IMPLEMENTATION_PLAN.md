@@ -26,11 +26,19 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
    (`PolicyCarriers.containerTypes()`, today `Catalog` and `Category`), whichever link reaches it, and never asks
    the container index. A category referenced from `offering.category`, its `parentId` chain and every catalog are
    therefore left out, and so is anything reachable only through them. That also covers their failures: an
-   unreadable, missing or too-deep category reached over `offering.category` is not visited at `use`, records no
-   `UnreadablePolicy` and cannot fail the order (today it sets `childHeldUnreadable`). Its policy is not consulted at
-   `use`, so its readability cannot matter there. At `read` it still counts as today. So a read-only catalog or
-   category policy (UC-3) never blocks an order, and leaving a container out cannot widen access: an offering
-   without own or composed policy falls back to the default decision at `use`, exactly as today.
+   unreadable or too-deep category reached over `offering.category` is not visited by the `use` resolution and
+   records no `UnreadablePolicy` there (today it sets `childHeldUnreadable` at `contract.negotiation` too).
+   **This removes only the containers' `use` evaluation, not their effect on orders.** The order and quote paths
+   read the offering through the `read` gate first (reference validation through
+   `PolicyEnforcingReferenceReadRepository`, and `ContractPolicyCheck.contractCheckFor` through
+   `entityDecorator.gatedOrUnavailable`, which skips hidden ids), and that gate resolves at `read`, containers and
+   their failures included. So a container whose `read` policy hides the offering from the caller, or an unreadable
+   or too-deep category (fail-closed, a too-deep container even under `fail-open`), still makes the order or quote
+   `400` exactly as today; the container fail-closed rules keep applying to every read, the order's included. A
+   *missing* category is a confirmed absence and restricts nothing at either action (`PolicyResolver.visit`), as
+   today. What goes away is a container's `use` rules gating an order of an offering it lets the caller see, and an
+   unreadable container being recorded a second time at `use`. Leaving a container out cannot widen access: an
+   offering without own or composed policy falls back to the default decision at `use`, exactly as today.
    `ContractPolicyCheck` keeps its resource-side refusal, but `subjectSideOnly` only looks at the rules that can
    apply to a `use` request: `permission`, `prohibition` and `obligation` entries whose `action` is absent, not a
    plain string (an object, an array, anything unparseable: conservatively applicable), or `use` / `odrl:use` /
@@ -40,7 +48,8 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
    makes the policy unorderable. This is ODRL vocabulary, not DSP, so Step 5's guard is unaffected. Consequence,
    recorded in AP-11: an orderable offering's own and composed policies must grant `use` (ODRL default deny at the
    PDP), and a container's `use` rules (a catalog's, or a category's reached over `offering.category`), which today
-   could gate orders at `contract.negotiation`, no longer do, nor does an unreadable category on that path.
+   could gate orders at `contract.negotiation`, no longer do. A container that hides the offering at `read`, and an
+   unreadable or too-deep category, still refuse the order through the `read` gate (see above).
    **PDP assumption.** From Step 4 on the whole body reaches the PDP at `use`, `read` rules included, and a `read`
    rule may constrain the resource (UC-7 owner clause), which at `use` is the caller-written order or quote. Skipping
    those rules in `subjectSideOnly` is sound only because the plan requires the PDP to answer a request with action
@@ -138,7 +147,11 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   `LEGACY_VISIBILITY`" and "a `contractPolicy` on a term yields nothing". Both `PolicyViewCoverageTest`s still pass.
   `PolicyCarrierTest` and `PolicyCarriersTest` are adapted to the new `CarriedPolicy` arity.
 - Acceptance: `mvn test -pl access-policy,common,product-shared-models,service-shared-models -am` is green, and
-  `git grep -n contractPolicy -- '*/src/main'` finds nothing outside docs.
+  `git grep -nw contractPolicy -- '*/src/main/*'` finds nothing (`-w` so `contractPolicyCheck` does not match; the
+  pathspec needs the trailing `/*`, since `'*/src/main'` matches no file and passes vacuously). That includes the
+  Javadoc of `OwnAccessPolicyCarrier` (`:19`) and `ProductOfferingPolicyCarrier` (`:21`), which are rewritten to
+  name only the bindings that are read. Step 7's migrator later reads `contractPolicy` under
+  `data-migrator/*/src/main` to report it; from then on the check excludes `data-migrator`.
 
 ### Step 3: Replace `PolicyScope` with `PolicyAction` across the engine (wire-preserving)
 - Add `PolicyAction` enum (`READ("read")`, `USE("use")`) in `access-policy`. Replace every `PolicyScope` parameter
@@ -175,9 +188,10 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   Add `PolicyResolverContainerTest` cases, parameterized over the path that reaches the container: a catalog
   listing the offering (container index), a category in the offering's own `category` list, and that category's
   `parentId` parent. For each, a `read`-only (in this step: `catalog`-scoped) container policy is not consulted at
-  `USE` and still is at `READ` (the subject it denies is hidden). Add the failure cases: an unreadable, a missing
-  and a too-deep category over `offering.category` record no `UnreadablePolicy` at `USE` and still do at `READ`, and
-  at `USE` the container index is never fetched.
+  `USE` and still is at `READ` (the subject it denies is hidden). Add the failure cases: an unreadable and a
+  too-deep category over `offering.category` record no `UnreadablePolicy` at `USE` and still do at `READ`, a missing
+  one records none at either action, and at `USE` the container index is never fetched. These are
+  resolution-level assertions only; order outcomes are Step 6's.
   Add a `PolicyResolverTest` case for the re-wrap: an offering composed of a `ProductSpecification` whose
   `authorizationPolicy` characteristic (`LEGACY_VISIBILITY`) reaches the union with its binding intact, so it is
   dropped at `USE` and kept at `READ` (and dropped at both with `legacy-bindings=false`).
@@ -301,10 +315,14 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   `odrl:target` refinement of its `read` rule reaches the stub PDP unchanged, on a read and on an order. Assert on
   the stub's recorded request body and on the absence of an `UNREADABLE` audit record.
 - Containers at `use`, parameterized over the three paths that reach a container: a catalog listing the offering,
-  a category in the offering's own `category` list, and that category's `parentId` parent. Each container carries a
-  `read`-only policy that denies some subject S. The offering is orderable (and quotable) for S when its own policy
-  permits S to `use`, and it is still hidden from S at `read`. A missing or unreadable category in
-  `offering.category` does not fail the order either.
+  a category in the offering's own `category` list, and that category's `parentId` parent. Two parts, because
+  the order and quote paths read the offering through the `read` gate before the `use` check (Decision 3):
+  (a) the container's policy permits subject S at `read` and has no `use` permission (and, as a second case, a
+  `use` permission denying S). The order and quote are created for S when the offering's own policy grants S
+  `use`. This proves the container is not asked at `use`. (b) A container whose `read` policy denies S, an
+  unreadable category and a too-deep category in `offering.category` each still make S's order and quote `400`, as
+  today, because the read gate hides the offering. A missing category in `offering.category` does not affect the
+  order.
 - Composition: two equal policies over different paths make one PDP call (stub request counter), and two different
   ones both apply, with either one denying denying.
 - Round trip: `ProductOfferingPolicyRoundTripIT` and `ServiceSpecificationPolicyRoundTripIT` write and read back
@@ -390,7 +408,8 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   connector), the binding table (before and after), the rejected typed-field/codegen alternative, Decisions 1-9
   above (`scope` dropped plus `request-scopes`, marked as the product owner's choice for wistefan to confirm before
   merge; legacy visibility-only; `use` over the entity's own and composed policies, containers left out by type (so also a category reached
-  over `offering.category` and its `parentId` chain, failures included), with
+  over `offering.category` and its `parentId` chain) from the `use` resolution only, while the order path's `read`
+  gate keeps every container rule and fail-closed case in force for orders exactly as before, with
   `subjectSideOnly` limited to `use`-applicable rules, and its consequences; filter-then-collapse; hash keying
   instead of uid; the audit field; `--remove-legacy` never touching a term's `accessPolicy`, which `fdsc-edc`
   reads), and the deliberate absence of a `contractPolicy`
@@ -406,7 +425,8 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   configurable detector vocabulary and the `scope`-less request.
 - `POLICY_EXAMPLES.md`: rewrite every example as one top-level `accessPolicy` without `dspace:scope`. UC-2 uses
   `read` and `use` permissions. Replace § Scoping with § Actions (`read` = visible, `use` = orderable/quotable;
-  the offering's own and composed policies must grant `use`, containers (catalogs, and categories however they are linked) are not asked at `use`; a `use` rule must
+  the offering's own and composed policies must grant `use`, containers (catalogs, and categories however they are linked) are not asked at `use`, but an order still needs
+  the offering visible at `read`, so a container that hides it, or an unreadable one, still refuses the order; a `use` rule must
   constrain only the subject, a `read` rule may constrain the resource, which relies on the PDP never answering
   a `use` request from a `read` rule (Decision 3)). Update § What the PDP
   receives (no `scope`), and add a short section on authoring for both this project and the connector.
