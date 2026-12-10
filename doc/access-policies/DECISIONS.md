@@ -16,7 +16,7 @@ Status column names the ticket a decision was taken or amended in.
 | [AP-7](#ap-7--validate-tokens-with-nimbus-jose-jwt-not-micronaut-security) | Validate tokens with `nimbus-jose-jwt`, not `micronaut-security` | Accepted (ticket AP-04) |
 | [AP-8](#ap-8--a-write-is-gated-by-the-read-before-it) | A write is gated by the read before it | Accepted (ticket AP-23) |
 | [AP-9](#ap-9--hide-references-the-subject-may-not-read) | Hide references the subject may not read | Accepted (ticket AP-17) |
-| [AP-10](#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules) | Carriers and resource views live in the shared-models modules | Accepted (ticket AP-07) |
+| [AP-10](#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules) | Carriers and resource views live in the shared-models modules | Accepted (tickets AP-07, AP-14) |
 
 ---
 
@@ -504,7 +504,9 @@ moved from `product-catalog` to `product-shared-models` and kept its package `pr
 `access-policy` sees no domain, `common` or NGSI-LD class, which
 [`DomainBoundaryTest`](../../access-policy/src/test/java/org/fiware/tmforum/accesspolicy/architecture/DomainBoundaryTest.java)
 asserts. Taken in ticket [AP-07](./TICKETS.md#ap-07--the-policycarrier-spi-and-direct-policy-resolution)
-for the carriers; [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) moved the views
+for the offering and specification carriers; ticket
+[AP-14](./TICKETS.md#ap-14--catalog-and-category-policies) added the catalog and category carriers and
+moved `Catalog`; [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) moved the views
 there from the API modules.
 
 **Consequences.**
