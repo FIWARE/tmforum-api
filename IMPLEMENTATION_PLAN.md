@@ -16,14 +16,26 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
    (`PolicyBinding.ACCESS_POLICY` | `PolicyBinding.LEGACY_VISIBILITY`). A legacy binding (the `authorizationPolicy`
    characteristic, or a term's `accessPolicy`) is a visibility policy: it is consulted for `read` and skipped for
    `use`. The new top-level `accessPolicy` is consulted for both.
-3. **`use` asks the same composed set as `read`**, minus legacy bindings: own, composed and container policies.
-   This means no container writer can widen access. The consequence is that every policy on an orderable
-   offering's path must grant `use` (ODRL default deny). The docs say so. `ContractPolicyCheck` keeps its
-   resource-side refusal (`subjectSideOnly`) unchanged. It now applies to the whole plain policy, so an orderable
-   offering's policies must stay subject-side (UC-7 owner clauses belong on non-orderable entities until ticket 25,
-   per-operation policies). **The reviewer of this plan should confirm this, or choose own-policy-only at `use`.**
+3. **`use` asks the entity's plain policy, not its containers** (the ticket's "asking the entity's plain access
+   policy with `action: use`"). At `use`, `PolicyResolver` consults the offering's own top-level policy plus its
+   composed, non-container policies (`Walk.childHeld`, e.g. its `ProductSpecification`), without legacy bindings.
+   Container-held policies (`Catalog`, `Category`) are left out, as their `catalog`-scoped rules are today. So a
+   read-only catalog policy (UC-3) never blocks an order, and leaving a container out cannot widen access: an
+   offering without own or composed policy falls back to the default decision at `use`, exactly as today.
+   `ContractPolicyCheck` keeps its resource-side refusal, but `subjectSideOnly` only looks at the rules that can
+   apply to a `use` request: `permission`, `prohibition` and `obligation` entries whose `action` is absent, not a
+   plain string (an object, an array, anything unparseable: conservatively applicable), or `use` / `odrl:use` /
+   `http://www.w3.org/ns/odrl/2/use` (keys and values resolved with the detector's prefix/context handling).
+   Policy-level keys outside the rule arrays (a policy-level `target`, `inheritFrom`) apply to every rule and are
+   still checked. A `read` rule with a UC-7 owner clause or a `dspace:scope` target refinement therefore no longer
+   makes the policy unorderable. This is ODRL vocabulary, not DSP, so Step 5's guard is unaffected. Consequence,
+   recorded in AP-11: an orderable offering's own and composed policies must grant `use` (ODRL default deny at the
+   PDP), and a container's `use` rules, which today could gate orders at `contract.negotiation`, no longer do.
 4. **Dual-read precedence:** none is needed. Both bindings are collected, equal bodies collapse by hash, and
-   different bodies must both permit. A legacy binding can only narrow access.
+   different bodies must both permit. A legacy binding can only narrow access. **Order:** the binding/action filter
+   runs first, the digest collapse second, so a body present under both bindings survives at `use` via its
+   `ACCESS_POLICY` entry (and, with `legacy-bindings=false`, at every action). When the same digest survives
+   twice, the `ACCESS_POLICY` entry's location and label are kept.
 5. **Legacy read-compat** is gated by `access-policy.legacy-bindings` (default `true`, deprecated, with a WARN at
    startup while it is on). Carriers always emit legacy policies tagged `LEGACY_VISIBILITY`. The property is
    applied at resolution, per call, so cached `CompositionNode`s do not depend on it.
@@ -44,7 +56,9 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
 - Add the same body as key `tmf-access-policy.json` to the `schema-provider` ConfigMap in
   `k3s/schema-provider/static-fileserver.yaml`, served at `http://localhost:3000/schemas/tmf-access-policy.json`.
   Keep `entity-access-policy-schema.json` and `product-offering-term-policy-schema.json` for now, because existing
-  ITs use them. Later steps move the ITs over, and Step 7 deletes the old keys.
+  ITs use them. Steps 2 and 4 move the ITs over, and Step 6 deletes `entity-access-policy-schema.json`. It keeps
+  `product-offering-term-policy-schema.json`, because that schema admits `contractPolicy` and `accessPolicy` on a
+  term, which the legacy-binding and `contractPolicy`-ignored ITs need.
 - Add a unit test in `common` (e.g. `common/src/test/.../accesspolicy/AccessPolicySchemaTest`). It parses the
   repo file and the ConfigMap entry (read the YAML with the Jackson YAML module, or with the SnakeYAML that Micronaut
   already brings) and asserts that the two are equal JSON, that `required` is absent, and that `accessPolicy` is an
@@ -99,8 +113,12 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   `LoggingAccessAuditSink` (structured field `scope` -> `action`).
 - `ScopedPolicyResolution.resolve(carried, own, action)` keeps its current narrowing for now. It maps the action to
   the scope string internally (`READ` -> `catalog`, `USE` -> `contract.negotiation`) and drops `LEGACY_VISIBILITY`
-  policies for `USE`, and for every action when `legacy-bindings` is `false`. The property is read per call through
-  `AccessPolicyProperties`, so pass the flag in from `PolicyResolver`/`PolicyCarrier.resolve`.
+  policies for `USE`, and for every action when `legacy-bindings` is `false`. This binding filter runs before any
+  collapse (Decision 4). The property is read per call through `AccessPolicyProperties`, so pass the flag in from
+  `PolicyResolver`/`PolicyCarrier.resolve`.
+- `PolicyResolver.union` for `USE` resolves `walk.childHeld` (with `childHeldUnreadable`) instead of
+  `walk.carried`, so container-held policies are left out at `use` (Decision 3); `isContainerHeldOnly` only applies
+  to `READ`. The walk itself is unchanged, so the container index is still fetched once per decision.
 - `ValidationRequest.of(policy, action, resource, subject, scope)` takes the scope as an optional (nullable) value.
   `AccessPolicyProperties.Pdp` gets `request-scopes` (`Map<String,String>`), and `DecisionCache` looks it up per
   action. In this step the defaults are `read: catalog` and `use: contract.negotiation`, so the wire request is
@@ -114,9 +132,11 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   (the fixtures in `access-policy/src/test/resources/pdp/` are unchanged, which proves the wire is identical). Add
   a parameterized `ScopedPolicyResolutionTest` case for "legacy binding is dropped for `USE`" and "dropped for every
   action with `legacy-bindings=false`".
-- The only behaviour change in this step is that legacy bindings stop gating `use` (Decision 2), which affects
-  only ITs that relied on contract-scoped rules inside an `authorizationPolicy` characteristic. Move those rules to
-  the top-level binding.
+  Add `PolicyResolverContainerTest` cases: at `USE` a container's policy is not consulted, at `READ` it still is.
+- The behaviour changes in this step are that legacy bindings stop gating `use` (Decision 2) and containers stop
+  gating `use` (Decision 3). They affect only ITs that relied on contract-scoped rules inside an
+  `authorizationPolicy` characteristic or on a catalog/category. Move those rules to the offering's top-level
+  binding.
 - Acceptance: `mvn test -pl access-policy -am` and the shared-models tests are green, and the existing ITs pass
   apart from the audit field rename in `AccessPolicyAuditIT` and the legacy case above.
 
@@ -125,9 +145,11 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   the ticket's "`ScopedPolicyResolutionTest` (rewritten)"). For each carried policy:
   - A null entry stays `UnreadablePolicy` (`NULL_CARRIED_POLICY`), and so does a non-object (`NOT_AN_OBJECT`).
     These are the only body-level unreadable reasons that remain.
-  - Every other policy is kept whole, keyed by `CanonicalJson.policyDigest(policy)`, in carried order. An equal
-    digest collapses.
-  - Keep the binding/action filter from Step 3.
+  - First apply the binding/action filter from Step 3 (drop `LEGACY_VISIBILITY` for `USE`, and for every action
+    with `legacy-bindings=false`).
+  - Then keep every remaining policy whole, keyed by `CanonicalJson.policyDigest(policy)`, in carried order. An
+    equal digest collapses; when an `ACCESS_POLICY` and a `LEGACY_VISIBILITY` entry share a digest, the
+    `ACCESS_POLICY` one's location and label are kept.
   - Delete `DSPACE_SCOPE`, `SCOPE`, `KNOWN_SCOPES`, `TRANSFER_PROCESS_SCOPE`, `WRONG_SCOPE_IRI`, `SCOPE_GIVEN_TWICE`,
     `UNREADABLE_SCOPE`, `UNKNOWN_SCOPE`, `MISPLACED_SCOPE`, `SCOPE_LEFT_OPERAND`, `UNREADABLE_LEFT_OPERAND`,
     `checkNested`, `narrow`, the uid reader as a control input, `CONFLICTING_UID`, the `own` parameter and the
@@ -146,8 +168,11 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
 - Flip the `request-scopes` default to empty, so `scope` is omitted from the PDP request. Update the fixtures under
   `access-policy/src/test/resources/pdp/` (no `scope`), and add one fixture with a configured scope.
 - `ContractPolicyCheck`: Javadoc and `RESOURCE_SIDE_POLICY` text lose "contract.negotiation" and
-  "dspace:membershipType" (say "subject attributes only"). Behaviour, the 403 and `subjectSideOnly` stay unchanged,
-  now applied to the plain policies resolved for `USE`.
+  "dspace:membershipType" (say "subject attributes only"). The 403 and the fail-closed refusal stay. `subjectSideOnly`
+  now asks `ResourceConstraintDetector` about the `use`-applicable rules only (Decision 3): add
+  `ResourceConstraintDetector.constrainsResourceFor(policy, PolicyAction)`, which checks the policy-level keys plus
+  the rules whose `action` is absent, not a plain string, or `use` in compact, prefixed or expanded form. Keep
+  `constrainsResource(policy)` for `DecisionKey`, which is action-independent.
 - Update the existing ITs and fixtures. Policies drop `dspace:scope`, UC-2 becomes one policy with an unconstrained
   `read` permission and a constrained `use` permission, and the old schema keys move to `tmf-access-policy.json`.
   This touches `AccessPolicy*IT` in product-catalog, `AccessPolicyOrderingIT`, `AccessPolicyQuoteIT`,
@@ -157,10 +182,15 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   a `leftOperand`, and inside an `odrl:target` refinement, each forwarded byte-equal (canonically) with no
   unreadable. It also covers equal bodies on two paths -> one entry, different bodies -> two entries (and with a
   `PolicyDeciderTest`/`DecisionCacheTest`: either one denying denies, and a deny on the first stops the second PDP
-  call), the label from `odrl:uid`/`@id` versus the digest fallback, and null or non-object -> unreadable. Also
-  update `PolicyResolverTest`, `PolicyResolverContainerTest`, `ContractPolicyCheckTest` (`use` asks the plain
-  policy; a resource-side policy is still refused fail-closed), `DecisionKeyTest` and
-  `ValidationRequestSerializationTest`.
+  call), the label from `odrl:uid`/`@id` versus the digest fallback, and null or non-object -> unreadable. It also
+  covers the same body under both bindings: resolved for `USE` (and for `READ` with `legacy-bindings=false`) it
+  still yields one policy, with the `ACCESS_POLICY` location. Also update `PolicyResolverTest`,
+  `PolicyResolverContainerTest`, `DecisionKeyTest` and `ValidationRequestSerializationTest`.
+- `ContractPolicyCheckTest`, parameterized: a read-only catalog policy does not block an order; a `read` rule with a
+  UC-7 owner clause does not block an order; a `dspace:scope` target refinement on a `read` rule yields no
+  unreadable at `use`; a `use` permission with a resource-side constraint is still refused fail-closed (also under
+  `fail-open`); a rule without `action`, or with an object/array `action`, and a policy-level `target` are still
+  checked. `ResourceConstraintDetectorTest` gets the matching `constrainsResourceFor` cases.
 - Update the `AGENTS.md` line on `ScopedPolicyResolution` ("uid keying, conflicting-uid -> UnreadablePolicy").
 - Acceptance: the full unit build is green, and the product-catalog, product-ordering-management, quote,
   service-catalog and document-management ITs pass on orion-ld.
@@ -204,16 +234,18 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   carrying `contractPolicy` with a denying body has no effect on any read or order. A legacy term `accessPolicy`
   governs reads and not orders. With `access-policy.legacy-bindings=false` it governs nothing.
 - `dspace:scope` pass-through: a policy with `dspace:scope` as a rule key, as a `leftOperand` and in an
-  `odrl:target` refinement reaches the stub PDP unchanged. Assert on the stub's recorded request body and on the
-  absence of an `UNREADABLE` audit record.
+  `odrl:target` refinement of its `read` rule reaches the stub PDP unchanged, on a read and on an order. Assert on
+  the stub's recorded request body and on the absence of an `UNREADABLE` audit record.
+- Containers at `use`: an offering in a catalog whose policy grants only `read` is orderable for a subject its own
+  policy permits to `use`.
 - Composition: two equal policies over different paths make one PDP call (stub request counter), and two different
   ones both apply, with either one denying denying.
 - Round trip: `ProductOfferingPolicyRoundTripIT` and `ServiceSpecificationPolicyRoundTripIT` write and read back
   the top-level `accessPolicy` byte-equal. Run them with `-Dbroker=orion-ld`, `-Dbroker=scorpio` and
   `-Dbroker=postgresql`, and fix any adapter-specific `@schemaLocation`/`additionalProperties` gaps found.
-- Remove the now-unused `entity-access-policy-schema.json` and `product-offering-term-policy-schema.json` keys from
-  `k3s/schema-provider/static-fileserver.yaml`, unless a legacy-binding IT still needs the term schema. If one does,
-  keep only that key and comment why.
+- Remove the now-unused `entity-access-policy-schema.json` key from `k3s/schema-provider/static-fileserver.yaml`.
+  Keep `product-offering-term-policy-schema.json`, with a comment that the legacy-binding and
+  `contractPolicy`-ignored ITs need it (it admits both keys on a term).
 - Regression: `AccessPolicyDefaultsIT` (enabled unset: no beans, unchanged responses), `AccessPolicyPaginationIT`,
   `AccessPolicyAuditIT`, `AccessPolicyCompositionIT` and `AccessPolicyCursorMemoIT` all stay green.
 - Acceptance: the listed ITs pass on orion-ld, scorpio and postgresql (with `-Dcache=redis` once for the
@@ -223,7 +255,9 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
 - Add a picocli subcommand `migrate-access-policies` to `data-migrator/postgresql-migrator`. It reuses
   `Application`, `MigrationContexts` and `EntityTypeRegistry`. A separate module would duplicate that
   infrastructure. Use `--storage broker|postgresql`, plus `--dry-run` (the default) and `--apply`.
-  `--remove-legacy` is off by default.
+  `--remove-legacy` is off by default and only ever removes the `authorizationPolicy` characteristic. A term's
+  `accessPolicy` is never removed, because `fdsc-edc` still reads it as the EDC access policy (the ticket keeps that
+  duplication deliberately). The README and AP-11 say so.
 - Run it with `access-policy.enabled=false`, so reads are unfiltered. For every `ProductOffering`,
   `ProductSpecification` and `ServiceSpecification`:
   - Collect its legacy bodies: term `accessPolicy` entries and `authorizationPolicy` characteristic values.
@@ -237,24 +271,33 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
     URL from Step 1). If it is present and different, skip and report "custom schema: must allOf
     tmf-access-policy.json".
   - Otherwise write the top-level `accessPolicy` with the body verbatim. With `--remove-legacy`, remove the
-    legacy entries in the same write.
+    `authorizationPolicy` characteristic in the same write; term `accessPolicy` entries always stay.
 - Writes must not fire TMForum events or outbox rows. Use the adapter-level update path the import uses, or add a
-  narrow `PostgresEntityRepository`/NGSI-LD update that skips the outbox. Verify this in a test. The command is
-  idempotent, so a second `--apply` run reports zero changes.
+  narrow `PostgresEntityRepository`/NGSI-LD update that skips the outbox. The command is idempotent, so a second
+  `--apply` run reports zero changes. On `--storage broker` the broker still notifies its own NGSI-LD
+  subscriptions (`NgsiLdEventHandler`, `POST /callback`); that cannot be suppressed from the migrator, so the
+  runbook states that NGSI-LD subscribers may see the update.
 - The report lists, per entity, the action (`migrated`, `skipped-*`, `conflict`, `contract-policy-dropped`) and a
   final summary. Every migrated policy now also governs `use` (Decision 3), so the report flags each migrated
-  entity "now governs orders: add a `use` permission if it should stay orderable".
-- Tests: `MigrateAccessPoliciesCommandTest` (unit, parameterized over the skip/migrate cases) and
-  `MigrateAccessPoliciesIT` against broker and postgresql (idempotence, no event emitted, round trip read through
-  the new carrier).
-- Document the command in `data-migrator/README.md`, and in `RUNBOOK_POSTGRESQL.md` if it is relevant there.
+  entity "now governs orders: add a `use` permission if it should stay orderable". It also flags (without
+  writing) each offering/spec whose existing top-level `accessPolicy` has no `use`-applicable permission, since
+  that entity becomes unorderable once deployed.
+- Tests: `MigrateAccessPoliciesCommandTest` (unit, parameterized over the skip/migrate cases, plus
+  `--remove-legacy` removes the characteristic and keeps a term's `accessPolicy`) and `MigrateAccessPoliciesIT`
+  against broker and postgresql (idempotence, no TMForum event and no outbox row, round trip read through the new
+  carrier).
+- Document the command in `data-migrator/README.md`, and in `RUNBOOK_POSTGRESQL.md` if it is relevant there,
+  including the NGSI-LD subscription note.
 
 ### Step 8: Documentation: AP-11 and the corrected model
 - `doc/access-policies/DECISIONS.md`: add **AP-11 - One plain access policy as a schema extension**. It covers
   why (the DSP vocabulary and the divergence from `fdsc-edc`, and that `contractPolicy` belongs to the
   connector), the binding table (before and after), the rejected typed-field/codegen alternative, Decisions 1-8
-  above (`scope` dropped plus `request-scopes`; legacy visibility-only; `use` over the composed set and its
-  consequences; hash keying instead of uid; the audit field), and the deliberate absence of a `contractPolicy`
+  above (`scope` dropped plus `request-scopes`, marked as the product owner's choice for wistefan to confirm before
+  merge; legacy visibility-only; `use` over the entity's own and composed policies, containers left out, with
+  `subjectSideOnly` limited to `use`-applicable rules, and its consequences; filter-then-collapse; hash keying
+  instead of uid; the audit field; `--remove-legacy` never touching a term's `accessPolicy`, which `fdsc-edc`
+  reads), and the deliberate absence of a `contractPolicy`
   bridge, including the upgrade window in which orders previously gated only by `contractPolicy` fall back to the
   default decision. Mark the superseded parts of AP-2 and AP-10.
 - `ARCHITECTURE.md`: remove scoped resolution, uid keying and the "a policy written once is evaluated the same way
@@ -262,13 +305,16 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   configurable detector vocabulary and the `scope`-less request.
 - `POLICY_EXAMPLES.md`: rewrite every example as one top-level `accessPolicy` without `dspace:scope`. UC-2 uses
   `read` and `use` permissions. Replace § Scoping with § Actions (`read` = visible, `use` = orderable/quotable;
-  every policy on the path must grant `use`; a `use` policy must constrain only the subject). Update § What the PDP
+  the offering's own and composed policies must grant `use`, containers are not asked at `use`; a `use` rule must
+  constrain only the subject, a `read` rule may constrain the resource). Update § What the PDP
   receives (no `scope`), and add a short section on authoring for both this project and the connector.
 - `README.md` (in `doc/access-policies/`), `AP-01_FINDINGS.md` (the `contract-definition.json` `required`
   defect is resolved by `tmf-access-policy.json`) and `USE_CASES.md` where they describe two policies or scopes.
 - Document the production hosting obligation in the README. Every deployment must serve `tmf-access-policy.json`
   (or a schema that `allOf`s it) at a URL reachable by the API, and an unreachable `@schemaLocation` answers `400`.
-- Document the upgrade procedure: deploy with `legacy-bindings=true`, author `use` permissions, run
+- Document the upgrade procedure: before deploying, add a `use` permission to every existing top-level offering or
+  spec `accessPolicy` that should stay orderable (the migrator's dry run lists them); deploy with
+  `legacy-bindings=true`, author `use` permissions, run
   `migrate-access-policies --dry-run`, then `--apply`, then set `legacy-bindings=false`.
 - Update `AGENTS.md` (the access-policy block) so it reflects the final model.
 - Acceptance: no doc under `doc/access-policies/` describes `dspace:scope` as read by this project, and
