@@ -39,7 +39,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Tests the composition walk of {@link PolicyResolver}: the union over composed entities, uid collisions across them,
+ * Tests the composition walk of {@link PolicyResolver}: the union over composed entities, a uid shared across them,
  * the depth limit, cycles and diamonds, how missing or failing composed entities count, and the per-node cache.
  */
 class PolicyResolverTest {
@@ -306,19 +306,20 @@ class PolicyResolverTest {
 		return Stream.of(
 				Arguments.of("root and child", node(ROOT, List.of(policy(SHARED_UID, BODY)), A),
 						List.of(node(A, List.of(policy(SHARED_UID, OTHER_BODY)))),
-						POLICY_LOCATION + ", " + composed(A, POLICY_LOCATION)),
+						List.of(POLICY_LOCATION, composed(A, POLICY_LOCATION))),
 				Arguments.of("two siblings", node(ROOT, A, B),
 						List.of(node(A, List.of(policy(SHARED_UID, BODY))),
 								node(B, List.of(policy(SHARED_UID, OTHER_BODY)))),
-						composed(A, POLICY_LOCATION) + ", " + composed(B, POLICY_LOCATION)));
+						List.of(composed(A, POLICY_LOCATION), composed(B, POLICY_LOCATION))));
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("collisions")
-	void aSharedUidOnDifferentBodiesKeepsBoth(String name, Node root, List<Node> stored, String locations) {
+	void aSharedUidOnDifferentBodiesKeepsBoth(String name, Node root, List<Node> stored, List<String> locations) {
 		ResolvedPolicies resolved = resolve(root, stored);
 
 		assertEquals(List.of(SHARED_UID, SHARED_UID), resolved.labels());
+		assertEquals(locations, resolved.policies().values().stream().map(ResolvedPolicy::location).toList());
 		assertEquals(List.of(), resolved.unreadable());
 		assertEquals(List.of(), logged(Level.ERROR));
 	}

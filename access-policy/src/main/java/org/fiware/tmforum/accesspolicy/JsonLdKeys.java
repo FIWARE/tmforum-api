@@ -29,7 +29,6 @@ final class JsonLdKeys {
 
 	static final String CONTEXT = "@context";
 	static final String ID = "@id";
-	static final String TYPE = "@type";
 	static final String KEYWORD_MARKER = "@";
 
 	private static final List<String> ABSOLUTE_IRI_SCHEMES = List.of("http://", "https://");
