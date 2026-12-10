@@ -89,7 +89,7 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 	private static final String TERM_SCHEMA_LOCATION =
 			"http://localhost:3000/schemas/product-offering-term-policy-schema.json";
 	private static final String ENTITY_SCHEMA_LOCATION =
-			"http://localhost:3000/schemas/entity-access-policy-schema.json";
+			"http://localhost:3000/schemas/tmf-access-policy.json";
 
 	private static final String ACCESS_POLICY = "accessPolicy";
 	private static final String OFFERING_TERM_POINTER = "/productOfferingTerm/0/";

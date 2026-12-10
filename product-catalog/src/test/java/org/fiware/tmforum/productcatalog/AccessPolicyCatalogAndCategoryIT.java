@@ -57,7 +57,7 @@ public class AccessPolicyCatalogAndCategoryIT extends AbstractApiIT implements T
 	private static final String CATALOG_PATH = "/catalog";
 	private static final String CATEGORY_PATH = "/category";
 	private static final String ENTITY_SCHEMA_LOCATION =
-			"http://localhost:3000/schemas/entity-access-policy-schema.json";
+			"http://localhost:3000/schemas/tmf-access-policy.json";
 	private static final String SCHEMA_LOCATION = "@schemaLocation";
 	private static final String IDENTITY_A = "did:web:a.example.org";
 	private static final String IDENTITY_B = "did:web:b.example.org";
