@@ -3,7 +3,7 @@ package org.fiware.tmforum.service;
 import io.github.wistefan.mapping.UnmappedProperty;
 import org.fiware.tmforum.accesspolicy.CarriedPolicy;
 import org.fiware.tmforum.accesspolicy.PolicyBinding;
-import org.fiware.tmforum.accesspolicy.PolicyScope;
+import org.fiware.tmforum.accesspolicy.PolicyAction;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
 import org.fiware.tmforum.accesspolicy.UnreadablePolicy;
 import org.fiware.tmforum.common.accesspolicy.PolicyValues;
@@ -99,7 +99,7 @@ class ServiceSpecificationPolicyCarrierTest {
 	@MethodSource("specifications")
 	void resolvesAtCatalogScope(String description, ServiceSpecification specification, List<String> expectedUids,
 			List<String> expectedUnreadableLocations) {
-		ResolvedPolicies resolved = CARRIER.resolve(specification, PolicyScope.CATALOG);
+		ResolvedPolicies resolved = CARRIER.resolve(specification, PolicyAction.READ, true);
 
 		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()), description);
 		assertEquals(expectedUnreadableLocations,

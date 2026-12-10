@@ -105,7 +105,7 @@ class ListAuditTest {
 		listAudit.publishSummary(ListSummary.Outcome.FAILED);
 
 		ListSummary summary = summary();
-		assertEquals(new ListSummary(summary.timestamp(), PolicyScope.CATALOG.value(), TYPES, CONSUMER.identity(),
+		assertEquals(new ListSummary(summary.timestamp(), PolicyAction.READ.value(), TYPES, CONSUMER.identity(),
 				HttpMethod.GET.name(), PATH, REQUEST_ID, 3, 1, 2, 3,
 				Map.of(AccessAuditReason.PDP_UNAVAILABLE, 1L, AccessAuditReason.ENTITY_UNRENDERABLE, 1L),
 				Map.of(UID, 1L), false, ListSummary.Outcome.FAILED), summary);
@@ -158,7 +158,7 @@ class ListAuditTest {
 			assertEquals(decision.permitted(), record.permitted());
 			assertEquals(ID.toString(), record.resourceId());
 			assertEquals(REQUEST_ID, record.requestId());
-			assertEquals(PolicyScope.CATALOG.value(), record.scope());
+			assertEquals(PolicyAction.READ.value(), record.action());
 		}
 	}
 

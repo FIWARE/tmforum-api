@@ -129,7 +129,7 @@ class PolicyEnforcingEntityRepositoryContextTest {
 					(Supplier<WiringNode>) () -> decorator.get(URI.create(CHILD_ID), WiringNode.class).block());
 			ResolvedPolicies resolved = ServerRequestContext.with(request,
 					(Supplier<ResolvedPolicies>) () -> resolver.resolve(NODES.get(ROOT_ID), URI.create(ROOT_ID),
-							PolicyScope.CATALOG).block());
+							PolicyAction.READ).block());
 
 			assertNull(hidden, "The decorator must deny the child, or this test proves nothing.");
 			assertEquals(Set.of(CHILD_UID), resolved.policies().keySet(),

@@ -138,12 +138,12 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 	}
 
 	private void carries(String id, String uid) {
-		when(policyResolver.resolve(new Offering(id), URI.create(id), PolicyScope.CATALOG)).thenReturn(Mono.just(
+		when(policyResolver.resolve(new Offering(id), URI.create(id), PolicyAction.READ)).thenReturn(Mono.just(
 				new ResolvedPolicies(Map.of(uid, Map.of("uid", uid)), List.of())));
 	}
 
 	private void decides(String uid, AccessDecision decision) {
-		when(decisionCache.decide(eq(uid), any(), anyString(), anyString(), any(), any()))
+		when(decisionCache.decide(eq(uid), any(), any(), any(), any()))
 				.thenReturn(Mono.just(decision));
 	}
 
@@ -269,7 +269,7 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 		assertEquals(PolicyEnforcingReferenceReadRepository.NO_CARRIER_REASON, record.detail());
 		assertEquals(CARRIERLESS_TYPE, record.resourceType());
 		assertEquals(carrierless.id(), record.resourceId());
-		assertEquals(PolicyScope.CATALOG.value(), record.scope());
+		assertEquals(PolicyAction.READ.value(), record.action());
 		verify(entityDecorator).admits(any(), anyString(), eq(CARRIERLESS_TYPE), eq(URI.create(carrierless.id())),
 				any(), eq(true));
 	}

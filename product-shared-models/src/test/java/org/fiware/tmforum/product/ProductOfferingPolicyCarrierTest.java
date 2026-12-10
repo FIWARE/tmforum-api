@@ -2,7 +2,7 @@ package org.fiware.tmforum.product;
 
 import io.github.wistefan.mapping.UnmappedProperty;
 import org.fiware.tmforum.accesspolicy.ComposedReference;
-import org.fiware.tmforum.accesspolicy.PolicyScope;
+import org.fiware.tmforum.accesspolicy.PolicyAction;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
 import org.fiware.tmforum.accesspolicy.UnreadablePolicy;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -54,45 +54,45 @@ class ProductOfferingPolicyCarrierTest {
 	static Stream<Arguments> offerings() {
 		JsonNode uc1Term = uc1Term();
 		return Stream.of(
-				Arguments.of("UC-1 term at catalog", offering(uc1PolicyTerm(uc1Term)), PolicyScope.CATALOG,
+				Arguments.of("UC-1 term at catalog", offering(uc1PolicyTerm(uc1Term)), PolicyAction.READ,
 						List.of(UC1_ACCESS_UID), List.of()),
 				Arguments.of("UC-1 term at contract negotiation ignores its contractPolicy",
-						offering(uc1PolicyTerm(uc1Term)), PolicyScope.CONTRACT_NEGOTIATION, List.of(), List.of()),
+						offering(uc1PolicyTerm(uc1Term)), PolicyAction.USE, List.of(), List.of()),
 				Arguments.of("UC-1 contract rules as top-level accessPolicy",
-						topLevel(uc1Term.get(CONTRACT_POLICY)), PolicyScope.CONTRACT_NEGOTIATION,
+						topLevel(uc1Term.get(CONTRACT_POLICY)), PolicyAction.USE,
 						List.of(UC1_CONTRACT_UID), List.of()),
 				Arguments.of("top-level and term accessPolicy together", withTopLevel(
 								offering(uc1PolicyTerm(uc1Term)), uc1Term.get(CONTRACT_POLICY)),
-						PolicyScope.CATALOG, List.of(UC1_ACCESS_UID), List.of()),
+						PolicyAction.READ, List.of(UC1_ACCESS_UID), List.of()),
 				Arguments.of("UC-1 policies as maps", offering(term(
 								property(ProductOfferingPolicyCarrier.ACCESS_POLICY,
 										OBJECT_MAPPER.convertValue(uc1Term.get(ProductOfferingPolicyCarrier.ACCESS_POLICY),
 												Map.class)))),
-						PolicyScope.CATALOG, List.of(UC1_ACCESS_UID), List.of()),
+						PolicyAction.READ, List.of(UC1_ACCESS_UID), List.of()),
 				Arguments.of("a scope-less term policy", offering(term(
 								property(ProductOfferingPolicyCarrier.ACCESS_POLICY, OBJECT_MAPPER.readTree(SCOPE_LESS_POLICY)))),
-						PolicyScope.CATALOG, List.of(), List.of()),
+						PolicyAction.READ, List.of(), List.of()),
 				Arguments.of("a policy without uid and a non-object value", offering(term(
 								property(ProductOfferingPolicyCarrier.ACCESS_POLICY, OBJECT_MAPPER.readTree(UID_LESS_POLICY)),
 								property(CONTRACT_POLICY, STRING_VALUE))),
-						PolicyScope.CATALOG, List.of(), List.of(FIRST_ACCESS)),
+						PolicyAction.READ, List.of(), List.of(FIRST_ACCESS)),
 				Arguments.of("an unreadable policy keeps its term index", offering(
 								term(property(OTHER_PROPERTY, STRING_VALUE)),
 								term(property(ProductOfferingPolicyCarrier.ACCESS_POLICY, STRING_VALUE))),
-						PolicyScope.CATALOG, List.of(), List.of(SECOND_ACCESS)),
+						PolicyAction.READ, List.of(), List.of(SECOND_ACCESS)),
 				Arguments.of("a term without policy keys", offering(term(property(OTHER_PROPERTY, STRING_VALUE))),
-						PolicyScope.CATALOG, List.of(), List.of()),
-				Arguments.of("no terms", new ProductOffering(OFFERING_ID), PolicyScope.CATALOG, List.of(), List.of()),
+						PolicyAction.READ, List.of(), List.of()),
+				Arguments.of("no terms", new ProductOffering(OFFERING_ID), PolicyAction.READ, List.of(), List.of()),
 				Arguments.of("null terms, properties and property entries",
 						offering(null, new ProductOfferingTerm(), term((UnmappedProperty) null)),
-						PolicyScope.CATALOG, List.of(), List.of()));
+						PolicyAction.READ, List.of(), List.of()));
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("offerings")
-	void resolvesTermPolicies(String description, ProductOffering offering, PolicyScope scope,
+	void resolvesTermPolicies(String description, ProductOffering offering, PolicyAction scope,
 			List<String> expectedUids, List<String> expectedUnreadableLocations) {
-		ResolvedPolicies resolved = CARRIER.resolve(offering, scope);
+		ResolvedPolicies resolved = CARRIER.resolve(offering, scope, true);
 
 		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()), description);
 		assertEquals(expectedUnreadableLocations,

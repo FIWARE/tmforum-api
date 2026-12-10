@@ -50,7 +50,7 @@ class DecisionKeyTest {
 			ValidationRequest.Resource resource, Subject subject) {
 
 		DecisionKey key() {
-			return DecisionKey.of(uid, policy, scope, action, resource, subject);
+			return DecisionKey.of(uid, policy, action, resource, subject, scope);
 		}
 
 		Input withResource(ValidationRequest.Resource other) {

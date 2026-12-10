@@ -5,6 +5,7 @@ import lombok.Data;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -40,6 +41,9 @@ public class AccessPolicyProperties {
 	public static final String DEFAULT_IDENTITY_CLAIM = "verifiableCredential.issuer";
 	public static final int DEFAULT_AUDIT_QUEUE_CAPACITY = 10_000;
 	public static final boolean DEFAULT_LEGACY_BINDINGS = true;
+	public static final Map<String, String> DEFAULT_REQUEST_SCOPES = Map.of(
+			PolicyAction.READ.value(), "catalog",
+			PolicyAction.USE.value(), "contract.negotiation");
 
 	/**
 	 * Switches the whole feature. Off by default; while off, none of its beans exist.
@@ -205,6 +209,12 @@ public class AccessPolicyProperties {
 		 * Timeout of a single decision request.
 		 */
 		private Duration timeout = DEFAULT_PDP_TIMEOUT;
+
+		/**
+		 * The {@code scope} sent with a request, per action ({@code read}, {@code use}), for a PAP whose rules are keyed
+		 * on it; an action without an entry is sent without scope. Read per call.
+		 */
+		private Map<String, String> requestScopes = DEFAULT_REQUEST_SCOPES;
 	}
 
 	/**

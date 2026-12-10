@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -95,28 +96,28 @@ class PolicyCarriersTest {
 		Ungoverned entity = mock(Ungoverned.class);
 		PolicyCarriers carriers = new PolicyCarriers(List.of(carrier));
 
-		assertSame(ResolvedPolicies.NONE, carriers.resolve(entity, PolicyScope.CATALOG));
+		assertSame(ResolvedPolicies.NONE, carriers.resolve(entity, PolicyAction.READ, true));
 		assertFalse(carriers.isGoverned(Ungoverned.class));
 		verifyNoInteractions(entity);
 		verify(carrier, never()).carriedPolicies(any());
-		verify(carrier, never()).resolve(any(), any());
+		verify(carrier, never()).resolve(any(), any(), anyBoolean());
 	}
 
 	@Test
 	void aNullEntityResolvesToNone() {
 		PolicyCarriers carriers = new PolicyCarriers(List.of(new FixedCarrier<>(Governed.class)));
 
-		assertSame(ResolvedPolicies.NONE, carriers.resolve(null, PolicyScope.CATALOG));
+		assertSame(ResolvedPolicies.NONE, carriers.resolve(null, PolicyAction.READ, true));
 	}
 
 	@ParameterizedTest
-	@EnumSource(PolicyScope.class)
-	void aSubclassResolvesThroughItsParentsCarrier(PolicyScope scope) {
+	@EnumSource(PolicyAction.class)
+	void aSubclassResolvesThroughItsParentsCarrier(PolicyAction scope) {
 		PolicyCarriers carriers = new PolicyCarriers(List.of(new FixedCarrier<>(Governed.class)));
 
 		assertTrue(carriers.isGoverned(GovernedChild.class));
-		ResolvedPolicies resolved = carriers.resolve(new GovernedChild(), scope);
-		assertEquals(scope == PolicyScope.CATALOG ? Set.of(UID) : Set.of(), resolved.policies().keySet());
+		ResolvedPolicies resolved = carriers.resolve(new GovernedChild(), scope, true);
+		assertEquals(scope == PolicyAction.READ ? Set.of(UID) : Set.of(), resolved.policies().keySet());
 		assertEquals(List.of(), resolved.unreadable());
 	}
 
@@ -142,7 +143,7 @@ class PolicyCarriersTest {
 				new FixedCarrier<>(Orderable.class)));
 
 		assertTrue(carriers.isGoverned(VisibleAndOrderable.class));
-		ResolvedPolicies resolved = carriers.resolve(new VisibleAndOrderable(), PolicyScope.CATALOG);
+		ResolvedPolicies resolved = carriers.resolve(new VisibleAndOrderable(), PolicyAction.READ, true);
 		assertEquals(Map.of(), resolved.policies());
 		assertEquals(1, resolved.unreadable().size());
 		assertEquals(VisibleAndOrderable.class.getName(), resolved.unreadable().getFirst().location());
@@ -178,7 +179,7 @@ class PolicyCarriersTest {
 		};
 		PolicyCarriers carriers = new PolicyCarriers(List.of(throwing));
 
-		ResolvedPolicies resolved = carriers.resolve(new Governed(), PolicyScope.CATALOG);
+		ResolvedPolicies resolved = carriers.resolve(new Governed(), PolicyAction.READ, true);
 
 		assertEquals(Map.of(), resolved.policies());
 		assertEquals(1, resolved.unreadable().size());

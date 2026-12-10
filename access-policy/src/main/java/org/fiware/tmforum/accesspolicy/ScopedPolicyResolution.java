@@ -45,12 +45,13 @@ final class ScopedPolicyResolution {
 	private static final String ODRL_INHERIT_FROM = ODRL_NAMESPACE + "inheritFrom";
 	private static final String DSPACE_SCOPE = DSPACE_NAMESPACE + "scope";
 	private static final String SCOPE = "scope";
+	private static final String CATALOG_SCOPE = "catalog";
+	private static final String CONTRACT_NEGOTIATION_SCOPE = "contract.negotiation";
 	// A DSP scope the EDC connector evaluates and this project deliberately ignores (POLICY_EXAMPLES.md § Scoping).
 	private static final String TRANSFER_PROCESS_SCOPE = "transfer.process";
 	// Any other value is a typo whose rule would silently drop and leave the entity public.
-	private static final Set<String> KNOWN_SCOPES = Stream.concat(
-					Stream.of(PolicyScope.values()).map(PolicyScope::value), Stream.of(TRANSFER_PROCESS_SCOPE))
-			.collect(Collectors.toUnmodifiableSet());
+	private static final Set<String> KNOWN_SCOPES = Set.of(CATALOG_SCOPE, CONTRACT_NEGOTIATION_SCOPE,
+			TRANSFER_PROCESS_SCOPE);
 	private static final String LEFT_OPERAND = "leftOperand";
 	private static final Set<String> POLICY_KEYWORDS = Set.of(CONTEXT, ID, TYPE);
 	private static final Set<String> RULE_KEYWORDS = Set.of(ID, TYPE);
@@ -101,19 +102,28 @@ final class ScopedPolicyResolution {
 	private ScopedPolicyResolution() {
 	}
 
-	/** Validates every carried policy, collapses equal uids, fails conflicting ones, then narrows to {@code scope}. */
-	static ResolvedPolicies resolve(List<CarriedPolicy> carried, PolicyScope scope) {
-		return resolve(carried, carried.size(), scope);
+	/**
+	 * Drops the bindings {@code action} does not consult, then validates every carried policy, collapses equal uids,
+	 * fails conflicting ones and narrows to {@code action}'s scope. {@code legacyBindings}: whether
+	 * {@link PolicyBinding#LEGACY_VISIBILITY} policies are still read (at {@code read} only).
+	 */
+	static ResolvedPolicies resolve(List<CarriedPolicy> carried, PolicyAction action, boolean legacyBindings) {
+		return resolve(carried, carried.size(), action, legacyBindings);
 	}
 
 	/**
-	 * {@link #resolve(List, PolicyScope)} for an entity whose own policies are the first {@code own} of {@code carried},
-	 * the rest inherited: a conflicting uid that involves an inherited copy is fail-closed.
+	 * {@link #resolve(List, PolicyAction, boolean)} for an entity whose own policies are the first {@code own} of
+	 * {@code carried}, the rest inherited: a conflicting uid that involves an inherited copy is fail-closed.
 	 */
-	static ResolvedPolicies resolve(List<CarriedPolicy> carried, int own, PolicyScope scope) {
+	static ResolvedPolicies resolve(List<CarriedPolicy> carried, int own, PolicyAction action, boolean legacyBindings) {
+		// before the collapse, so a dropped binding can neither conflict with nor stand in for a consulted one
+		boolean readsLegacy = legacyBindings && action == PolicyAction.READ;
 		List<Reading> readings = new ArrayList<>();
 		for (int i = 0; i < carried.size(); i++) {
-			readings.add(read(carried.get(i), i < own));
+			CarriedPolicy policy = carried.get(i);
+			if (readsLegacy || policy == null || policy.binding() != PolicyBinding.LEGACY_VISIBILITY) {
+				readings.add(read(policy, i < own));
+			}
 		}
 		Map<String, List<Reading>> byUid = new HashMap<>();
 		readings.stream().filter(reading -> reading.uid() != null)
@@ -144,7 +154,7 @@ final class ScopedPolicyResolution {
 			} else if (failed != null) {
 				unreadable.add(failed.unreadable());
 			} else {
-				Map<String, Object> narrowed = narrow(reading, scope);
+				Map<String, Object> narrowed = narrow(reading, scopeOf(action));
 				if (narrowed != null) {
 					policies.put(reading.uid(), narrowed);
 				}
@@ -348,7 +358,14 @@ final class ScopedPolicyResolution {
 		return JsonLdKeys.localName(expanded != null ? expanded : raw);
 	}
 
-	private static Map<String, Object> narrow(Reading reading, PolicyScope scope) {
+	private static String scopeOf(PolicyAction action) {
+		return switch (action) {
+			case READ -> CATALOG_SCOPE;
+			case USE -> CONTRACT_NEGOTIATION_SCOPE;
+		};
+	}
+
+	private static Map<String, Object> narrow(Reading reading, String scope) {
 		Map<String, Object> narrowed = new LinkedHashMap<>();
 		boolean ruled = false;
 		for (Map.Entry<?, ?> entry : ((Map<?, ?>) reading.raw()).entrySet()) {
@@ -359,7 +376,7 @@ final class ScopedPolicyResolution {
 				continue;
 			}
 			List<Object> kept = ruleKey.rules().stream()
-					.filter(rule -> scope.value().equals(rule.scope()))
+					.filter(rule -> scope.equals(rule.scope()))
 					.map(ScopedRule::rule)
 					.toList();
 			if (!kept.isEmpty()) {

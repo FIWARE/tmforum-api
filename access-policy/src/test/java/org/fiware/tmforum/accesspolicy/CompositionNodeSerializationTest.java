@@ -143,7 +143,7 @@ class CompositionNodeSerializationTest {
 		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(
 				List.of(root, new CarriedPolicy(COMPOSED_ID + "#" + composed.location(), composed.value(),
 						composed.binding())),
-				PolicyScope.CATALOG);
+				PolicyAction.READ, true);
 
 		assertEquals(List.of(POLICY_UID), List.copyOf(resolved.policies().keySet()));
 		assertTrue(resolved.unreadable().isEmpty(), resolved.unreadable().toString());

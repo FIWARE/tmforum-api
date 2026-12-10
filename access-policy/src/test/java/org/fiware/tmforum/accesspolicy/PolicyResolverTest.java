@@ -101,9 +101,11 @@ class PolicyResolverTest {
 
 		@Override
 		public List<CarriedPolicy> carriedPolicies(Node entity) {
+			// a CarriedPolicy element keeps its own binding, so a legacy one can be composed
 			return IntStream.range(0, entity.policies().size())
-					.mapToObj(i -> new CarriedPolicy("accessPolicy[" + i + "]", entity.policies().get(i),
-							PolicyBinding.ACCESS_POLICY))
+					.mapToObj(i -> entity.policies().get(i) instanceof CarriedPolicy carried ? carried
+							: new CarriedPolicy("accessPolicy[" + i + "]", entity.policies().get(i),
+									PolicyBinding.ACCESS_POLICY))
 					.toList();
 		}
 
@@ -157,6 +159,7 @@ class PolicyResolverTest {
 	private CompositionCache compositionCache;
 	private EntityRepository delegate;
 	private PolicyResolver resolver;
+	private AccessPolicyProperties properties;
 	private Logger logger;
 	private ListAppender<ILoggingEvent> appender;
 
@@ -171,8 +174,9 @@ class PolicyResolverTest {
 			return stored instanceof Throwable error ? Mono.error(error) : Mono.justOrEmpty(stored);
 		});
 		compositionCache = TestCaches.compositionCache(cached);
+		properties = new AccessPolicyProperties();
 		resolver = new PolicyResolver(delegate, new PolicyCarriers(List.of(new NodeCarrier(), new BrokenCarrier())),
-				compositionCache, new AccessPolicyProperties());
+				compositionCache, properties);
 		logger = (Logger) LoggerFactory.getLogger(PolicyResolver.class);
 		appender = new ListAppender<>();
 		appender.start();
@@ -216,11 +220,44 @@ class PolicyResolverTest {
 			case Broken broken -> broken.id();
 			default -> throw new IllegalArgumentException("unknown fixture " + entity);
 		}, entity));
-		return resolver.resolve(root, URI.create(id), PolicyScope.CATALOG).block();
+		return resolver.resolve(root, URI.create(id), PolicyAction.READ).block();
 	}
 
 	private ResolvedPolicies resolve(Node root, List<?> stored) {
 		return resolve(root, root.id(), stored);
+	}
+
+	/** A policy with a rule for each action. */
+	private static Map<String, Object> forBothActions(String uid) {
+		Map<String, Object> constraint = Map.of("leftOperand", "vc:country", "operator", "eq", "rightOperand", BODY);
+		return Map.of("@context", "http://www.w3.org/ns/odrl.jsonld", "odrl:uid", uid,
+				"permission", List.of(
+						Map.of("action", "read", "dspace:scope", "catalog", "constraint", constraint),
+						Map.of("action", "use", "dspace:scope", "contract.negotiation", "constraint", constraint)));
+	}
+
+	private static Stream<Arguments> composedLegacyBinding() {
+		return Stream.of(
+				Arguments.of(PolicyAction.READ, true, Set.of(ROOT_UID, A_UID)),
+				Arguments.of(PolicyAction.USE, true, Set.of(ROOT_UID)),
+				Arguments.of(PolicyAction.READ, false, Set.of(ROOT_UID)),
+				Arguments.of(PolicyAction.USE, false, Set.of(ROOT_UID)));
+	}
+
+	/** Like a specification's {@code authorizationPolicy} characteristic below an offering. */
+	@ParameterizedTest(name = "{0}, legacy-bindings {1}")
+	@MethodSource("composedLegacyBinding")
+	void aComposedLegacyBindingKeepsItsBindingThroughTheWalk(PolicyAction action, boolean legacyBindings,
+			Set<String> expected) {
+		properties.setLegacyBindings(legacyBindings);
+		store.put(A, node(A, List.of(new CarriedPolicy(POLICY_LOCATION, forBothActions(A_UID),
+				PolicyBinding.LEGACY_VISIBILITY))));
+		Node root = node(ROOT, List.of(forBothActions(ROOT_UID)), A);
+
+		ResolvedPolicies resolved = resolver.resolve(root, URI.create(ROOT), action).block();
+
+		assertEquals(List.of(), resolved.unreadable());
+		assertEquals(expected, resolved.policies().keySet());
 	}
 
 	private List<String> logged(Level level) {
@@ -368,7 +405,7 @@ class PolicyResolverTest {
 		store.putAll(stored);
 		Node root = new Node(ROOT, List.of(policy(ROOT_UID)), references);
 
-		ResolvedPolicies resolved = resolver.resolve(root, URI.create(ROOT), PolicyScope.CATALOG).block();
+		ResolvedPolicies resolved = resolver.resolve(root, URI.create(ROOT), PolicyAction.READ).block();
 
 		assertEquals(List.of(ROOT_UID), List.copyOf(resolved.policies().keySet()));
 		assertEquals(1, resolved.unreadable().size(), resolved.unreadable().toString());
@@ -412,9 +449,9 @@ class PolicyResolverTest {
 
 	@Test
 	void aNullOrUngovernedRootResolvesToNone() {
-		assertSame(ResolvedPolicies.NONE, resolver.resolve(null, URI.create(ROOT), PolicyScope.CATALOG).block());
+		assertSame(ResolvedPolicies.NONE, resolver.resolve(null, URI.create(ROOT), PolicyAction.READ).block());
 		assertSame(ResolvedPolicies.NONE,
-				resolver.resolve(new Ungoverned(ROOT), URI.create(ROOT), PolicyScope.CATALOG).block());
+				resolver.resolve(new Ungoverned(ROOT), URI.create(ROOT), PolicyAction.READ).block());
 		verify(delegate, never()).get(any(), any());
 	}
 

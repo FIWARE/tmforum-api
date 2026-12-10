@@ -81,9 +81,9 @@ class PolicyDecisionPointHttpTest {
 	}
 
 	private static ValidationRequest request(String policyUid, Subject subject) {
-		return ValidationRequest.of(Map.of("uid", policyUid), "catalog", "read",
+		return ValidationRequest.of(Map.of("uid", policyUid), "read",
 				new ValidationRequest.Resource("ProductOffering", "urn:ngsi-ld:ProductOffering:42", null),
-				subject);
+				subject, "catalog");
 	}
 
 	private static Stream<Arguments> verdicts() {
