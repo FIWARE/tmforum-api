@@ -42,6 +42,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -77,6 +78,8 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 	private static final String UC1_TERM_FIXTURE = "/access-policy/uc1-product-offering-term.json";
 	private static final String ACCESS_POLICY_UID = "https://mp-operation.org/policy/offering/k8s-eu/access";
 	private static final String CONTRACT_POLICY_UID = "https://mp-operation.org/policy/offering/k8s-eu/contract";
+	private static final String FIXTURE_CONTRACT_POLICY = "contractPolicy";
+	private static final String ACCESS_POLICY_SCHEMA_LOCATION = "http://localhost:3000/schemas/tmf-access-policy.json";
 	private static final String ODRL_UID = "odrl:uid";
 	private static final String IDENTITY = "did:web:a.example.org";
 	private static final String TOKEN = AccessPolicyTestEnvironment.token(IDENTITY);
@@ -406,7 +409,7 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 		}
 	}
 
-	/** Stores an offering carrying the UC-1 term, access and contract policy, through the repository. */
+	/** Stores an offering with the UC-1 access policy on its term and contract rules top-level, via the repository. */
 	private String createOffering() {
 		return createOffering(true);
 	}
@@ -419,11 +422,15 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 		if (governedAtCatalog) {
 			policies.add(policyProperty(uc1Term, ProductOfferingPolicyCarrier.ACCESS_POLICY));
 		}
-		policies.add(policyProperty(uc1Term, ProductOfferingPolicyCarrier.CONTRACT_POLICY));
 		term.setAdditionalProperties(policies);
 		ProductOffering offering = new ProductOffering(UUID.randomUUID().toString());
 		offering.setName(OFFERING_NAME);
 		offering.setProductOfferingTerm(List.of(term));
+		// the fixture's term contractPolicy is no longer read, so its rules become the offering's own accessPolicy
+		offering.setAtSchemaLocation(URI.create(ACCESS_POLICY_SCHEMA_LOCATION));
+		offering.setAdditionalProperties(new ArrayList<>(List.of(new UnmappedProperty(
+				ProductOfferingPolicyCarrier.ACCESS_POLICY,
+				jsonMapper.convertValue(uc1Term.get(FIXTURE_CONTRACT_POLICY), Map.class)))));
 		entityRepository.createDomainEntity(offering).block();
 		return offering.getId().toString();
 	}

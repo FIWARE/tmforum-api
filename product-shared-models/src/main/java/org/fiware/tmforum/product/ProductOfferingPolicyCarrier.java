@@ -6,38 +6,31 @@ import jakarta.inject.Singleton;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.CarriedPolicy;
 import org.fiware.tmforum.accesspolicy.ComposedReference;
-import org.fiware.tmforum.accesspolicy.PolicyCarrier;
 import org.fiware.tmforum.common.mapping.IdHelper;
 import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
 /**
- * Reads the policies a {@link ProductOffering} carries as {@code accessPolicy}/{@code contractPolicy} on its terms, and
- * its {@code productSpecification} and {@code category} entries as its composition.
+ * Reads the top-level {@code accessPolicy} of a {@link ProductOffering}, the legacy {@code accessPolicy} on its terms,
+ * and its {@code productSpecification} and {@code category} entries as its composition.
  * {@code ProductOfferingPrice.productOfferingTerm} is not read (AP-01).
  */
 @Singleton
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
-public class ProductOfferingPolicyCarrier implements PolicyCarrier<ProductOffering> {
+public class ProductOfferingPolicyCarrier extends OwnAccessPolicyCarrier<ProductOffering> {
 
-	/** The term extension holding the visibility policy. */
+	/** The term extension holding a legacy visibility policy, on any term name. */
 	public static final String ACCESS_POLICY = PolicyValues.ACCESS_POLICY;
-	/** The term extension holding the policy offered for contract negotiation. */
-	public static final String CONTRACT_POLICY = "contractPolicy";
 
-	private static final Set<String> POLICY_PROPERTIES = Set.of(ACCESS_POLICY, CONTRACT_POLICY);
-	private static final String TERM_LOCATION = "productOfferingTerm[%d].%s";
-
-	private final ObjectMapper objectMapper;
+	private static final String TERM_LOCATION = "productOfferingTerm[%d]." + ACCESS_POLICY;
 
 	public ProductOfferingPolicyCarrier(ObjectMapper objectMapper) {
-		this.objectMapper = objectMapper;
+		super(objectMapper);
 	}
 
 	@Override
@@ -51,22 +44,12 @@ public class ProductOfferingPolicyCarrier implements PolicyCarrier<ProductOfferi
 	}
 
 	@Override
-	public URI id(ProductOffering entity) {
-		return entity.getId();
-	}
-
-	@Override
-	public boolean hasOwnType(ProductOffering entity, URI id) {
-		return IdHelper.hasTypeSegmentOf(id, entity.getClass());
-	}
-
-	@Override
 	public List<CarriedPolicy> carriedPolicies(ProductOffering entity) {
+		List<CarriedPolicy> carried = new ArrayList<>(super.carriedPolicies(entity));
 		List<ProductOfferingTerm> terms = entity.getProductOfferingTerm();
 		if (terms == null) {
-			return List.of();
+			return carried;
 		}
-		List<CarriedPolicy> carried = new ArrayList<>();
 		for (int i = 0; i < terms.size(); i++) {
 			ProductOfferingTerm term = terms.get(i);
 			List<UnmappedProperty> properties = term == null ? null : term.getAdditionalProperties();
@@ -74,9 +57,8 @@ public class ProductOfferingPolicyCarrier implements PolicyCarrier<ProductOfferi
 				continue;
 			}
 			for (UnmappedProperty property : properties) {
-				if (property != null && POLICY_PROPERTIES.contains(property.getName())) {
-					carried.add(PolicyValues.carried(TERM_LOCATION.formatted(i, property.getName()),
-							property.getValue(), objectMapper));
+				if (property != null && ACCESS_POLICY.equals(property.getName())) {
+					carried.add(PolicyValues.legacy(TERM_LOCATION.formatted(i), property.getValue(), objectMapper));
 				}
 			}
 		}

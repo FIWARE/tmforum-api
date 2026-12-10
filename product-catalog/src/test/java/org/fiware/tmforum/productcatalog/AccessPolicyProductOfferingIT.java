@@ -284,7 +284,8 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 
 	private String createOffering() {
 		return AccessPolicyTestSupport.createOffering(httpClient, jsonMapper, OFFERING_NAME,
-				request -> authorize(request, Caller.A));
+				request -> authorize(request, Caller.A),
+				offering -> AccessPolicyTestSupport.withUc1ContractPolicy(AccessPolicyTestSupport.withUc1Term(offering)));
 	}
 
 	private HttpResponse<String> get(String id, Caller caller) throws Exception {
@@ -353,11 +354,10 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 		return support.pdp();
 	}
 
-	// the UC-1 access policy under another uid, the contract policy dropped
+	// the UC-1 access policy under another uid
 	private static ObjectNode addedTerm() {
 		ObjectNode term = uc1Term();
 		term.put(NAME, ADDED_TERM_NAME);
-		term.remove(ProductOfferingPolicyCarrier.CONTRACT_POLICY);
 		((ObjectNode) term.get(ProductOfferingPolicyCarrier.ACCESS_POLICY)).put(POLICY_UID, ADDED_POLICY_UID);
 		return term;
 	}

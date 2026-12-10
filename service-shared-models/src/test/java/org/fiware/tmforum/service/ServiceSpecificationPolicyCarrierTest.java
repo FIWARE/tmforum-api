@@ -1,8 +1,12 @@
 package org.fiware.tmforum.service;
 
+import io.github.wistefan.mapping.UnmappedProperty;
+import org.fiware.tmforum.accesspolicy.CarriedPolicy;
+import org.fiware.tmforum.accesspolicy.PolicyBinding;
 import org.fiware.tmforum.accesspolicy.PolicyScope;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
 import org.fiware.tmforum.accesspolicy.UnreadablePolicy;
+import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import org.fiware.tmforum.common.mapping.IdHelper;
 import org.fiware.tmforum.servicecatalog.domain.ServiceSpecification;
 import org.junit.jupiter.api.Test;
@@ -17,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +53,7 @@ class ServiceSpecificationPolicyCarrierTest {
 			 "odrl:permission": {"dspace:scope": "catalog", "odrl:action": {"@id": "odrl:read"}}}""";
 	private static final String STRING_VALUE = "not a policy";
 	private static final String PLAIN_ID = "plain-id";
+	private static final String CONTRACT_POLICY = "contractPolicy";
 	private static final String OFFERING_ID = "urn:ngsi-ld:product-offering:o";
 
 	static Stream<Arguments> specifications() {
@@ -150,5 +156,27 @@ class ServiceSpecificationPolicyCarrierTest {
 	void entityTypesHoldTheTypeSegmentOfACreatedId() {
 		URI createdId = new ServiceSpecification("id").getId();
 		assertTrue(CARRIER.entityTypes().contains(IdHelper.typeSegment(createdId).orElseThrow()));
+	}
+
+	static Stream<Arguments> bindings() {
+		return Stream.of(
+				Arguments.of("a top-level accessPolicy", withTopLevel(spec(), PolicyValues.ACCESS_POLICY),
+						List.of(new CarriedPolicy(PolicyValues.ACCESS_POLICY, uc6PolicyMap(), PolicyBinding.ACCESS_POLICY))),
+				Arguments.of("an authorizationPolicy characteristic", spec(characteristic(
+								CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE, value(uc6PolicyTree()))),
+						List.of(new CarriedPolicy(FIRST_VALUE, uc6PolicyMap(), PolicyBinding.LEGACY_VISIBILITY))),
+				Arguments.of("a top-level contractPolicy", withTopLevel(spec(), CONTRACT_POLICY), List.of()));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("bindings")
+	void tagsEachPolicyWithItsBinding(String description, ServiceSpecification specification,
+			List<CarriedPolicy> expected) {
+		assertEquals(expected, CARRIER.carriedPolicies(specification), description);
+	}
+
+	private static ServiceSpecification withTopLevel(ServiceSpecification specification, String name) {
+		specification.setAdditionalProperties(new ArrayList<>(List.of(new UnmappedProperty(name, uc6PolicyTree()))));
+		return specification;
 	}
 }

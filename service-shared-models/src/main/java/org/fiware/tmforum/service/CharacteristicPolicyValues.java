@@ -8,8 +8,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Reads the policies held in the values of an {@code authorizationPolicy} characteristic, the shape service and product
- * specifications share (AP-01).
+ * Reads the legacy policies held in the values of an {@code authorizationPolicy} characteristic, the shape service and
+ * product specifications share (AP-01).
  */
 public final class CharacteristicPolicyValues {
 
@@ -21,7 +21,9 @@ public final class CharacteristicPolicyValues {
 	private CharacteristicPolicyValues() {
 	}
 
-	/** One carried policy per non-null entry of {@code values}, located as {@code <prefix>[j].value}; null-safe. */
+	/**
+	 * One legacy carried policy per non-null entry of {@code values}, located as {@code <prefix>[j].value}; null-safe.
+	 */
 	public static List<CarriedPolicy> fromValues(String locationPrefix, List<CharacteristicValueSpecification> values,
 			ObjectMapper objectMapper) {
 		if (values == null) {
@@ -31,7 +33,7 @@ public final class CharacteristicPolicyValues {
 		for (int j = 0; j < values.size(); j++) {
 			CharacteristicValueSpecification value = values.get(j);
 			if (value != null) {
-				carried.add(PolicyValues.carried(VALUE_LOCATION.formatted(locationPrefix, j), value.getTmfValue(),
+				carried.add(PolicyValues.legacy(VALUE_LOCATION.formatted(locationPrefix, j), value.getTmfValue(),
 						objectMapper));
 			}
 		}

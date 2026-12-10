@@ -760,13 +760,13 @@ class PolicyEnforcingEntityRepositoryTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("unusableCreatedIds")
 	void aCreateWithoutUsableIdEvictsNothing(String unusableReason) {
-		cachedNodes.put(IDS, CACHED_NODE);
+		cachedNodes.put(CompositionCache.nodeKey(IDS), CACHED_NODE);
 		when(policyCarriers.idOf(ENTITY)).thenReturn(new PolicyCarriers.ListedId(null, unusableReason));
 		when(delegate.createDomainEntity(ENTITY)).thenReturn(Mono.empty());
 
 		StepVerifier.create(asSubject(CONSUMER, () -> repository.createDomainEntity(ENTITY))).verifyComplete();
 
-		assertTrue(cachedNodes.containsKey(IDS));
+		assertTrue(cachedNodes.containsKey(CompositionCache.nodeKey(IDS)));
 	}
 
 	static Stream<Named<Function<EntityRepository, Mono<Void>>>> writes() {
@@ -779,27 +779,27 @@ class PolicyEnforcingEntityRepositoryTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("writes")
 	void aSuccessfulWriteEvictsTheId(Function<EntityRepository, Mono<Void>> write) {
-		cachedNodes.put(IDS, CACHED_NODE);
+		cachedNodes.put(CompositionCache.nodeKey(IDS), CACHED_NODE);
 		identifiesTheCreatedEntity();
 		when(write.apply(delegate)).thenReturn(Mono.empty());
 
 		StepVerifier.create(asSubject(CONSUMER, () -> write.apply(repository))).verifyComplete();
 
-		assertFalse(cachedNodes.containsKey(IDS));
+		assertFalse(cachedNodes.containsKey(CompositionCache.nodeKey(IDS)));
 		verifyNoInteractions(policyResolver, decisionCache);
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("writes")
 	void aFailedWriteKeepsItsErrorAndDoesNotEvict(Function<EntityRepository, Mono<Void>> write) {
-		cachedNodes.put(IDS, CACHED_NODE);
+		cachedNodes.put(CompositionCache.nodeKey(IDS), CACHED_NODE);
 		identifiesTheCreatedEntity();
 		IllegalStateException failure = new IllegalStateException("write failed");
 		when(write.apply(delegate)).thenReturn(Mono.error(failure));
 
 		StepVerifier.create(write.apply(repository)).expectErrorMatches(error -> error == failure).verify();
 
-		assertTrue(cachedNodes.containsKey(IDS));
+		assertTrue(cachedNodes.containsKey(CompositionCache.nodeKey(IDS)));
 	}
 
 	@ParameterizedTest(name = "{0}")
