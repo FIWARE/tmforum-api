@@ -1,7 +1,8 @@
 # Architecture: per-entity access policies
 
-> :construction: Proposal. [DECISIONS.md](./DECISIONS.md) records the decisions this rests on and
-> the alternatives weighed against them.
+> **Status: implemented**, except [Rollout](#rollout) phase 6 (predicate push-down, infrastructure callers by
+> policy). The code is the reference where this text and it differ. [DECISIONS.md](./DECISIONS.md) records the
+> decisions this rests on and the alternatives weighed against them.
 
 - [Goals and non-goals](#goals-and-non-goals)
 - [Overview](#overview)

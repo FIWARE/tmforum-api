@@ -4,8 +4,11 @@ Design documentation for an **optional** filter in `tmforum-api` that decides, p
 the calling subject may see or order it — from ODRL policies the entities already carry, with the
 decision delegated to an external Policy Decision Point.
 
-> :construction: **Status: in progress.** Parts are implemented, ticket by ticket ([TICKETS.md](./TICKETS.md));
-> the code is the reference for what has shipped. This folder is the analysis, the architecture and the use cases the implementation has to satisfy.
+> **Status: implemented**, except phase 6 ([AP-20](./TICKETS.md#ap-20--predicate-push-down) predicate push-down,
+> [AP-21](./TICKETS.md#ap-21--infrastructure-callers-by-policy) infrastructure callers by policy). The code and its
+> Javadoc, mapped by [access-policy/README.md](../../access-policy/README.md), are the reference for what shipped;
+> [RELEASE_NOTES_ACCESS_POLICIES.md](../../RELEASE_NOTES_ACCESS_POLICIES.md) is the release note. This folder is the
+> analysis, the architecture and the use cases the implementation satisfies.
 
 ## Where this comes from
 
@@ -50,13 +53,13 @@ The short version — the long one is [DECISIONS.md AP-3](./DECISIONS.md#ap-3--e
 | [POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md) | The ODRL a provider writes, and the vocabulary the PDP has to understand |
 | [DECISIONS.md](./DECISIONS.md) | The decisions behind the design, including the gateway-plugin alternative and why it was dropped |
 | [AP-01_FINDINGS.md](./AP-01_FINDINGS.md) | Whether a policy survives the entity round-trip on each carrier and storage, and the accessor paths to read it |
-| [TICKETS.md](./TICKETS.md) | The implementation broken into tickets, their order, and the four points where the design does not yet hold against the code |
+| [TICKETS.md](./TICKETS.md) | The implementation broken into tickets, their order and what each built, and the six points (D1–D6) where the design as first written did not hold against the code |
 
 ## Reading order
 
 [ANALYSIS.md](./ANALYSIS.md) for why the feature is needed. [USE_CASES.md](./USE_CASES.md) for what
-it does. [ARCHITECTURE.md](./ARCHITECTURE.md) if you are going to build it.
-[TICKETS.md](./TICKETS.md) if you are going to plan it.
+it does. [ARCHITECTURE.md](./ARCHITECTURE.md) if you are going to change it.
+[TICKETS.md](./TICKETS.md) for what each ticket built.
 
 ## The shape of it, in one paragraph
 
