@@ -1,22 +1,20 @@
 # Decision records
 
 Short records of the decisions behind the design: context, decision, consequences, alternatives.
-Record numbers (AP-1, AP-2, …) are not ticket numbers (AP-01, AP-02, … in [TICKETS.md](./TICKETS.md)); the
-Status column names the ticket a decision was taken or amended in.
 
 | # | Decision | Status |
 |---|---|---|
 | [AP-1](#ap-1--delegate-evaluation-never-implement-a-policy-engine-here) | Delegate evaluation; never implement a policy engine here | Accepted |
-| [AP-2](#ap-2--read-the-policies-the-entities-already-carry) | Read the policies the entities already carry | Accepted (catalog and category policies settled by ticket [AP-14](./TICKETS.md#ap-14--catalog-and-category-policies)) |
-| [AP-3](#ap-3--enforce-at-the-storage-port) | Enforce at the storage port | Accepted (write cost amended by AP-8; page refill and totals in tickets AP-12/AP-13) |
+| [AP-2](#ap-2--read-the-policies-the-entities-already-carry) | Read the policies the entities already carry | Accepted |
+| [AP-3](#ap-3--enforce-at-the-storage-port) | Enforce at the storage port | Accepted (write cost amended by AP-8) |
 | [AP-3a](#ap-3a--rejected-enforce-in-a-gateway-plugin) | *Enforce in a gateway plugin* | **Rejected** |
 | [AP-4](#ap-4--validate-the-token-here-and-require-callers-to-forward-it) | Validate the token here; require callers to forward it | Accepted |
-| [AP-5](#ap-5--a-denied-read-answers-404-a-denied-order-answers-403) | A denied read answers 404, a denied order 403 | Accepted (audit in ticket AP-18) |
-| [AP-6](#ap-6--optional-default-allow-and-every-decision-the-paps) | Optional, default allow, and every decision the PAP's | Accepted (amended by AP-09) |
-| [AP-7](#ap-7--validate-tokens-with-nimbus-jose-jwt-not-micronaut-security) | Validate tokens with `nimbus-jose-jwt`, not `micronaut-security` | Accepted (ticket AP-04) |
-| [AP-8](#ap-8--a-write-is-gated-by-the-read-before-it) | A write is gated by the read before it | Accepted (ticket AP-23) |
-| [AP-9](#ap-9--hide-references-the-subject-may-not-read) | Hide references the subject may not read | Accepted (ticket AP-17) |
-| [AP-10](#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules) | Carriers and resource views live in the shared-models modules | Accepted (tickets AP-07, AP-14) |
+| [AP-5](#ap-5--a-denied-read-answers-404-a-denied-order-answers-403) | A denied read answers 404, a denied order 403 | Accepted |
+| [AP-6](#ap-6--optional-default-allow-and-every-decision-the-paps) | Optional, default allow, and every decision the PAP's | Accepted (amended: no local bypass) |
+| [AP-7](#ap-7--validate-tokens-with-nimbus-jose-jwt-not-micronaut-security) | Validate tokens with `nimbus-jose-jwt`, not `micronaut-security` | Accepted |
+| [AP-8](#ap-8--a-write-is-gated-by-the-read-before-it) | A write is gated by the read before it | Accepted |
+| [AP-9](#ap-9--hide-references-the-subject-may-not-read) | Hide references the subject may not read | Accepted |
+| [AP-10](#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules) | Carriers and resource views live in the shared-models modules | Accepted |
 
 ---
 
@@ -71,7 +69,7 @@ reads. Add no new schema.
 * Catalog and category policies have no characteristic array in TMF620. They ride on the entity
   as a top-level `accessPolicy` extension (`@schemaLocation`), read by a carrier like every other
   policy; no TMF620 change is needed. Nothing is registered at the PDP and nothing is matched by
-  target id: the project decided against that in ticket [AP-14](./TICKETS.md#ap-14--catalog-and-category-policies), because every policy stays in the TMForum
+  target id: the project decided against that, because every policy stays in the TMForum
   entity, and the PDP contract has no lookup by target. Inheritance runs downwards only and is a union: a category inherits from its
   parent categories and every catalog listing it, an offering from its categories and everything
   those inherit. There is no upward rule, so a catalog is visible unless its own policy prevents it.
@@ -85,8 +83,8 @@ reads. Add no new schema.
   is not decided, only its references are, [AP-9](#ap-9--hide-references-the-subject-may-not-read)): who
   may write a catalog or category has to be restricted in front of the API.
 * The policy is not a field of the domain class: `ProductOfferingTerm` has none, and the pair
-  survives only in `Entity.additionalProperties`, read by a carrier
-  ([D4](./TICKETS.md#blocking-design-corrections)). [AP-01](./AP-01_FINDINGS.md) confirmed that all
+  survives only in `Entity.additionalProperties`, read by a carrier.
+  The [round-trip finding](./AP-01_FINDINGS.md) confirmed that all
   three carriers keep the policy on every storage (on Scorpio the offering term's single-element
   `permission` comes back compacted to an object, which the resolver still reads). The pair on the
   offering term is an extension, so the term has to name a `@schemaLocation` that admits it, or the
@@ -99,11 +97,11 @@ reads. Add no new schema.
   to say the same thing twice.
 * *Reuse `authorizationPolicy` with no scope discriminator.* Rejected: an existing data-plane policy
   would silently become a visibility rule on upgrade.
-* *Register catalog and category policies at the PDP and match them by `odrl:target` id.* Rejected
-  in ticket [AP-14](./TICKETS.md#ap-14--catalog-and-category-policies): every policy stays in the TMForum entity, and the PDP is only ever asked `/validate` with
+* *Register catalog and category policies at the PDP and match them by `odrl:target` id.* Rejected:
+  every policy stays in the TMForum entity, and the PDP is only ever asked `/validate` with
   the policy in the request.
 * *Derive a catalog's visibility upwards from its offerings* (`derive-catalog-visibility`).
-  Rejected in ticket [AP-14](./TICKETS.md#ap-14--catalog-and-category-policies): a catalog is decided by its own policy; the key is removed and fails the boot.
+  Rejected: a catalog is decided by its own policy; the key is removed and fails the boot.
 
 ---
 
@@ -115,9 +113,7 @@ storage port.
 
 **Decision.** A `@Primary` decorator of `EntityRepository`, gated by `@Requires`. It injects the active
 adapter by the `@StorageAdapter` qualifier and never names an adapter class; the adapters are selected
-by `@Requires` alone and carry no `@Primary`, so the decorator is the only primary bean on every backend
-(ticket [AP-02](./TICKETS.md#ap-02--a-qualifier-for-the-storage-adapter-so-a-decorator-is-possible-at-all),
-[D1](./TICKETS.md#blocking-design-corrections)).
+by `@Requires` alone and carry no `@Primary`, so the decorator is the only primary bean on every backend.
 
 **Consequences.**
 * **Pagination stays correct.**
@@ -132,9 +128,8 @@ by `@Requires` alone and carry no `@Primary`, so the decorator is the only prima
   `ReferenceReadRepository`, which this decorator does not see; it is covered by its own decorator
   ([AP-9](#ap-9--hide-references-the-subject-may-not-read)).
 * **Page refill is possible at all.** The decorator can ask the delegate for more entities to fill a
-  page; a filter over a finished response cannot. As built (tickets
-  [AP-12](./TICKETS.md#ap-12--page-refill-for-findentities) and
-  [AP-13](./TICKETS.md#ap-13--total-count-modes)), one list reads at most `max-scan` entities and
+  page; a filter over a finished response cannot. As built,
+  one list reads at most `max-scan` entities and
   answers `400` rather than a short page, and `total-count: exact` (the default) decides the whole
   match set on every page to report the permitted total; `omit` trades the total for latency, and
   `upstream` leaks the hidden set's size
@@ -149,7 +144,7 @@ by `@Requires` alone and carry no `@Primary`, so the decorator is the only prima
   to the adapter and never reach it; its `createDomainEntity`/`updateDomainEntity`/`deleteDomainEntity`
   exist only for direct port writers, delegate, and then evict the `CompositionCache`/`CursorMemo`
   entries. A `PATCH` or `DELETE` is gated by the controller's read through the port before it
-  ([AP-8](#ap-8--a-write-is-gated-by-the-read-before-it), [D5/D6](./TICKETS.md#blocking-design-corrections)),
+  ([AP-8](#ap-8--a-write-is-gated-by-the-read-before-it)),
   and ordering and quoting have a contract check in their create paths
   ([Writes](./ARCHITECTURE.md#writes-ordering-and-quoting)). Any other `POST` is not decided (only its
   references are, [AP-9](#ap-9--hide-references-the-subject-may-not-read)).
@@ -181,7 +176,7 @@ deployment; infrastructure callers exempted simply by not routing them through t
   has for free.
 * **It needs a second component** whose only job is to re-fetch, over HTTP and with privileged
   credentials, the policies the API had already read (from `Entity.additionalProperties`, not a typed
-  field, [D4](./TICKETS.md#blocking-design-corrections)).
+  field, [finding](./AP-01_FINDINGS.md)).
 * **Correctness depends on routing.** Callers not routed through the plugin are silently unenforced,
   and the guarantee is a deployment convention rather than a property of the code. The marketplace
   backend, which is the path most consumers use, calls the service directly.
@@ -240,16 +235,15 @@ uid.
   credential to obtain. Reference validation runs first and hides an offering the caller cannot see
   ([AP-9](#ap-9--hide-references-the-subject-may-not-read)), so the `403` is only reachable for an
   offering the caller can see and confirms nothing new.
-* The `403` is `TmForumExceptionReason.FORBIDDEN`, which ticket
-  [AP-15](./TICKETS.md#ap-15--a-forbidden-exception-reason) added
-  ([D3](./TICKETS.md#blocking-design-corrections)); before it the handler rendered `500`. The check
-  itself is ticket [AP-16](./TICKETS.md#ap-16--the-contract-policy-check-on-order-and-quote-creation):
+* The `403` is `TmForumExceptionReason.FORBIDDEN`, added for this check; before it the handler
+  rendered `500`. In the check
+  ([`ContractPolicyCheck`](../../access-policy/src/main/java/org/fiware/tmforum/accesspolicy/ContractPolicyCheck.java)),
   a contract policy must decide on the subject alone, and a PDP without a verdict answers `503` under
   `mode: enforce` unless `fail-open` is set (`observe` only logs,
   [Defaults and failure modes](./ARCHITECTURE.md#defaults-and-failure-modes)).
 * Cost: an operator debugging a `404` needs the audit log, because the response deliberately does not
-  say. That is what [UC-11](./USE_CASES.md#uc-11--a-denied-access-is-auditable) is for. As built
-  (ticket [AP-18](./TICKETS.md#ap-18--the-access-audit-log)), the audit is off by default
+  say. That is what [UC-11](./USE_CASES.md#uc-11--a-denied-access-is-auditable) is for. As built,
+  the audit is off by default
   (`audit.enabled`), never changes or delays a decision, writes one summary per list unless
   `audit.list-detail` asks for more, and tells a policy denial apart from an unreachable PDP
   ([ARCHITECTURE.md § Audit](./ARCHITECTURE.md#audit)).
@@ -275,10 +269,10 @@ Those that do have existing entities with no policies and infrastructure callers
   and forwards the entity and the token; it exempts no caller locally, by missing token, role,
   allowlist or ownership.
 
-**Amendment (AP-09).** The first version of this record had `bypass-unauthenticated: true`
+**Amendment: no local bypass.** The first version of this record had `bypass-unauthenticated: true`
 initially (a request with no token was not filtered, so the infrastructure callers kept working with
 no change), `bypass-roles` / `bypass-subjects` as the target state, and `owner-exempt` and
-`anonymous-decision` beside them. wistefan (product owner) overruled that on PR #20, twice. Asked
+`anonymous-decision` beside them. The product owner overruled that, twice. Asked
 whether owner exemption and anonymous access become policy-level:
 
 > Yes, all access decisions belong to the ODRL-PAP. The tmforum should only validate the token and
@@ -354,8 +348,7 @@ an HMAC algorithm is invalid. With `access-policy.enabled: true`, `jwt.jwks-uri`
 
 ## AP-8 — A write is gated by the read before it
 
-**Context.** [D6](./TICKETS.md#blocking-design-corrections): [AP-3](#ap-3--enforce-at-the-storage-port)
-decorates only reads, so a subject who answers `404` on `GET` could still `DELETE` the entity by id.
+**Context.** [AP-3](#ap-3--enforce-at-the-storage-port) decorates only reads, so a subject who answers `404` on `GET` could still `DELETE` the entity by id.
 The decorator's own write methods are not a usable seam: no API write reaches them.
 `DirectEntityEventPublisher` writes through the `@StorageAdapter` bean, and `OutboxEntityEventPublisher`
 through `PostgresEntityRepository.deleteWithEvent`/`updateWithEvent`, so a gate there protects
@@ -397,12 +390,11 @@ class its `retrieve`/`patch` uses. The gate *is* that read, so the PDP sees acti
 
 ## AP-9 — Hide references the subject may not read
 
-**Context.** [D2](./TICKETS.md#blocking-design-corrections): `ReferenceValidationService` reads through
+**Context.** `ReferenceValidationService` reads through
 [`ReferenceReadRepository`](../../storage-api/src/main/java/org/fiware/tmforum/storage/ReferenceReadRepository.java),
 a second port that the [AP-3](#ap-3--enforce-at-the-storage-port) decorator never sees. Referencing a
 hidden entity answered success where an unknown id answered `400`, an existence oracle over every
-restricted id, and a pinned reference leaked the hidden entity's current version label. Ticket
-[AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) offered two options: decorate the
+restricted id, and a pinned reference leaked the hidden entity's current version label. There were two options: decorate the
 port, or document the oracle as a limitation.
 
 **Decision.** Option 1. `PolicyEnforcingReferenceReadRepository`, a `@Primary` decorator of
@@ -443,7 +435,7 @@ notifications) it passes through.
   shared-models module: document-management, service-catalog, service-inventory and
   service-order-management depend on `product-shared-models` for `ProductSpecification`
   (`entitySpecRelationship`). The fail-closed branch stays as a safety net for a future type.
-* [AP-16](./TICKETS.md#ap-16--the-contract-policy-check-on-order-and-quote-creation)'s premise that
+* The contract check's original premise that
   creating an order or quote never evaluates catalog (it read the offering through the delegate, so an
   invisible offering still resolved) is superseded: catalog is evaluated once per (policy, subject)
   during reference validation, and a catalog-hidden offering under a local href answers `400` before
@@ -503,11 +495,7 @@ validates a reference to a governed type has to decide it too
 moved from `product-catalog` to `product-shared-models` and kept its package `productcatalog.domain`.
 `access-policy` sees no domain, `common` or NGSI-LD class, which
 [`DomainBoundaryTest`](../../access-policy/src/test/java/org/fiware/tmforum/accesspolicy/architecture/DomainBoundaryTest.java)
-asserts. Taken in ticket [AP-07](./TICKETS.md#ap-07--the-policycarrier-spi-and-direct-policy-resolution)
-for the offering and specification carriers; ticket
-[AP-14](./TICKETS.md#ap-14--catalog-and-category-policies) added the catalog and category carriers and
-moved `Catalog`; [AP-17](./TICKETS.md#ap-17--close-the-reference-port-existence-oracle) moved the views
-there from the API modules.
+asserts. The views moved there from the API modules once reference validation needed them too.
 
 **Consequences.**
 * Every module that validates a governed reference depends on the carrier's shared-models module, or

@@ -34,7 +34,7 @@ Operators in use: `odrl:eq`, `odrl:isAnyOf`, `odrl:hasPart`, `odrl:lt`, `http:is
 
 The `tmf:` operands other than `tmf:resource` and `tmf:resourceId` are evaluated by the PAP over the
 forwarded `resource.entity` ([What the PDP receives](#what-the-pdp-receives)). This project extracts
-and resolves nothing: since AP-09 every access decision belongs to the ODRL-PAP (wistefan on PR #20),
+and resolves nothing: every access decision belongs to the ODRL-PAP,
 so the request carries no `catalog`, `category` or `relatedParty` field of its own, and mapping a
 party id to a DID is the PAP's job.
 
@@ -107,7 +107,7 @@ them, the API rejects the term with `400` ("No additional properties are allowed
 uses, pinned to commit `ef67c0f` of `wistefan/edc-dsc`; the guide links the moving `init` branch,
 which served the same file on 2026-11-25. A deployment may host its own schema instead, as long as it admits both keys as objects. With
 a schema that declares both keys as `{"type":"object"}`, the pair round-trips unchanged on every
-storage ([AP-01 finding](./AP-01_FINDINGS.md)). No IT runs with the DSC schema itself.
+storage ([round-trip finding](./AP-01_FINDINGS.md)). No IT runs with the DSC schema itself.
 
 The DSC [`contract-definition.json`](https://github.com/wistefan/edc-dsc/blob/ef67c0f64b47e8097f3cb4dc806df5aba95ec089/schemas/contract-definition.json) (at `ef67c0f`, fetched
 2026-11-25) lists `accessPolicy` and `contractPolicy` as `required`. On

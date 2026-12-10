@@ -13,34 +13,17 @@ The feature is **off by default and inert when off**: with `access-policy.enable
 beans exist, so nothing is decided, cached, logged or audited. The exceptions are listed under
 [Always on](#always-on).
 
-* Configuration, the class map and the limits: [access-policy/README.md](./access-policy/README.md).
-* Design, decisions, use cases and the policy vocabulary: [doc/access-policies](./doc/access-policies/README.md).
+* Configuration, the class map and the limits: [access-policy/README.md](../access-policy/README.md).
+* Design, decisions, use cases and the policy vocabulary: [doc/access-policies](../doc/access-policies/README.md).
 
-## Shipped phases
+## Not included
 
-The phases and ticket ids are those of [TICKETS.md](./doc/access-policies/TICKETS.md), which follows
-[ARCHITECTURE.md § Rollout](./doc/access-policies/ARCHITECTURE.md#rollout). Ticket ids are zero-padded (AP-01 …
-AP-23). Decision records are not (AP-1 … AP-10 in [DECISIONS.md](./doc/access-policies/DECISIONS.md)), and AP-10
-the ticket is not AP-10 the decision.
-
-| Phase | Content | Status | Tickets |
-|---|---|---|---|
-| 0 | prove the premise: policies survive the entity round-trip, a decorator is possible | shipped here; the PDP's instance-level vocabulary is external ([POLICY_EXAMPLES.md](./doc/access-policies/POLICY_EXAMPLES.md#vocabulary)) | AP-01, AP-02 |
-| 1 | `access-policy` module, `Subject` from the bearer token, PDP client, decision cache | shipped | AP-03, AP-04, AP-05, AP-06 |
-| 2 | decorator on `get`, `observe` mode, no local bypass, writes gated by the read | shipped | AP-07, AP-08, AP-09, AP-23, AP-10 |
-| 3 | lists with refill and `total-count`, composition walk, catalog and category policies | shipped | AP-11, AP-12, AP-13, AP-14 |
-| 4 | contract check on order and quote, `FORBIDDEN` reason, hidden references | shipped | AP-15, AP-16, AP-17 |
-| 5 | audit log, cursor memo | shipped | AP-18, AP-19 |
-| 6 | predicate push-down, infrastructure callers permitted by policy | **not shipped** | AP-20, AP-21 |
-
-What phase 6 not shipping means:
-
-* **No predicate push-down (AP-20).** No policy is translated into a storage query. A list reads storage entities
-  and asks the PDP entity by entity, refilling the page within `max-scan` (default `2000`). A page that cannot be
-  filled within it answers `400`; a deep page into a mostly hidden collection hits that. `total-count: exact`
-  decides the whole matching set on every page and degrades to `omit` past `max-scan`, so it costs scans and PDP
-  calls that `omit` does not.
-* **No infrastructure-caller support (AP-21).** Nothing in this project recognises `contract-management`, the EDC
+* **No predicate push-down.** No policy is translated into a storage query. A list reads storage entities and asks
+  the PDP entity by entity, refilling the page within `max-scan` (default `2000`). A page that cannot be filled
+  within it answers `400`; a deep page into a mostly hidden collection hits that. `total-count: exact` decides the
+  whole matching set on every page and degrades to `omit` past `max-scan`, so it costs scans and PDP calls that
+  `omit` does not.
+* **No infrastructure-caller support.** Nothing in this project recognises `contract-management`, the EDC
   connector, `consent-facade` or a UI backend. The operator must give each of them a token the PAP permits for the
   governed entities it reads (or write policies that permit anonymous reads of them). There is no dedicated test that
   a permitted infrastructure token reads a restricted entity.
@@ -82,24 +65,24 @@ anything a policy did not grant to anonymous.
 Also not protected: reads outside an HTTP request (event handlers, the outbox, migrators) pass unfiltered;
 notifications to hub and NGSI-LD subscribers are not filtered; who may write a catalog or category, and so pass its
 policy to what it lists, is not decided here. Restrict `/hub`, `/catalog` and `/category` writes in front of the API.
-The full list is in [access-policy/README.md § What it does not protect](./access-policy/README.md#what-it-does-not-protect).
+The full list is in [access-policy/README.md § What it does not protect](../access-policy/README.md#what-it-does-not-protect).
 
 ## Upgrading / breaking changes
 
 ### Removed configuration keys
 
-[AccessPolicyConfigurationGuard](./access-policy/src/main/java/org/fiware/tmforum/accesspolicy/AccessPolicyConfigurationGuard.java)
+[AccessPolicyConfigurationGuard](../access-policy/src/main/java/org/fiware/tmforum/accesspolicy/AccessPolicyConfigurationGuard.java)
 fails the boot when any of these is set, to any value and also with the feature off, so a leftover cannot be
 silently ignored. Delete them:
 
 | Key | Why it is gone |
 |---|---|
-| `access-policy.owner-exempt` | an owner exemption is a rule in the policy ([decision record AP-6](./doc/access-policies/DECISIONS.md#ap-6--optional-default-allow-and-every-decision-the-paps)) |
+| `access-policy.owner-exempt` | an owner exemption is a rule in the policy ([DECISIONS.md AP-6](../doc/access-policies/DECISIONS.md#ap-6--optional-default-allow-and-every-decision-the-paps)) |
 | `access-policy.anonymous-decision` | an anonymous caller is decided by the PDP like any other |
-| `access-policy.bypass-unauthenticated` | no caller is exempted locally ([ARCHITECTURE.md § Bypass](./doc/access-policies/ARCHITECTURE.md#bypass-no-caller-is-exempted-locally)) |
+| `access-policy.bypass-unauthenticated` | no caller is exempted locally ([ARCHITECTURE.md § Bypass](../doc/access-policies/ARCHITECTURE.md#bypass-no-caller-is-exempted-locally)) |
 | `access-policy.bypass-roles` | as above |
 | `access-policy.bypass-subjects` | as above |
-| `access-policy.derive-catalog-visibility` | a catalog's visibility follows its own `accessPolicy` only (AP-14) |
+| `access-policy.derive-catalog-visibility` | a catalog's visibility follows its own `accessPolicy` only |
 
 ### Only when enabled
 
@@ -121,17 +104,17 @@ them at the switch.
   before it, a forbidden outcome had no reason and rendered `500`.
 * `DELETE` reads the entity first, as `PATCH` already did: one extra `get` per delete, a `DELETE` of a missing id
   answers `404` before any write, and an entity that cannot be mapped on read can no longer be deleted through the
-  API ([decision record AP-8](./doc/access-policies/DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it)).
+  API ([DECISIONS.md AP-8](../doc/access-policies/DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it)).
 * `Catalog` moved from `product-catalog` to `product-shared-models` and kept its package
   `org.fiware.tmforum.productcatalog.domain`. Code depending on `product-catalog` for it must depend on
   `product-shared-models`
-  ([decision record AP-10](./doc/access-policies/DECISIONS.md#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules)).
+  ([DECISIONS.md AP-10](../doc/access-policies/DECISIONS.md#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules)).
 * `agreement`, `party-role`, `usage-management`, `document-management` and `customer-bill-management` ship
   `resource-shared-models` (and `customer-bill-management` also `service-shared-models`); document-management,
   service-catalog, service-inventory and service-order-management ship `product-shared-models`.
 
 ## See also
 
-* [Catalog and category policies](./release-notes/RELEASE_NOTES_CATALOG_CATEGORY_POLICIES.md)
-* [Contract policies on ordering and quoting](./release-notes/RELEASE_NOTES_CONTRACT_POLICIES.md)
-* [References to entities the caller may not see](./release-notes/RELEASE_NOTES_REFERENCE_VISIBILITY.md)
+* [Catalog and category policies](./RELEASE_NOTES_CATALOG_CATEGORY_POLICIES.md)
+* [Contract policies on ordering and quoting](./RELEASE_NOTES_CONTRACT_POLICIES.md)
+* [References to entities the caller may not see](./RELEASE_NOTES_REFERENCE_VISIBILITY.md)

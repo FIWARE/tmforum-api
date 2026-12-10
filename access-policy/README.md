@@ -187,6 +187,5 @@ Governed today: `product-offering`, `product-specification`, `catalog`, `categor
   are not governed by offering policies (ARCHITECTURE open question 4); the contract check only gates creating and
   patching an order or quote. Who may write a catalog or category, and so pass its policy to what it lists, is not
   defined here: restrict it in front of the API.
-- **Phase 6 did not ship.** There is no predicate push-down (AP-20): a list is decided entity by entity within
-  `max-scan`, so a deep page into a mostly hidden collection answers `400`. The test that a permitted infrastructure
-  token reads a restricted entity (AP-21) was not added.
+- **No predicate push-down.** A list is decided entity by entity within `max-scan`, so a deep page into a mostly
+  hidden collection answers `400`. No test covers a permitted infrastructure token reading a restricted entity.

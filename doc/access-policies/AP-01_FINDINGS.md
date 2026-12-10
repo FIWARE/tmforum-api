@@ -1,28 +1,27 @@
-# AP-01 finding: the policy round-trip
+# Finding: the policy round-trip
 
-Result of [AP-01](./TICKETS.md#ap-01--prove-the-policy-survives-the-entity-round-trip), which resolves
-design correction [D4](./TICKETS.md#blocking-design-corrections).
+Whether a policy survives the entity round-trip on each carrier and storage. The policy is not a field of
+the domain class: it survives only in `Entity.additionalProperties`, so a carrier reads it from there.
 
 **Verdict.** Every carrier **preserves** the policy on every storage (except the offering term on
 scorpio, see the correction below), at the API, on a store read
-through the storage port, on a list read through it (AP-12 decides a listed item on the listed object)
+through the storage port, on a list read through it (a listed item is decided on the listed object)
 and on an `entities`-cache hit (Redis included). The one condition is on the
 offering term: it must carry a `@schemaLocation` whose schema admits `accessPolicy`/`contractPolicy`.
 Without one, the API rejects the term with `400`, so nothing is silently dropped. No carrier is
-dropped, [AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carry) stands
-unchanged, and [AP-07](./TICKETS.md#ap-07--the-policycarrier-spi-and-direct-policy-resolution) is
-**not blocked**.
+dropped, and [AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carry) stands
+unchanged.
 
 **Correction (2026-12).** Re-running these ITs against Scorpio `java-5.0.3`, plain and with Redis, shows
-the offering term's policy coming back **lossy** at every level, although the original AP-01 run saw it
-preserved: Scorpio compacts the single-element `permission` array to an object, independently of AP-12. The
+the offering term's policy coming back **lossy** at every level, although the original run saw it
+preserved: Scorpio compacts the single-element `permission` array to an object, on reads by id and list reads alike. The
 JSON-LD meaning is unchanged, and `ScopedPolicyResolution` still resolves it, because it accepts a rule as an
 object or as a list of objects. Any other consumer that reads the policy as plain JSON must accept both
 shapes. The observed shape is pinned in
 `offering-term-with-schema-{accessPolicy,contractPolicy}-observed-scorpio.json`.
 
-**List reads (AP-12).** A list read through the port (`findEntities`, plain and polymorphic) returns
-the same policy as a read by id, on every run, including Scorpio's lossy term. AP-12 therefore decides a
+**List reads.** A list read through the port (`findEntities`, plain and polymorphic) returns
+the same policy as a read by id, on every run, including Scorpio's lossy term. A list therefore decides a
 listed item on the listed object, with no re-read by id.
 
 | Carrier | Verdict |
@@ -41,7 +40,7 @@ listed item on the listed object, with no re-read by id.
   * Each case pins its outcome per run and level, so a change in behaviour fails the test.
 * Payloads are taken verbatim from [POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md):
   * the UC-1 term as it read before this finding corrected it, without `@schemaLocation`
-    ([`uc1-product-offering-term.json`](../../product-catalog/src/test/resources/access-policy/uc1-product-offering-term.json)).
+    ([`uc1-product-offering-term.json`](../../access-policy/src/test/resources/access-policy/uc1-product-offering-term.json)).
     `OFFERING_TERM_WITH_SCHEMA` adds the test schema to it;
   * the UC-6 service specification ([`uc6-service-specification.json`](../../service-catalog/src/test/resources/access-policy/uc6-service-specification.json));
   * the UC-6 policy object placed in a product specification characteristic
@@ -104,7 +103,7 @@ What the payloads put at risk, and what survived:
 Apart from that compaction, all of these round-trip unchanged on every run, including after
 `EntityVOSerializer` on a Redis hit.
 
-## The accessor paths for `PolicyCarrier` (AP-07)
+## The accessor paths for `PolicyCarrier`
 
 | Carrier | Accessor on the object `EntityReadRepository.get` returns |
 |---|---|

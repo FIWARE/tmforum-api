@@ -11,22 +11,20 @@ cases differ only in data.
 (`country: DE`); *Consumer B* does not (`country: SG`). "Qualifies" always means: the subject
 resolved from the caller's token satisfies the policy's constraints.
 
-| # | Use case | Scope | Phase |
-|---|---|---|---|
-| [UC-1](#uc-1--an-entity-restricted-by-a-subject-attribute) | Entity restricted by a subject attribute | `catalog` + `contract.negotiation` | 2–4 |
-| [UC-2](#uc-2--visible-but-not-orderable) | Visible but not orderable | `contract.negotiation` | 4 |
-| [UC-3](#uc-3--a-private-catalog-for-a-named-partner) | Private catalog for a named partner | `catalog`, inherited | 3 |
-| [UC-4](#uc-4--one-policy-one-answer-on-every-path) | One policy, one answer on every path | both | 3 |
-| [UC-5](#uc-5--a-caller-acting-for-a-user) | A caller acting for a user | `catalog` | 3 |
-| [UC-6](#uc-6--a-restriction-inherited-from-a-shared-service-specification) | Restriction inherited from a composed specification | `catalog` | 3 |
-| [UC-7](#uc-7--a-provider-manages-its-own-restricted-entity) | The owner is not hidden from itself, by policy | all | 2 |
-| [UC-8](#uc-8--an-entity-without-a-policy-stays-public) | No policy, no change | all | 2 |
-| [UC-9](#uc-9--a-policy-change-takes-effect) | Policy change takes effect | `catalog` | 3 |
-| [UC-10](#uc-10--infrastructure-callers-read-by-policy) | Infrastructure callers read by policy | all | 2 |
-| [UC-11](#uc-11--a-denied-access-is-auditable) | Denied access is auditable | all | 5 |
-| [UC-12](#uc-12--paging-a-filtered-collection) | Paging a filtered collection | `catalog` | 3 |
-
-Phases refer to [ARCHITECTURE.md § Rollout](./ARCHITECTURE.md#rollout).
+| # | Use case | Scope |
+|---|---|---|
+| [UC-1](#uc-1--an-entity-restricted-by-a-subject-attribute) | Entity restricted by a subject attribute | `catalog` + `contract.negotiation` |
+| [UC-2](#uc-2--visible-but-not-orderable) | Visible but not orderable | `contract.negotiation` |
+| [UC-3](#uc-3--a-private-catalog-for-a-named-partner) | Private catalog for a named partner | `catalog`, inherited |
+| [UC-4](#uc-4--one-policy-one-answer-on-every-path) | One policy, one answer on every path | both |
+| [UC-5](#uc-5--a-caller-acting-for-a-user) | A caller acting for a user | `catalog` |
+| [UC-6](#uc-6--a-restriction-inherited-from-a-shared-service-specification) | Restriction inherited from a composed specification | `catalog` |
+| [UC-7](#uc-7--a-provider-manages-its-own-restricted-entity) | The owner is not hidden from itself, by policy | all |
+| [UC-8](#uc-8--an-entity-without-a-policy-stays-public) | No policy, no change | all |
+| [UC-9](#uc-9--a-policy-change-takes-effect) | Policy change takes effect | `catalog` |
+| [UC-10](#uc-10--infrastructure-callers-read-by-policy) | Infrastructure callers read by policy | all |
+| [UC-11](#uc-11--a-denied-access-is-auditable) | Denied access is auditable | all |
+| [UC-12](#uc-12--paging-a-filtered-collection) | Paging a filtered collection | `catalog` |
 
 ---
 
@@ -214,8 +212,7 @@ implementation hides the offering from its owner, who then cannot fix the policy
 **Preconditions.** The entity's policy permits the owner: an `odrl:or` of the business constraint
 and `tmf:relatedParty` matching the caller
 ([POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#the-owner-keeps-reading-its-own-entity)). There is no
-`owner-exempt` switch; it was removed (AP-09, wistefan on PR #20: all access decisions belong to the
-ODRL-PAP).
+`owner-exempt` switch: all access decisions belong to the ODRL-PAP.
 
 **Main flow.** The provider lists, reads, updates and retires its own offerings because the policy
 permits it — and does **not** see another provider's restricted offerings.
@@ -278,18 +275,18 @@ hides it again on the same terms.
 **Goal.** The components that make the surrounding deployment work — order activation
 (`contract-management`), catalog building (the EDC connector), consent projection
 (`consent-facade`) — keep reading what they need once access policies are enabled. None of them
-sends a token today. Since every access decision belongs to the ODRL-PAP (wistefan on PR #20), no
+sends a token today. Since every access decision belongs to the ODRL-PAP, no
 caller is exempted locally: they read because the PAP permits them, and enabling the feature
 requires that they present a token it permits (or that the policies permit anonymous reads of what
 they need).
 
 **Preconditions.** Access policies enabled. `bypass-unauthenticated`, `bypass-roles` and
-`bypass-subjects` no longer exist (removed in AP-09; setting one fails the boot).
+`bypass-subjects` no longer exist (removed; setting one fails the boot).
 
 **Main flow.**
 1. A request with no `Authorization` header goes to the PDP as anonymous; a restricted entity
    answers `404` unless a policy permits anonymous reads.
-2. A request with a token the PAP permits reads the entity; the audit (AP-18) tells it apart from an
+2. A request with a token the PAP permits reads the entity; the audit tells it apart from an
    anonymous read by subject.
 3. Migration: run in `observe`, read the `INFO` would-be-drop lines for those callers, give them
    tokens and policies, then switch to `enforce`.
@@ -302,8 +299,8 @@ they need).
 * Reads made outside an HTTP request (migrators, TMF notifications, the outbox) are not caller reads
   and pass through unfiltered.
 
-**Integration test** — `AccessPolicyAnonymousIT` (anonymous verdict, both ways), and AP-21's IT for
-a permitted infrastructure token.
+**Integration test** — `AccessPolicyAnonymousIT` (anonymous verdict, both ways). No test covers a
+permitted infrastructure token.
 
 ---
 
@@ -365,11 +362,11 @@ and a storage that reports a total: PostgreSQL always does, and on Orion-LD or S
   rather than reported unverified, the status stays `200`, and `next` falls back to the
   `returnedCount == limit` heuristic — which is correct precisely because pages are refilled. Paging
   still works for pages that start within `max-scan` storage entities, and past them by sequential
-  paging from offset 0: the cursor memo (AP-19) resumes each page where the previous one ended. A deep
+  paging from offset 0: the cursor memo resumes each page where the previous one ended. A deep
   random `offset` answers `400`. After a governed write anywhere in the cluster, or once the walk outlives
   `min(cursor-memo.ttl, decision-ttl)` from its last scan from offset 0, the next deep page answers `400`
   until the client restarts at offset 0; see
-  [TICKETS.md AP-12, known deviation](./TICKETS.md#ap-12-known-deviation).
+  [ARCHITECTURE.md § Cursor memo](./ARCHITECTURE.md#cursor-memo).
 * **`total-count: upstream`.** The unfiltered total is passed through. This leaks the size of the
   hidden set and produces links into it; the test asserts that it does, so nobody enables it by
   accident.
