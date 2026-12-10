@@ -40,7 +40,7 @@ access-policy/             optional per-entity access control (doc/access-polici
                            ScopedPolicyResolution (uid keying, conflicting-uid -> UnreadablePolicy), DecisionCache
                            (cache `decisions`, declared in every application-{in-memory,redis}.yaml, main and test)
                            PolicyResourceView<T> renders a governed type for the PDP (one per type, related views fail the
-                           boot); views live in the module serving the type (product-catalog, service-catalog), no view = denied
+                           boot); views live in product-/service-shared-models next to the carriers (`*.policyview`), no view = denied
 *-shared-models/           domain classes shared between API modules; product-shared-models also holds `Catalog`
                            under its old package `productcatalog.domain` (like `ServiceSpecification` in service-shared-models)
 <api-module>/              21 API modules, e.g. product-catalog, party-catalog, customer-management
