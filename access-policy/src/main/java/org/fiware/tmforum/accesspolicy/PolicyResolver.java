@@ -24,8 +24,8 @@ import java.util.stream.Stream;
 
 /**
  * Resolves an entity's policies together with those of the entities it is composed of (AP-11) and, at {@code read}
- * only, of the containers listing it, as one union keyed by {@code odrl:uid}: one uid carrying different bodies in two places is unreadable and
- * logged as an error. The walk reads the undecorated adapter, so a composed entity the caller may not see still passes
+ * only, of the containers listing it, as one union keyed by canonical digest: equal bodies collapse, different ones
+ * are all asked. The walk reads the undecorated adapter, so a composed entity the caller may not see still passes
  * its restriction on; each composed node, and the {@link ContainerIndex}, comes from {@link CompositionCache} when it
  * holds one.
  */
@@ -36,7 +36,7 @@ public class PolicyResolver {
 
 	// every category parent hop counts, so this leaves room for a realistic category tree below an offering
 	static final int MAX_COMPOSITION_DEPTH = 8;
-	// a composed entity's locations name it, so a collision names both sources; the root's stay as they were
+	// a composed entity's locations name it, so the audit tells where a body came from; the root's stay as they were
 	static final String COMPOSED_LOCATION = "%s#%s";
 	static final String COMPOSED_OF = "composedOf ";
 	static final String CONTAINED_IN = "containedIn ";

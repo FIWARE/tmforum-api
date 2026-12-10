@@ -12,8 +12,8 @@ import java.util.Map;
 public record ResolvedPolicy(String label, String location, Map<String, Object> body) {
 
 	// literal keys, read in this order and never expanded: the label is a diagnostic, not a control input
-	private static final List<String> LABEL_KEYS = List.of("odrl:uid", "uid", JsonLdKeys.ID,
-			JsonLdKeys.ODRL_NAMESPACE + "uid");
+	private static final List<String> LABEL_KEYS = List.of("odrl:uid", "uid", "@id",
+			"http://www.w3.org/ns/odrl/2/uid");
 
 	public ResolvedPolicy {
 		body = Collections.unmodifiableMap(new LinkedHashMap<>(body));
