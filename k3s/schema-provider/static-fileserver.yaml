@@ -189,3 +189,17 @@ data:
           }
       }
     }
+  tmf-access-policy.json: |-
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://raw.githubusercontent.com/FIWARE/tmforum-api/main/extension-schemas/tmf-access-policy.json",
+      "title": "TMForum Access Policy Extension",
+      "description": "Extends a governed TMForum entity with an optional, opaque ODRL access policy that is forwarded to the policy decision point untouched.",
+      "type": "object",
+      "properties": {
+        "accessPolicy": {
+          "type": "object",
+          "description": "The ODRL policy governing access (read, use) to the entity."
+        }
+      }
+    }
