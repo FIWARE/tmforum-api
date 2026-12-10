@@ -31,6 +31,14 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
    makes the policy unorderable. This is ODRL vocabulary, not DSP, so Step 5's guard is unaffected. Consequence,
    recorded in AP-11: an orderable offering's own and composed policies must grant `use` (ODRL default deny at the
    PDP), and a container's `use` rules, which today could gate orders at `contract.negotiation`, no longer do.
+   **PDP assumption.** From Step 4 on the whole body reaches the PDP at `use`, `read` rules included, and a `read`
+   rule may constrain the resource (UC-7 owner clause), which at `use` is the caller-written order or quote. Skipping
+   those rules in `subjectSideOnly` is sound only because the plan requires the PDP to answer a request with action
+   `a` from rules whose action is `a` or broader than `a`, never from a narrower one. Both exact action matching and
+   ODRL's `includedIn` hierarchy (`read` is `includedIn` `use`, so a `read` rule never answers a `use` request)
+   satisfy it. A PDP that ignores `action`, or lets a narrower rule answer a broader request, does not: it cannot
+   express UC-2 either, and it would let a caller shape the resource a `read` rule checks. AP-11 and
+   POLICY_EXAMPLES § Actions state this requirement for every PDP behind this API (the connector's included).
 4. **Dual-read precedence:** none is needed. Both bindings are collected, equal bodies collapse by hash, and
    different bodies must both permit. A legacy binding can only narrow access. **Order:** the binding/action filter
    runs first, the digest collapse second, so a body present under both bindings survives at `use` via its
@@ -54,6 +62,11 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
    forwarded whole and may start to permit. The plan does not soften this in the engine (that would bring back a
    body-reading switch); it is made visible before deploy instead: Step 7's dry run flags both cases, and Step 8's
    upgrade procedure and AP-11 tell operators to add a `read` permission wherever the entity should stay visible.
+   Whether a body without a `read` rule really hides its entity depends on the PDP's action matching (Decision 3):
+   under exact matching it does; under ODRL's hierarchy a `use` permission also grants `read`, so a `use`-only body
+   stays visible. `hidden-on-deploy` is therefore a conservative heuristic, not a certainty: it is certain for a
+   body with no `read`-, `use`- or action-less permission, and qualified "only under exact action matching" for a
+   body whose only applicable permissions are `use`.
 9. **Not taken:** a typed `accessPolicy` field in the OpenAPI specs under `api/tm-forum/` (it diverges from TMF and
    would touch 21 modules' codegen plus all-in-one's 24 executions). There is also no bridge for `contractPolicy`.
 
@@ -182,9 +195,14 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   now asks `ResourceConstraintDetector` about the `use`-applicable rules only (Decision 3): add
   `ResourceConstraintDetector.constrainsResourceFor(policy, PolicyAction)`, which checks the policy-level keys plus
   the rules whose `action` is absent, not a plain string, or `use` in compact, prefixed or expanded form. Keep
-  `constrainsResource(policy)` for `DecisionKey`, which is action-independent. Put the rule/action matcher in one
-  public static helper (`PolicyActions.applicableRules(policy, PolicyAction, prefixes)`, `read` matched like `use`),
-  so the detector and Step 7's migrator share it.
+  `constrainsResource(policy)` for `DecisionKey`, which is action-independent. The rule/action matcher is one
+  public static method on the detector itself, `ResourceConstraintDetector.applicableRules(policy, PolicyAction,
+  Vocabulary)` (`read` matched like `use`), so the JSON-LD expansion it needs (`JsonLdKeys`) never leaves the
+  detector, and the detector and Step 7's migrator share the same code. There is no separate `PolicyActions`
+  class. `Vocabulary` is a public record nested in the detector holding the whole expansion vocabulary: `prefixes`
+  **and** `trustedRemoteContexts` (Step 5 adds the subject-side operands and namespaces). In this step
+  `Vocabulary.DEFAULTS` is built from today's `JsonLdKeys` constants; Step 5 moves the defaults into
+  `AccessPolicyProperties` and builds the record from configuration.
 - Behaviour change in this step (Decision 8): a body without a `read`-applicable permission now hides its entity at
   `read`, and a body the old resolver rejected as unreadable is now forwarded. ITs whose fixtures relied on
   `narrow` dropping a body at `read` get an explicit `read` permission.
@@ -226,15 +244,21 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   `DecisionKey.of` takes the detector's boolean (or the detector) from `DecisionCache`, and `ContractPolicyCheck`
   injects it. `JsonLdKeys` loses its `DSPACE_*`, `ODRL_CONTEXT` and `DEFAULT_PREFIXES` constants (the prefix table
   comes in as a parameter of `collectContexts`) and becomes a private static nested class of
-  `ResourceConstraintDetector`, or stays a file with an ArchUnit rule allowing only `ResourceConstraintDetector` to
-  access it. Prefer the nested class.
+  `ResourceConstraintDetector` (no ArchUnit-rule alternative: Step 4 already made the detector the only caller).
+  The public surface stays `ResourceConstraintDetector.applicableRules(policy, action, Vocabulary)` and the
+  `Vocabulary` record, which now also carries `subjectSideOperands` and `subjectSideNamespaces`. A static
+  `Vocabulary.of(AccessPolicyProperties.ResourceConstraints)` builds it from configuration, and the singleton
+  holds the one built at startup, so the running detector and the migrator expand a body the same way for the same
+  configuration.
 - Add the vocabulary guard test (`access-policy/src/test/.../architecture/DspVocabularyGuardTest`). It walks every
   file under `access-policy/src/main` (java and resources), and asserts that `dspace`, `w3id.org/dspace` and
   `transfer.process` (case-insensitive) occur only on the `DEFAULT_*` constant lines of `AccessPolicyProperties`.
   Parameterize it over the three strings.
 - Tests: `ResourceConstraintDetectorTest` keeps today's cases on the defaults (parameterized). Add new cases for "a
   configured operand is subject-side", "a removed default is resource-side again" and "a configured prefix
-  expands". Add binding defaults to `AccessPolicyPropertiesTest`, guard rejections, and `DecisionKeyTest`/
+  expands", plus parameterized `applicableRules` cases on one body whose `use`/`read` actions are written compact,
+  with a configured prefix, expanded, and under a trusted remote ODRL `@context` (each resolves the same rules)
+  and under an untrusted remote context (handled as the detector handles it today, the same for both callers). Add binding defaults to `AccessPolicyPropertiesTest`, guard rejections, and `DecisionKeyTest`/
   `ContractPolicyCheckTest` with the injected detector.
 - Acceptance: `mvn test -pl access-policy` is green, and the guard test fails if a stray `dspace` is added to main.
 
@@ -302,10 +326,17 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
 - Visibility flags (Decision 8, flag-only, never written). For every governed entity (the three types above plus
   `Catalog` and `Category`), each body it carries on any binding (top-level, term `accessPolicy`,
   `authorizationPolicy`; `contractPolicy` excluded) is checked:
+  - Every action check here (and the `use` check above) goes through
+    `ResourceConstraintDetector.applicableRules(policy, action, vocabulary)`. The vocabulary is
+    `Vocabulary.of(...)` over the `AccessPolicyProperties` bound in the migrator's broker context, which reads the
+    same `access-policy.resource-constraints.*` keys as the API (the properties bean is not gated by
+    `access-policy.enabled`, so it binds with the feature off), falling back to the `DEFAULT_*` constants. Running
+    the migrator with the API's configuration therefore expands bodies exactly as the deployed detector does.
   - `hidden-on-deploy`: no `permission` applies to `read` (action absent, non-string, or `read` / `odrl:read` /
-    `http://www.w3.org/ns/odrl/2/read`, through `PolicyActions.applicableRules(policy, READ, prefixes)` with the
-    `AccessPolicyProperties` default prefixes). Message: "add a `read` permission where the body should keep the
-    entity visible".
+    `http://www.w3.org/ns/odrl/2/read`). Message: "add a `read` permission where the body should keep the entity
+    visible". It is a conservative heuristic (Decision 8): when the body has a `use`-applicable permission, the
+    entry carries the qualifier "only under exact action matching; a PDP applying ODRL's `includedIn` hierarchy
+    already grants `read` through `use`".
   - `previously-unreadable`: the body is one the previous release failed closed on. The scope reader is gone after
     Step 4, so the migrator carries a small, self-contained classifier of the old control input (a `dspace:scope`
     key, compact, prefixed or expanded, on a rule: non-string, unknown value, given twice, or misplaced in a nested
@@ -315,8 +346,10 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
 - Tests: `MigrateAccessPoliciesCommandTest` (unit, parameterized over the skip/migrate cases, plus
   `--remove-legacy` removes the characteristic and keeps a term's `accessPolicy`, plus a parameterized visibility
   case: a term `accessPolicy` with only `odrl:use` permissions, an `authorizationPolicy` with only
-  `contract.negotiation` rules and a top-level policy with only `use` rules are each flagged `hidden-on-deploy`; a
-  body with a `read` permission, or a rule without `action`, is not; a body with a non-string or unknown
+  `contract.negotiation` rules and a top-level policy with only `use` rules are each flagged `hidden-on-deploy`
+  (the `use`-only ones with the exact-matching qualifier, a body with only an unrelated action such as `odrl:print`
+  without it); a body with a `read` permission, or a rule without `action`, is not; a body whose `read` action
+  is written under a trusted remote ODRL `@context` resolves as it does in the detector; a body with a non-string or unknown
   `dspace:scope` is flagged `previously-unreadable`) and `MigrateAccessPoliciesIT`
   against broker and postgresql (idempotence, no TMForum event and no outbox row, round trip read through the new
   carrier).
@@ -334,14 +367,19 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   reads), and the deliberate absence of a `contractPolicy`
   bridge, including the upgrade window in which orders previously gated only by `contractPolicy` fall back to the
   default decision. Its consequences also list the visibility side (Decision 8): a body without a `read`
-  permission hides its entity from the deploy on, and a previously unreadable body is forwarded. Mark the superseded parts of AP-2 and AP-10.
+  permission hides its entity from the deploy on (certain under exact action matching, not for a `use`-only body
+  under ODRL's hierarchy), and a previously unreadable body is forwarded. It also states the PDP requirement from
+  Decision 3: a request with action `a` is answered only by rules whose action is `a` or broader (exact matching
+  or ODRL's `includedIn` hierarchy both qualify), because `read` rules may constrain the resource and reach the
+  PDP at `use`. Mark the superseded parts of AP-2 and AP-10.
 - `ARCHITECTURE.md`: remove scoped resolution, uid keying and the "a policy written once is evaluated the same way
   on both paths" claim. Describe the opaque body, digest keying, `PolicyBinding`, `legacy-bindings`, the
   configurable detector vocabulary and the `scope`-less request.
 - `POLICY_EXAMPLES.md`: rewrite every example as one top-level `accessPolicy` without `dspace:scope`. UC-2 uses
   `read` and `use` permissions. Replace § Scoping with § Actions (`read` = visible, `use` = orderable/quotable;
   the offering's own and composed policies must grant `use`, containers are not asked at `use`; a `use` rule must
-  constrain only the subject, a `read` rule may constrain the resource). Update § What the PDP
+  constrain only the subject, a `read` rule may constrain the resource, which relies on the PDP never answering
+  a `use` request from a `read` rule (Decision 3)). Update § What the PDP
   receives (no `scope`), and add a short section on authoring for both this project and the connector.
 - `README.md` (in `doc/access-policies/`), `AP-01_FINDINGS.md` (the `contract-definition.json` `required`
   defect is resolved by `tmf-access-policy.json`) and `USE_CASES.md` where they describe two policies or scopes.
