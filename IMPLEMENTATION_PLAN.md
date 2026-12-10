@@ -44,7 +44,17 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
 7. **Schema location:** `extension-schemas/tmf-access-policy.json` (draft 2020-12, `accessPolicy: {type: object}`,
    `required` absent). When an entity needs another extension too, its own schema must `allOf` this one. The
    migrator never overwrites a foreign `@schemaLocation`.
-8. **Not taken:** a typed `accessPolicy` field in the OpenAPI specs under `api/tm-forum/` (it diverges from TMF and
+8. **Visibility consequence of opaque bodies (Step 4).** Today `ScopedPolicyResolution.narrow` returns null for
+   a body with no rule scoped `catalog`, so at `read` that body has no effect and the default decision applies.
+   From Step 4 on the whole body is sent at `action: read`, on every binding, legacy ones included (they are read
+   at `read` while `legacy-bindings` is on). A body without a `read`-applicable permission (an EDC-style term
+   `accessPolicy` with only `odrl:use` permissions, an `authorizationPolicy` holding only `contract.negotiation`
+   rules, a top-level policy with only `use` rules) then hides its entity under ODRL default deny, from the deploy
+   on and before any migration. Equally, a body the previous release rejected as unreadable (fail-closed) is
+   forwarded whole and may start to permit. The plan does not soften this in the engine (that would bring back a
+   body-reading switch); it is made visible before deploy instead: Step 7's dry run flags both cases, and Step 8's
+   upgrade procedure and AP-11 tell operators to add a `read` permission wherever the entity should stay visible.
+9. **Not taken:** a typed `accessPolicy` field in the OpenAPI specs under `api/tm-forum/` (it diverges from TMF and
    would touch 21 modules' codegen plus all-in-one's 24 executions). There is also no bridge for `contractPolicy`.
 
 ## Steps
@@ -172,7 +182,12 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   now asks `ResourceConstraintDetector` about the `use`-applicable rules only (Decision 3): add
   `ResourceConstraintDetector.constrainsResourceFor(policy, PolicyAction)`, which checks the policy-level keys plus
   the rules whose `action` is absent, not a plain string, or `use` in compact, prefixed or expanded form. Keep
-  `constrainsResource(policy)` for `DecisionKey`, which is action-independent.
+  `constrainsResource(policy)` for `DecisionKey`, which is action-independent. Put the rule/action matcher in one
+  public static helper (`PolicyActions.applicableRules(policy, PolicyAction, prefixes)`, `read` matched like `use`),
+  so the detector and Step 7's migrator share it.
+- Behaviour change in this step (Decision 8): a body without a `read`-applicable permission now hides its entity at
+  `read`, and a body the old resolver rejected as unreadable is now forwarded. ITs whose fixtures relied on
+  `narrow` dropping a body at `read` get an explicit `read` permission.
 - Update the existing ITs and fixtures. Policies drop `dspace:scope`, UC-2 becomes one policy with an unconstrained
   `read` permission and a constrained `use` permission, and the old schema keys move to `tmf-access-policy.json`.
   This touches `AccessPolicy*IT` in product-catalog, `AccessPolicyOrderingIT`, `AccessPolicyQuoteIT`,
@@ -258,6 +273,8 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   `--remove-legacy` is off by default and only ever removes the `authorizationPolicy` characteristic. A term's
   `accessPolicy` is never removed, because `fdsc-edc` still reads it as the EDC access policy (the ticket keeps that
   duplication deliberately). The README and AP-11 say so.
+- The dry run is meant to run against the live storage **before** the new API version is deployed (it only reads),
+  so the visibility and orderability flags below arrive in time.
 - Run it with `access-policy.enabled=false`, so reads are unfiltered. For every `ProductOffering`,
   `ProductSpecification` and `ServiceSpecification`:
   - Collect its legacy bodies: term `accessPolicy` entries and `authorizationPolicy` characteristic values.
@@ -282,8 +299,25 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   entity "now governs orders: add a `use` permission if it should stay orderable". It also flags (without
   writing) each offering/spec whose existing top-level `accessPolicy` has no `use`-applicable permission, since
   that entity becomes unorderable once deployed.
+- Visibility flags (Decision 8, flag-only, never written). For every governed entity (the three types above plus
+  `Catalog` and `Category`), each body it carries on any binding (top-level, term `accessPolicy`,
+  `authorizationPolicy`; `contractPolicy` excluded) is checked:
+  - `hidden-on-deploy`: no `permission` applies to `read` (action absent, non-string, or `read` / `odrl:read` /
+    `http://www.w3.org/ns/odrl/2/read`, through `PolicyActions.applicableRules(policy, READ, prefixes)` with the
+    `AccessPolicyProperties` default prefixes). Message: "add a `read` permission where the body should keep the
+    entity visible".
+  - `previously-unreadable`: the body is one the previous release failed closed on. The scope reader is gone after
+    Step 4, so the migrator carries a small, self-contained classifier of the old control input (a `dspace:scope`
+    key, compact, prefixed or expanded, on a rule: non-string, unknown value, given twice, or misplaced in a nested
+    constraint or `leftOperand`). Message: "was unreadable and failed closed; it is now sent to the PDP whole and
+    may permit". The classifier lives in `data-migrator`, so Step 5's `access-policy/src/main` guard is
+    unaffected; it never feeds a decision.
 - Tests: `MigrateAccessPoliciesCommandTest` (unit, parameterized over the skip/migrate cases, plus
-  `--remove-legacy` removes the characteristic and keeps a term's `accessPolicy`) and `MigrateAccessPoliciesIT`
+  `--remove-legacy` removes the characteristic and keeps a term's `accessPolicy`, plus a parameterized visibility
+  case: a term `accessPolicy` with only `odrl:use` permissions, an `authorizationPolicy` with only
+  `contract.negotiation` rules and a top-level policy with only `use` rules are each flagged `hidden-on-deploy`; a
+  body with a `read` permission, or a rule without `action`, is not; a body with a non-string or unknown
+  `dspace:scope` is flagged `previously-unreadable`) and `MigrateAccessPoliciesIT`
   against broker and postgresql (idempotence, no TMForum event and no outbox row, round trip read through the new
   carrier).
 - Document the command in `data-migrator/README.md`, and in `RUNBOOK_POSTGRESQL.md` if it is relevant there,
@@ -292,14 +326,15 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
 ### Step 8: Documentation: AP-11 and the corrected model
 - `doc/access-policies/DECISIONS.md`: add **AP-11 - One plain access policy as a schema extension**. It covers
   why (the DSP vocabulary and the divergence from `fdsc-edc`, and that `contractPolicy` belongs to the
-  connector), the binding table (before and after), the rejected typed-field/codegen alternative, Decisions 1-8
+  connector), the binding table (before and after), the rejected typed-field/codegen alternative, Decisions 1-9
   above (`scope` dropped plus `request-scopes`, marked as the product owner's choice for wistefan to confirm before
   merge; legacy visibility-only; `use` over the entity's own and composed policies, containers left out, with
   `subjectSideOnly` limited to `use`-applicable rules, and its consequences; filter-then-collapse; hash keying
   instead of uid; the audit field; `--remove-legacy` never touching a term's `accessPolicy`, which `fdsc-edc`
   reads), and the deliberate absence of a `contractPolicy`
   bridge, including the upgrade window in which orders previously gated only by `contractPolicy` fall back to the
-  default decision. Mark the superseded parts of AP-2 and AP-10.
+  default decision. Its consequences also list the visibility side (Decision 8): a body without a `read`
+  permission hides its entity from the deploy on, and a previously unreadable body is forwarded. Mark the superseded parts of AP-2 and AP-10.
 - `ARCHITECTURE.md`: remove scoped resolution, uid keying and the "a policy written once is evaluated the same way
   on both paths" claim. Describe the opaque body, digest keying, `PolicyBinding`, `legacy-bindings`, the
   configurable detector vocabulary and the `scope`-less request.
@@ -312,8 +347,13 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   defect is resolved by `tmf-access-policy.json`) and `USE_CASES.md` where they describe two policies or scopes.
 - Document the production hosting obligation in the README. Every deployment must serve `tmf-access-policy.json`
   (or a schema that `allOf`s it) at a URL reachable by the API, and an unreachable `@schemaLocation` answers `400`.
-- Document the upgrade procedure: before deploying, add a `use` permission to every existing top-level offering or
-  spec `accessPolicy` that should stay orderable (the migrator's dry run lists them); deploy with
+- Document the upgrade procedure: before deploying, run `migrate-access-policies --dry-run` against the current
+  storage; add a `use` permission to every existing top-level offering or spec `accessPolicy` that should stay
+  orderable, add a `read` permission where the body should keep the entity visible (`hidden-on-deploy`, any binding,
+  containers included), and review every `previously-unreadable` body. A flagged term `accessPolicy` is also the
+  EDC access policy: if adding a `read` rule there is unwanted for `fdsc-edc`, migrate it to the top level, add
+  `read` to the top-level copy, and deploy with `legacy-bindings=false` instead (with it on, the term body still
+  applies at `read`). Then deploy with
   `legacy-bindings=true`, author `use` permissions, run
   `migrate-access-policies --dry-run`, then `--apply`, then set `legacy-bindings=false`.
 - Update `AGENTS.md` (the access-policy block) so it reflects the final model.
