@@ -152,12 +152,18 @@ The feature is mostly assembly, and the pieces are in place:
   is the single seam every read goes through — `get`, `findEntities`, `findEntitiesPolymorphic`,
   all returning `Mono<PagedResult<T>>` or `Mono<T>`. Decorating it reaches every one of the ~44 list
   endpoints and every read-by-id without touching a controller.
+  *As built:* reference validation reads through a second port, `ReferenceReadRepository`, which
+  this decorator does not see; it has its own ([D2](./TICKETS.md#blocking-design-corrections),
+  [AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)).
 * **One funnel for list endpoints.** [`AbstractApiController#list`](../../common/src/main/java/org/fiware/tmforum/common/rest/AbstractApiController.java)
   resolves pagination and query parameters, calls the port once, and stashes
   offset/limit/returned-count/total-count as request attributes. Correct pagination after filtering
   is a matter of handing it a correct `PagedResult`.
 * **The policy arrives with the entity.** `productOfferingTerm.accessPolicy` is deserialised with
   the offering. No second fetch, no second client, no privileged credential in the request path.
+  *As built:* no typed field carries it. It survives only in `Entity.additionalProperties`, and
+  only when the term has a `@schemaLocation` ([D4](./TICKETS.md#blocking-design-corrections),
+  [AP-01_FINDINGS](./AP-01_FINDINGS.md)).
 * **A filter package and its conventions.** [`common/.../filter`](../../common/src/main/java/org/fiware/tmforum/common/filter)
   already holds `ForwardedForFilter`, which resolves per-request information in an
   `HttpServerFilter` and publishes it as a request attribute for later stages. Subject resolution is
