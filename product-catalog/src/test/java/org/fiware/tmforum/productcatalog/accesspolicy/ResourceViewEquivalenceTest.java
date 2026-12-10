@@ -46,6 +46,8 @@ class ResourceViewEquivalenceTest {
 
 	private static final String FIXTURES = "/access-policy/view-equivalence/";
 	private static final String UC1_TERM = "/access-policy/uc1-product-offering-term.json";
+	/** Stored on the term as an unread extension; it only has to reach the view like any other term field. */
+	private static final String TERM_CONTRACT_POLICY = "contractPolicy";
 	private static final URI EXTENSION_SCHEMA = URI.create(
 			"classpath:access-policy/view-equivalence/extension-schema.json");
 	private static final String REGION = "region";
@@ -135,8 +137,7 @@ class ResourceViewEquivalenceTest {
 		term.setAdditionalProperties(new ArrayList<>(List.of(
 				new UnmappedProperty(ProductOfferingPolicyCarrier.ACCESS_POLICY,
 						uc1.get(ProductOfferingPolicyCarrier.ACCESS_POLICY)),
-				new UnmappedProperty(ProductOfferingPolicyCarrier.CONTRACT_POLICY,
-						uc1.get(ProductOfferingPolicyCarrier.CONTRACT_POLICY)))));
+				new UnmappedProperty(TERM_CONTRACT_POLICY, uc1.get(TERM_CONTRACT_POLICY)))));
 		return term;
 	}
 
