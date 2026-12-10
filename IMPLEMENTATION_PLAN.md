@@ -17,11 +17,20 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
    characteristic, or a term's `accessPolicy`) is a visibility policy: it is consulted for `read` and skipped for
    `use`. The new top-level `accessPolicy` is consulted for both.
 3. **`use` asks the entity's plain policy, not its containers** (the ticket's "asking the entity's plain access
-   policy with `action: use`"). At `use`, `PolicyResolver` consults the offering's own top-level policy plus its
-   composed, non-container policies (`Walk.childHeld`, e.g. its `ProductSpecification`), without legacy bindings.
-   Container-held policies (`Catalog`, `Category`) are left out, as their `catalog`-scoped rules are today. So a
-   read-only catalog policy (UC-3) never blocks an order, and leaving a container out cannot widen access: an
-   offering without own or composed policy falls back to the default decision at `use`, exactly as today.
+   policy with `action: use`"). At `use`, `PolicyResolver` consults the offering's own top-level policy plus the
+   policies of the non-container entities it is composed of (e.g. its `ProductSpecification`), without legacy
+   bindings. **Containers are excluded by type, not by link direction.** `Walk.childHeld` is not enough: it only
+   excludes paths that crossed a link found through the container index, while the offering's own `category` refs
+   (`ProductOfferingPolicyCarrier.composedOf`) and each category's `parentId` (`CategoryPolicyCarrier.composedOf`)
+   are ordinary composed links. So at `use` the walk never enters an entity of a container type
+   (`PolicyCarriers.containerTypes()`, today `Catalog` and `Category`), whichever link reaches it, and never asks
+   the container index. A category referenced from `offering.category`, its `parentId` chain and every catalog are
+   therefore left out, and so is anything reachable only through them. That also covers their failures: an
+   unreadable, missing or too-deep category reached over `offering.category` is not visited at `use`, records no
+   `UnreadablePolicy` and cannot fail the order (today it sets `childHeldUnreadable`). Its policy is not consulted at
+   `use`, so its readability cannot matter there. At `read` it still counts as today. So a read-only catalog or
+   category policy (UC-3) never blocks an order, and leaving a container out cannot widen access: an offering
+   without own or composed policy falls back to the default decision at `use`, exactly as today.
    `ContractPolicyCheck` keeps its resource-side refusal, but `subjectSideOnly` only looks at the rules that can
    apply to a `use` request: `permission`, `prohibition` and `obligation` entries whose `action` is absent, not a
    plain string (an object, an array, anything unparseable: conservatively applicable), or `use` / `odrl:use` /
@@ -30,7 +39,8 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
    still checked. A `read` rule with a UC-7 owner clause or a `dspace:scope` target refinement therefore no longer
    makes the policy unorderable. This is ODRL vocabulary, not DSP, so Step 5's guard is unaffected. Consequence,
    recorded in AP-11: an orderable offering's own and composed policies must grant `use` (ODRL default deny at the
-   PDP), and a container's `use` rules, which today could gate orders at `contract.negotiation`, no longer do.
+   PDP), and a container's `use` rules (a catalog's, or a category's reached over `offering.category`), which today
+   could gate orders at `contract.negotiation`, no longer do, nor does an unreadable category on that path.
    **PDP assumption.** From Step 4 on the whole body reaches the PDP at `use`, `read` rules included, and a `read`
    rule may constrain the resource (UC-7 owner clause), which at `use` is the caller-written order or quote. Skipping
    those rules in `subjectSideOnly` is sound only because the plan requires the PDP to answer a request with action
@@ -92,12 +102,15 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
 
 ### Step 2: One top-level `accessPolicy` binding on every governed type; `contractPolicy` no longer read
 - `access-policy`: add `PolicyBinding` enum (`ACCESS_POLICY`, `LEGACY_VISIBILITY`). Change `CarriedPolicy` to
-  `(String location, Object value, PolicyBinding binding)`. Treat a null `binding`, which comes from JSON written by
-  the previous release, as `ACCESS_POLICY` in the compact constructor. Use a boxed or nullable enum, not a
-  primitive: Jackson 3 fails on null primitives by default. Make sure a `CompositionNode` cached by the previous
-  release is never read, because it still holds `contractPolicy` entries. To do that, version the
-  `CompositionCache` entry keys (a named constant such as `KEY_VERSION = "v2"`), and extend
-  `CompositionNodeSerializationTest` with the binding round trip and with an old-format node.
+  `(String location, Object value, PolicyBinding binding)`. There is **no 2-arg constructor and no null default**:
+  the compact constructor rejects a null `binding` (`Objects.requireNonNull`), so a re-wrap that forgets the
+  binding fails loudly instead of silently promoting a legacy policy to `ACCESS_POLICY` (which would make it gate
+  `use`). Every place that rebuilds a `CarriedPolicy` passes `policy.binding()` through: `PolicyResolver.walk` (the
+  location prefixing, today `new CarriedPolicy(prefixed(id, policy.location()), policy.value())`),
+  `PolicyResolver.stored`, `CompositionNode.of` and `PolicyValues`. A `CompositionNode` cached by the previous
+  release (no `binding`, and still holding `contractPolicy` entries) is never read: version the `CompositionCache`
+  entry keys (a named constant such as `KEY_VERSION = "v2"`). Extend `CompositionNodeSerializationTest` with the
+  binding round trip for both values and with an old-format node, which must fail to bind rather than default.
 - `common/src/main/java/org/fiware/tmforum/common/accesspolicy/PolicyValues.java`: add
   `ownAccessPolicies(List<UnmappedProperty>, ObjectMapper)`, which returns the top-level `accessPolicy` entries as
   `CarriedPolicy` with binding `ACCESS_POLICY`, and a `legacy(...)` variant that tags `LEGACY_VISIBILITY`. Fix its
@@ -139,9 +152,13 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   policies for `USE`, and for every action when `legacy-bindings` is `false`. This binding filter runs before any
   collapse (Decision 4). The property is read per call through `AccessPolicyProperties`, so pass the flag in from
   `PolicyResolver`/`PolicyCarrier.resolve`.
-- `PolicyResolver.union` for `USE` resolves `walk.childHeld` (with `childHeldUnreadable`) instead of
-  `walk.carried`, so container-held policies are left out at `use` (Decision 3); `isContainerHeldOnly` only applies
-  to `READ`. The walk itself is unchanged, so the container index is still fetched once per decision.
+- At `USE` the walk leaves containers out by type (Decision 3). `Walk` carries the action. At `USE`, `next` asks
+  the container index for nothing (`containers` returns an empty list, so the index is never fetched), and `walk`
+  skips a step whose reference type is a container type before it marks it visited, reads it, or checks its depth.
+  Add `PolicyCarriers.isContainerType(Class<?>)` over `containerTypes()` for that check. So `walk.carried`,
+  `walk.unreadable` and `childHeldUnreadable` at `USE` hold only the root and its non-container composition, and
+  `union` resolves them as at `READ`. `isContainerHeldOnly` is false at `USE` by construction, and is only computed
+  for `READ`. At `READ` the walk is unchanged, and the index is still fetched at most once per decision.
 - `ValidationRequest.of(policy, action, resource, subject, scope)` takes the scope as an optional (nullable) value.
   `AccessPolicyProperties.Pdp` gets `request-scopes` (`Map<String,String>`), and `DecisionCache` looks it up per
   action. In this step the defaults are `read: catalog` and `use: contract.negotiation`, so the wire request is
@@ -155,7 +172,15 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   (the fixtures in `access-policy/src/test/resources/pdp/` are unchanged, which proves the wire is identical). Add
   a parameterized `ScopedPolicyResolutionTest` case for "legacy binding is dropped for `USE`" and "dropped for every
   action with `legacy-bindings=false`".
-  Add `PolicyResolverContainerTest` cases: at `USE` a container's policy is not consulted, at `READ` it still is.
+  Add `PolicyResolverContainerTest` cases, parameterized over the path that reaches the container: a catalog
+  listing the offering (container index), a category in the offering's own `category` list, and that category's
+  `parentId` parent. For each, a `read`-only (in this step: `catalog`-scoped) container policy is not consulted at
+  `USE` and still is at `READ` (the subject it denies is hidden). Add the failure cases: an unreadable, a missing
+  and a too-deep category over `offering.category` record no `UnreadablePolicy` at `USE` and still do at `READ`, and
+  at `USE` the container index is never fetched.
+  Add a `PolicyResolverTest` case for the re-wrap: an offering composed of a `ProductSpecification` whose
+  `authorizationPolicy` characteristic (`LEGACY_VISIBILITY`) reaches the union with its binding intact, so it is
+  dropped at `USE` and kept at `READ` (and dropped at both with `legacy-bindings=false`).
 - The behaviour changes in this step are that legacy bindings stop gating `use` (Decision 2) and containers stop
   gating `use` (Decision 3). They affect only ITs that relied on contract-scoped rules inside an
   `authorizationPolicy` characteristic or on a catalog/category. Move those rules to the offering's top-level
@@ -184,7 +209,7 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   the digest. It feeds `AccessDecision.policyUid` and the audit, and nothing else. Update the Javadoc of
   `ResolvedPolicies` (no "at one scope", no "keyed by odrl:uid").
 - `PolicyResolver`: remove `Walk.own` and the conflicting-uid hint message (`:52`). `childHeld` and `containerHeldOnly`
-  stay as they are. `UnreadablePolicy.failClosed` stays, because `ContractPolicyCheck` and the container index still
+  stay as they are (both only matter at `READ`), and so does Step 3's container pruning at `USE`. `UnreadablePolicy.failClosed` stays, because `ContractPolicyCheck` and the container index still
   use it.
 - `DecisionKey`: drop the `UID` part. The policy digest already identifies the body, so a label change cannot split
   a cache entry.
@@ -275,8 +300,11 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
 - `dspace:scope` pass-through: a policy with `dspace:scope` as a rule key, as a `leftOperand` and in an
   `odrl:target` refinement of its `read` rule reaches the stub PDP unchanged, on a read and on an order. Assert on
   the stub's recorded request body and on the absence of an `UNREADABLE` audit record.
-- Containers at `use`: an offering in a catalog whose policy grants only `read` is orderable for a subject its own
-  policy permits to `use`.
+- Containers at `use`, parameterized over the three paths that reach a container: a catalog listing the offering,
+  a category in the offering's own `category` list, and that category's `parentId` parent. Each container carries a
+  `read`-only policy that denies some subject S. The offering is orderable (and quotable) for S when its own policy
+  permits S to `use`, and it is still hidden from S at `read`. A missing or unreadable category in
+  `offering.category` does not fail the order either.
 - Composition: two equal policies over different paths make one PDP call (stub request counter), and two different
   ones both apply, with either one denying denying.
 - Round trip: `ProductOfferingPolicyRoundTripIT` and `ServiceSpecificationPolicyRoundTripIT` write and read back
@@ -361,7 +389,8 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   why (the DSP vocabulary and the divergence from `fdsc-edc`, and that `contractPolicy` belongs to the
   connector), the binding table (before and after), the rejected typed-field/codegen alternative, Decisions 1-9
   above (`scope` dropped plus `request-scopes`, marked as the product owner's choice for wistefan to confirm before
-  merge; legacy visibility-only; `use` over the entity's own and composed policies, containers left out, with
+  merge; legacy visibility-only; `use` over the entity's own and composed policies, containers left out by type (so also a category reached
+  over `offering.category` and its `parentId` chain, failures included), with
   `subjectSideOnly` limited to `use`-applicable rules, and its consequences; filter-then-collapse; hash keying
   instead of uid; the audit field; `--remove-legacy` never touching a term's `accessPolicy`, which `fdsc-edc`
   reads), and the deliberate absence of a `contractPolicy`
@@ -377,7 +406,7 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   configurable detector vocabulary and the `scope`-less request.
 - `POLICY_EXAMPLES.md`: rewrite every example as one top-level `accessPolicy` without `dspace:scope`. UC-2 uses
   `read` and `use` permissions. Replace § Scoping with § Actions (`read` = visible, `use` = orderable/quotable;
-  the offering's own and composed policies must grant `use`, containers are not asked at `use`; a `use` rule must
+  the offering's own and composed policies must grant `use`, containers (catalogs, and categories however they are linked) are not asked at `use`; a `use` rule must
   constrain only the subject, a `read` rule may constrain the resource, which relies on the PDP never answering
   a `use` request from a `read` rule (Decision 3)). Update § What the PDP
   receives (no `scope`), and add a short section on authoring for both this project and the connector.
