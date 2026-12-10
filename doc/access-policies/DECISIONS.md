@@ -81,7 +81,8 @@ reads. Add no new schema.
   ([UC-3](./USE_CASES.md#uc-3--a-private-catalog-for-a-named-partner)). The API adds no ownership
   check on a container-side link, and this project does not authorize writes (the PDP is only
   asked about reads; a `PATCH` or `DELETE` only needs the target to be readable,
-  [AP-8](#ap-8--a-write-is-gated-by-the-read-before-it), and a `POST` is not decided at all): who
+  [AP-8](#ap-8--a-write-is-gated-by-the-read-before-it), and a `POST` other than an order or quote
+  is not decided, only its references are, [AP-9](#ap-9--hide-references-the-subject-may-not-read)): who
   may write a catalog or category has to be restricted in front of the API.
 * The policy is not a field of the domain class: `ProductOfferingTerm` has none, and the pair
   survives only in `Entity.additionalProperties`, read by a carrier
@@ -150,7 +151,8 @@ by `@Requires` alone and carry no `@Primary`, so the decorator is the only prima
   entries. A `PATCH` or `DELETE` is gated by the controller's read through the port before it
   ([AP-8](#ap-8--a-write-is-gated-by-the-read-before-it), [D5/D6](./TICKETS.md#blocking-design-corrections)),
   and ordering and quoting have a contract check in their create paths
-  ([Writes](./ARCHITECTURE.md#writes-ordering-and-quoting)). A `POST` is not decided.
+  ([Writes](./ARCHITECTURE.md#writes-ordering-and-quoting)). Any other `POST` is not decided (only its
+  references are, [AP-9](#ap-9--hide-references-the-subject-may-not-read)).
 
 **Alternatives.**
 * *The controllers.* Rejected: 44 list endpoints funnel through `AbstractApiController#list`, but
@@ -242,7 +244,9 @@ uid.
   [AP-15](./TICKETS.md#ap-15--a-forbidden-exception-reason) added
   ([D3](./TICKETS.md#blocking-design-corrections)); before it the handler rendered `500`. The check
   itself is ticket [AP-16](./TICKETS.md#ap-16--the-contract-policy-check-on-order-and-quote-creation):
-  a contract policy must decide on the subject alone, and a PDP without a verdict answers `503`.
+  a contract policy must decide on the subject alone, and a PDP without a verdict answers `503` under
+  `mode: enforce` unless `fail-open` is set (`observe` only logs,
+  [Defaults and failure modes](./ARCHITECTURE.md#defaults-and-failure-modes)).
 * Cost: an operator debugging a `404` needs the audit log, because the response deliberately does not
   say. That is what [UC-11](./USE_CASES.md#uc-11--a-denied-access-is-auditable) is for. As built
   (ticket [AP-18](./TICKETS.md#ap-18--the-access-audit-log)), the audit is off by default
