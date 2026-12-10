@@ -4,10 +4,11 @@ The work needed to build what [ARCHITECTURE.md](./ARCHITECTURE.md) proposes, cut
 each be built, reviewed and merged on their own. Ticket numbers are stable; phases are the ones in
 [ARCHITECTURE.md § Rollout](./ARCHITECTURE.md#rollout).
 
-> :construction: **Status: in progress.** The tickets are implemented one by one; the code is the reference for
-> what has shipped. The tickets were written against
+> **Status: implemented** (tickets 179–198 and 201), except phase 6: [AP-20](#ap-20--predicate-push-down) and
+> [AP-21](#ap-21--infrastructure-callers-by-policy) were not built. The code is the reference for what shipped; where
+> a ticket has an *As built* or *Resolved* note, that note wins over the text above it. The tickets were written against
 > `9d309bf2` and **re-validated against `origin/ticket-88/work` at `9b4a6b00`**, which is the base the
-> feature will actually be built on. Six of them exist because the design as written does not compile
+> feature was built on. Six of them exist because the design as written did not compile
 > against it — see [Blocking design corrections](#blocking-design-corrections).
 >
 > That branch carries tickets 89, 90, 93, 85 and 91 on top of `main`: a second storage adapter
@@ -17,7 +18,7 @@ each be built, reviewed and merged on their own. Ticket numbers are stable; phas
 > `EntityEventPublisher`, and a broker-to-PostgreSQL migration. Every one of those touches this
 > feature; the places where it does are called out in the tickets. The `access-policy` branch carrying
 > this folder is rebased onto `9b4a6b00`, so every path linked here resolves against the base the
-> feature will be built on.
+> feature was built on.
 
 - [How to read a ticket](#how-to-read-a-ticket)
 - [Blocking design corrections](#blocking-design-corrections)
@@ -1129,15 +1130,17 @@ the two subjects differently.
 * `CLAUDE.md` was dropped on this base in favour of `AGENTS.md` alone, so every pointer added here goes
   into `AGENTS.md` — its *Project Structure* and *Important Files* blocks, beside the `storage-api` and
   `storage-postgresql` entries.
-* Remove the `:construction:` banners from this folder once the feature ships.
+* ~~Remove the work-in-progress banners from this folder once the feature ships.~~ Done; each file opens
+  with a status line instead.
 * `RELEASE_NOTES_ACCESS_POLICIES.md` in the project root, per the global workflow.
 
 **As built** (ticket 201). [`access-policy/README.md`](../../access-policy/README.md) maps the module's
 Javadoc, with pointers from `AGENTS.md` and the root [README.md](../../README.md).
 [DECISIONS.md](./DECISIONS.md) records the carriers' home as
 [AP-10](./DECISIONS.md#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules), marks
-AP-1..AP-6 accepted and corrects D1–D6 in place. `RELEASE_NOTES_ACCESS_POLICIES.md` in the project root
-is the epic's release note.
+AP-1..AP-6 accepted and corrects D1–D6 in place. The work-in-progress banners are replaced by status lines.
+[RELEASE_NOTES_ACCESS_POLICIES.md](../../RELEASE_NOTES_ACCESS_POLICIES.md) in the project root is the epic's
+release note.
 
 ---
 

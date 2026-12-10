@@ -265,3 +265,4 @@ general:
 |Version| Notes link                                                                                 |
 |------|--------------------------------------------------------------------------------------------|
 | 1.5.0 | [Add TMF652, TMF641, TMF730](./release-notes/RELEASE_NOTES_ADD_NEW_TMFORUM_API_MODULES.md) |
+| unreleased | [Per-entity access policies](./RELEASE_NOTES_ACCESS_POLICIES.md) |
