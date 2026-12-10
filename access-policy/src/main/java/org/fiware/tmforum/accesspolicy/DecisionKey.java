@@ -7,12 +7,12 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * The cache key of one PDP decision: a hex SHA-256 over policy, action, subject and the sent scope, plus the resource only
- * when {@link ResourceConstraintDetector} flags the policy. Hex keeps identities out of the cache's key space.
+ * The cache key of one PDP decision: a hex SHA-256 over policy, action, subject and the sent scope, plus the resource
+ * only when {@link ResourceConstraintDetector} flags the policy. Hex keeps identities out of the cache's key space; the
+ * policy's label is left out, since its digest already identifies the body.
  */
 public record DecisionKey(String value) {
 
-	private static final String UID = "uid";
 	private static final String SCOPE = "scope";
 	private static final String ACTION = "action";
 	private static final String IDENTITY = "identity";
@@ -29,11 +29,10 @@ public record DecisionKey(String value) {
 	}
 
 	/** Builds the key for one PDP request; {@code policy} must be JSON-shaped (maps, lists, scalars). */
-	public static DecisionKey of(String policyUid, Map<String, Object> policy, String action,
+	public static DecisionKey of(Map<String, Object> policy, String action,
 			ValidationRequest.Resource resource, Subject subject, @Nullable String scope) {
 		Objects.requireNonNull(subject, "subject");
 		Map<String, Object> parts = new LinkedHashMap<>();
-		putIfPresent(parts, UID, policyUid);
 		putIfPresent(parts, SCOPE, scope);
 		putIfPresent(parts, ACTION, action);
 		putIfPresent(parts, IDENTITY, subject.identity());

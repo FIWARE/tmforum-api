@@ -85,7 +85,7 @@ class CatalogAndCategoryPolicyCarrierTest {
 			List<String> expectedUids, List<String> expectedUnreadableLocations) {
 		ResolvedPolicies resolved = governed.carrier().resolve(governed.entity().apply(properties), PolicyAction.READ, true);
 
-		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()), description);
+		assertEquals(expectedUids, resolved.labels(), description);
 		assertEquals(expectedUnreadableLocations,
 				resolved.unreadable().stream().map(UnreadablePolicy::location).toList(), description);
 	}

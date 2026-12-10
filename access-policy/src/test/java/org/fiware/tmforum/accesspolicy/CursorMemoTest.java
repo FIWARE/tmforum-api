@@ -508,7 +508,7 @@ class CursorMemoTest {
 					URI.create(invocation.getArgument(0, Offering.class).id()), null));
 			PolicyResolver resolver = mock(PolicyResolver.class);
 			when(resolver.resolveListed(any(), any(), eq(PolicyAction.READ))).thenAnswer(invocation -> Mono.just(
-					new ResolvedPolicies(Map.of(admitted(invocation.getArgument(0)) ? ALLOWED_UID : DENIED_UID,
+					new ResolvedPolicies(ResolvedPolicyFixtures.one(admitted(invocation.getArgument(0)) ? ALLOWED_UID : DENIED_UID,
 							Map.of()), List.of())));
 			DecisionCache decisions = mock(DecisionCache.class);
 			when(decisions.decide(anyString(), any(), any(), any(), any()))

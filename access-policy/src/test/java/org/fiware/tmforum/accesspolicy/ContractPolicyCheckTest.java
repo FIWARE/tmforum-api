@@ -175,7 +175,7 @@ class ContractPolicyCheckTest {
 	}
 
 	private void carries(Offering offering, URI id, String uid, Map<String, Object> policy) {
-		resolves(offering, id, new ResolvedPolicies(Map.of(uid, policy), List.of()));
+		resolves(offering, id, new ResolvedPolicies(ResolvedPolicyFixtures.one(uid, policy), List.of()));
 	}
 
 	private void decides(String uid, AccessDecision decision) {
@@ -420,7 +420,7 @@ class ContractPolicyCheckTest {
 	/** Builds the check on a real catalog gate over the same mocks, which decides the offering as {@code catalog}. */
 	private void realCatalogGate(AccessDecision catalog) {
 		when(policyResolver.resolve(OFFERING, OFFERING_ID, PolicyAction.READ)).thenReturn(Mono.just(
-				new ResolvedPolicies(Map.of(CATALOG_UID, CATALOG_POLICY), List.of())));
+				new ResolvedPolicies(ResolvedPolicyFixtures.one(CATALOG_UID, CATALOG_POLICY), List.of())));
 		decides(CATALOG_UID, catalog);
 		when(views.find(Offering.class)).thenReturn(Optional.of(new PolicyResourceView<Offering>() {
 			@Override
@@ -592,13 +592,22 @@ class ContractPolicyCheckTest {
 						"constraint", Map.of("or", List.of(
 								Map.of("leftOperand", "vc:country", "operator", "eq", "rightOperand", "DE"),
 								Map.of("leftOperand", "tmf:relatedParty", "operator", "eq",
-										"rightOperand", "provider"))))))));
+										"rightOperand", "provider"))))))),
+				Arguments.of(Named.of("owner clause without action", policyWith(Map.of("constraint", OWNER_CLAUSE)))),
+				Arguments.of(Named.of("owner clause under an object action", policyWith(Map.of(
+						"action", Map.of("@id", "odrl:read"), "constraint", OWNER_CLAUSE)))),
+				Arguments.of(Named.of("owner clause under an array action", policyWith(Map.of(
+						"action", List.of(PolicyAction.READ.value()), "constraint", OWNER_CLAUSE)))),
+				Arguments.of(Named.of("policy-level target", Map.of("uid", CONTRACT_UID,
+						"target", OFFERING_ID.toString(), "permission", List.of(Map.of(
+								"action", PolicyAction.READ.value())))))
+		).flatMap(policy -> Stream.of(false, true).map(failOpen -> Arguments.of(policy.get()[0], failOpen)));
 	}
 
-	@ParameterizedTest(name = "{0}")
+	@ParameterizedTest(name = "{0}, fail-open {1}")
 	@MethodSource("resourceSidePolicies")
-	void aPolicyReadingTheCallerWrittenResourceIsDeniedWithoutThePdp(Map<String, Object> policy) {
-		properties.setFailOpen(true);
+	void aPolicyReadingTheCallerWrittenResourceIsDeniedWithoutThePdp(Map<String, Object> policy, boolean failOpen) {
+		properties.setFailOpen(failOpen);
 		PolicyDecisionPoint pdp = mock(PolicyDecisionPoint.class);
 		check = newCheck(new DecisionCache(properties, pdp,
 				TestCaches.mapBacked(DecisionCache.CACHE_NAME, new HashMap<>()), TestTokens.CLOCK));
@@ -614,6 +623,39 @@ class ContractPolicyCheckTest {
 					assertEquals(Source.UNREADABLE_POLICY, denied.source());
 				});
 		verifyNoInteractions(pdp);
+	}
+
+	private static final Map<String, Object> OWNER_CLAUSE = Map.of("leftOperand", "tmf:relatedParty",
+			"operator", "eq", "rightOperand", "provider");
+	private static final Map<String, Object> SUBJECT_USE = Map.of("action", PolicyAction.USE.value(),
+			"constraint", Map.of("leftOperand", "vc:country", "operator", "eq", "rightOperand", "DE"));
+
+	static Stream<Arguments> readSidePolicies() {
+		return Stream.of(
+				Arguments.of(Named.of("read-only catalog policy", policyWith(Map.of(
+						"action", PolicyAction.READ.value())))),
+				Arguments.of(Named.of("read rule with an owner clause", Map.of("uid", CONTRACT_UID,
+						"permission", List.of(Map.of("action", PolicyAction.READ.value(), "constraint", OWNER_CLAUSE),
+								SUBJECT_USE)))),
+				Arguments.of(Named.of("dspace:scope target refinement on a read rule", Map.of("uid", CONTRACT_UID,
+						"permission", List.of(Map.of("action", PolicyAction.READ.value(), "target", Map.of(
+								"@type", "AssetCollection", "refinement", Map.of("leftOperand", "dspace:scope",
+										"operator", "eq", "rightOperand", "catalog"))), SUBJECT_USE)))));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("readSidePolicies")
+	void aResourceSideRuleForAnotherActionDoesNotBlockTheOrder(Map<String, Object> policy) {
+		PolicyDecisionPoint pdp = mock(PolicyDecisionPoint.class);
+		when(pdp.decide(eq(CONTRACT_UID), any())).thenReturn(Mono.just(AccessDecision.policy(true, PDP_REASON,
+				CONTRACT_UID)));
+		check = newCheck(new DecisionCache(properties, pdp,
+				TestCaches.mapBacked(DecisionCache.CACHE_NAME, new HashMap<>()), TestTokens.CLOCK));
+		carries(OFFERING, OFFERING_ID, CONTRACT_UID, policy);
+
+		StepVerifier.create(checkAsConsumer(List.of(OFFERING_ID), ORDER_ID, ORDER)).verifyComplete();
+
+		verify(pdp, times(1)).decide(eq(CONTRACT_UID), any());
 	}
 
 	@Test

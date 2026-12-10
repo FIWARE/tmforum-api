@@ -41,9 +41,7 @@ public class AccessPolicyProperties {
 	public static final String DEFAULT_IDENTITY_CLAIM = "verifiableCredential.issuer";
 	public static final int DEFAULT_AUDIT_QUEUE_CAPACITY = 10_000;
 	public static final boolean DEFAULT_LEGACY_BINDINGS = true;
-	public static final Map<String, String> DEFAULT_REQUEST_SCOPES = Map.of(
-			PolicyAction.READ.value(), "catalog",
-			PolicyAction.USE.value(), "contract.negotiation");
+	public static final Map<String, String> DEFAULT_REQUEST_SCOPES = Map.of();
 
 	/**
 	 * Switches the whole feature. Off by default; while off, none of its beans exist.

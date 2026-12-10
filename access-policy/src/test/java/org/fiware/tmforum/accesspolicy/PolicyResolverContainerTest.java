@@ -154,7 +154,7 @@ class PolicyResolverContainerTest {
 	}
 
 	private static Set<String> uids(ResolvedPolicies resolved) {
-		return resolved.policies().keySet();
+		return Set.copyOf(resolved.labels());
 	}
 
 	private long scans(Class<?> type) {
@@ -263,17 +263,14 @@ class PolicyResolverContainerTest {
 	}
 
 	@Test
-	void aUidCollisionBetweenOfferingAndCatalogFailsClosed() {
+	void aSharedUidBetweenOfferingAndCatalogKeepsBoth() {
 		stored(new Category(CHILD, List.of(), null, List.of(OFFERING), List.of()),
 				new Catalog(CATALOG, List.of(policy(SHARED_UID, OTHER_BODY)), List.of(CHILD)));
 
 		ResolvedPolicies resolved = resolve(offering(List.of(policy(SHARED_UID, BODY))));
 
-		assertEquals(Set.of(), resolved.policies().keySet());
-		assertEquals(1, resolved.unreadable().size(), resolved.unreadable().toString());
-		assertEquals(ScopedPolicyResolution.CONFLICTING_UID, resolved.unreadable().getFirst().reason());
-		assertEquals(SHARED_UID, resolved.unreadable().getFirst().policyUid());
-		assertTrue(resolved.unreadable().getFirst().failClosed(), "A container's copy must not lift it under fail-open.");
+		assertEquals(List.of(SHARED_UID, SHARED_UID), resolved.labels());
+		assertEquals(List.of(), resolved.unreadable());
 	}
 
 	@Test

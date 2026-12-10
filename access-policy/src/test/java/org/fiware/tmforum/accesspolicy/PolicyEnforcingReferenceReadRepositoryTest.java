@@ -139,7 +139,7 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 
 	private void carries(String id, String uid) {
 		when(policyResolver.resolve(new Offering(id), URI.create(id), PolicyAction.READ)).thenReturn(Mono.just(
-				new ResolvedPolicies(Map.of(uid, Map.of("uid", uid)), List.of())));
+				new ResolvedPolicies(ResolvedPolicyFixtures.one(uid, Map.of("uid", uid)), List.of())));
 	}
 
 	private void decides(String uid, AccessDecision decision) {

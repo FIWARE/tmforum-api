@@ -47,10 +47,6 @@ public class PolicyResolver {
 	static final String COMPOSED_UNREADABLE = "composed entity unreadable: ";
 	static final String RESOLUTION_FAILED = "composition walk failed: ";
 	static final String NO_INDEX = "the container index completed empty";
-	// uid and locations only, never the policy body
-	static final String UID_COLLISION = "Different policies share odrl:uid {} at {}; the entity is unreadable (denied, "
-			+ "and permitted under fail-open only when every copy is its own). Give the policies at these locations "
-			+ "different odrl:uid values, or make their bodies equal";
 	static final String MISSING_COMPOSED = "Entity {} is composed of {}, which does not exist; it adds no policy";
 	static final String OVER_LIMIT = "there are more than %d catalogs and categories together; raise "
 			+ "access-policy.max-container-scan above that number (and the policy-compositions cache size and "
@@ -121,7 +117,7 @@ public class PolicyResolver {
 					: compositionCache.index(Mono.defer(this::scanContainers))
 							.switchIfEmpty(Mono.error(() -> new IllegalStateException(NO_INDEX)))
 							.cache();
-			Walk walk = new Walk(id.toString(), index, root.carried().size(), action, properties.isLegacyBindings());
+			Walk walk = new Walk(id.toString(), index, action, properties.isLegacyBindings());
 			walk.carried.addAll(root.carried());
 			walk.childHeld.addAll(root.carried());
 			walk.unreadable.addAll(root.unreadable());
@@ -249,17 +245,15 @@ public class PolicyResolver {
 	}
 
 	/**
-	 * The listed root's references followed by its stored node's; the stored node's policies count as the root's own,
-	 * so a property list the list dropped cannot hide the root's own policy either. Duplicates collapse. A root deleted
+	 * The listed root's references followed by its stored node's, whose policies join the root's, so a property list the
+	 * list dropped cannot hide the root's own policy either. Duplicates collapse. A root deleted
 	 * since the list keeps the listed ones, and an unreadable node is recorded as unreadable.
 	 */
 	private Mono<List<ComposedReference>> stored(Walk walk, ComposedReference root, List<ComposedReference> listed) {
 		return node(walk, root)
 				.map(node -> {
-					// nothing but the root's own policies is in the walk yet, so these still precede every inherited one
 					walk.carried.addAll(node.carried());
 					walk.childHeld.addAll(node.carried());
-					walk.own += node.carried().size();
 					walk.unreadable.addAll(node.unreadable());
 					walk.childHeldUnreadable |= !node.unreadable().isEmpty();
 					return Stream.concat(listed.stream(), node.composedOf().stream()
@@ -388,12 +382,8 @@ public class PolicyResolver {
 	}
 
 	private static ResolvedPolicies union(Walk walk) {
-		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(walk.carried, walk.own, walk.action,
-				walk.legacyBindings);
-		resolved.unreadable().stream()
-				.filter(unreadable -> ScopedPolicyResolution.CONFLICTING_UID.equals(unreadable.reason()))
-				.forEach(conflict -> log.error(UID_COLLISION, conflict.policyUid(), conflict.location()));
-		resolved = resolved.withUnreadable(walk.unreadable);
+		ResolvedPolicies resolved = PolicyResolution.resolve(walk.carried, walk.action, walk.legacyBindings)
+				.withUnreadable(walk.unreadable);
 		return isContainerHeldOnly(walk, resolved) ? resolved.asContainerHeldOnly() : resolved;
 	}
 
@@ -402,11 +392,11 @@ public class PolicyResolver {
 	private static boolean isContainerHeldOnly(Walk walk, ResolvedPolicies resolved) {
 		return walk.action == PolicyAction.READ && !resolved.isEmpty() && !walk.childHeldUnreadable
 				&& walk.childHeld.size() < walk.carried.size()
-				&& ScopedPolicyResolution.resolve(walk.childHeld, walk.action, walk.legacyBindings).isEmpty();
+				&& PolicyResolution.resolve(walk.childHeld, walk.action, walk.legacyBindings).isEmpty();
 	}
 
 	/**
-	 * One resolution's state: carried policies root first (the first {@code own}), then breadth-first, each node's
+	 * One resolution's state: carried policies root first, then breadth-first, each node's
 	 * composition before its containers. {@code index} is fetched at most once, never at use. {@code childHeld} and
 	 * {@code childHeldUnreadable} cover what was reached without crossing a link a container holds.
 	 */
@@ -420,13 +410,11 @@ public class PolicyResolver {
 		private final Set<String> visited = new HashSet<>();
 		private final PolicyAction action;
 		private final boolean legacyBindings;
-		private int own;
 		private boolean childHeldUnreadable;
 
-		private Walk(String rootId, Mono<ContainerIndex> index, int own, PolicyAction action, boolean legacyBindings) {
+		private Walk(String rootId, Mono<ContainerIndex> index, PolicyAction action, boolean legacyBindings) {
 			this.rootId = rootId;
 			this.index = index;
-			this.own = own;
 			this.action = action;
 			this.legacyBindings = legacyBindings;
 			visited.add(rootId);

@@ -198,7 +198,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	}
 
 	private void carries(String uid, Map<String, Object> policy) {
-		resolves(new ResolvedPolicies(Map.of(uid, policy), List.of()));
+		resolves(new ResolvedPolicies(ResolvedPolicyFixtures.one(uid, policy), List.of()));
 	}
 
 	private void resolves(ResolvedPolicies policies) {
@@ -352,7 +352,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	@MethodSource("containerHeldOnly")
 	void containerHeldPoliciesOnlyNarrowTheDefault(Decision defaultDecision, boolean permitted, boolean present) {
 		properties.setDefaultDecision(defaultDecision);
-		resolves(new ResolvedPolicies(Map.of(FIRST_UID, FIRST_POLICY), List.of()).asContainerHeldOnly());
+		resolves(new ResolvedPolicies(ResolvedPolicyFixtures.one(FIRST_UID, FIRST_POLICY), List.of()).asContainerHeldOnly());
 		decides(FIRST_UID, permitted);
 
 		expect(getAsConsumer(), present);
@@ -385,7 +385,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	@ValueSource(booleans = {true, false})
 	void unreadableBesideReadablePolicyIsNeverSkipped(boolean failOpen) {
 		properties.setFailOpen(failOpen);
-		resolves(new ResolvedPolicies(Map.of(FIRST_UID, FIRST_POLICY), List.of(UNREADABLE)));
+		resolves(new ResolvedPolicies(ResolvedPolicyFixtures.one(FIRST_UID, FIRST_POLICY), List.of(UNREADABLE)));
 		decides(FIRST_UID, true);
 
 		expect(getAsConsumer(), failOpen);
@@ -422,9 +422,9 @@ class PolicyEnforcingEntityRepositoryTest {
 	void asksPdpPerPolicyUntilFirstDenial(HttpRequest<?> request, Subject expectedSubject, List<Boolean> verdicts,
 			Mode mode) throws IOException {
 		properties.setMode(mode);
-		Map<String, Map<String, Object>> policies = new LinkedHashMap<>();
+		Map<String, ResolvedPolicy> policies = new LinkedHashMap<>();
 		for (int i = 0; i < verdicts.size(); i++) {
-			policies.put(uid(i), Map.of("odrl:uid", uid(i)));
+			policies.put(uid(i), ResolvedPolicyFixtures.labelled(uid(i), Map.of("odrl:uid", uid(i))));
 			decides(uid(i), verdicts.get(i));
 		}
 		resolves(new ResolvedPolicies(policies, List.of()));
@@ -438,7 +438,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		ValidationRequest.Resource resource = new ValidationRequest.Resource(TYPE, ID.toString(),
 				JSON_MAPPER.readValue(JSON_MAPPER.writeValueAsBytes(VIEW), Map.class));
 		for (int i = 0; i < verdicts.size(); i++) {
-			verify(decisionCache, times(i < asked ? 1 : 0)).decide(eq(uid(i)), eq(policies.get(uid(i))),
+			verify(decisionCache, times(i < asked ? 1 : 0)).decide(eq(uid(i)), eq(policies.get(uid(i)).body()),
 					eq(PolicyAction.READ), eq(resource),
 					eq(expectedSubject));
 		}
@@ -467,7 +467,7 @@ class PolicyEnforcingEntityRepositoryTest {
 					t.carries(FIRST_UID, FIRST_POLICY);
 				}), AccessDecision.Source.ENTITY_UNRENDERABLE, false, null),
 				Arguments.of(Named.of("unreadable, fail-closed", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
-					t.resolves(new ResolvedPolicies(Map.of(FIRST_UID, FIRST_POLICY), List.of(UNREADABLE)));
+					t.resolves(new ResolvedPolicies(ResolvedPolicyFixtures.one(FIRST_UID, FIRST_POLICY), List.of(UNREADABLE)));
 					t.decides(FIRST_UID, true);
 				}), AccessDecision.Source.UNREADABLE_POLICY, false, null),
 				Arguments.of(Named.of("unreadable, fail-open", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
@@ -480,17 +480,17 @@ class PolicyEnforcingEntityRepositoryTest {
 							.thenReturn(Mono.just(AccessDecision.failure(FIRST_UID, "timeout", false)));
 				}), AccessDecision.Source.PDP_FAILURE, false, FIRST_UID),
 				Arguments.of(Named.of("first denial", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
-					Map<String, Map<String, Object>> policies = new LinkedHashMap<>();
-					policies.put(FIRST_UID, FIRST_POLICY);
-					policies.put(SECOND_UID, SECOND_POLICY);
+					Map<String, ResolvedPolicy> policies = new LinkedHashMap<>();
+					policies.put(FIRST_UID, ResolvedPolicyFixtures.labelled(FIRST_UID, FIRST_POLICY));
+					policies.put(SECOND_UID, ResolvedPolicyFixtures.labelled(SECOND_UID, SECOND_POLICY));
 					t.resolves(new ResolvedPolicies(policies, List.of()));
 					t.decides(FIRST_UID, false);
 					t.decides(SECOND_UID, true);
 				}), AccessDecision.Source.POLICY, false, FIRST_UID),
 				Arguments.of(Named.of("all permit", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
-					Map<String, Map<String, Object>> policies = new LinkedHashMap<>();
-					policies.put(FIRST_UID, FIRST_POLICY);
-					policies.put(SECOND_UID, SECOND_POLICY);
+					Map<String, ResolvedPolicy> policies = new LinkedHashMap<>();
+					policies.put(FIRST_UID, ResolvedPolicyFixtures.labelled(FIRST_UID, FIRST_POLICY));
+					policies.put(SECOND_UID, ResolvedPolicyFixtures.labelled(SECOND_UID, SECOND_POLICY));
 					t.resolves(new ResolvedPolicies(policies, List.of()));
 					t.decides(FIRST_UID, true);
 					t.decides(SECOND_UID, true);
@@ -696,9 +696,10 @@ class PolicyEnforcingEntityRepositoryTest {
 				Arguments.of(Named.of("permitted child, nothing on the root", nothing), inherited, true, false, true),
 				Arguments.of(Named.of("own permit, restricted child", own), inherited, false, false, false),
 				Arguments.of(Named.of("own permit, permitted child", own), inherited, true, false, true),
-				Arguments.of(Named.of("uid collision, fail-closed", shared), colliding, true, false, false),
-				// an inherited copy can come from any container writer, so fail-open does not lift the collision
-				Arguments.of(Named.of("uid collision, fail-open", shared), colliding, true, true, false));
+				// a shared uid on different bodies is two policies, each asked
+				Arguments.of(Named.of("shared uid, different bodies", shared), colliding, true, false, true),
+				Arguments.of(Named.of("shared uid, different bodies, one denies", shared), colliding, false, true,
+						false));
 	}
 
 	@ParameterizedTest(name = "{0}, child permitted {2}, fail-open {3} -> present {4}")
@@ -721,6 +722,7 @@ class PolicyEnforcingEntityRepositoryTest {
 				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS, auditPublisher, cursorMemo);
 		decides(ROOT_UID, true);
 		decides(CHILD_UID, childPermitted);
+		decides(SHARED_UID, childPermitted);
 
 		Mono<PolicyResolverTest.Node> result = asSubject(CONSUMER,
 				() -> repository.get(NODE_ROOT, PolicyResolverTest.Node.class));
@@ -731,8 +733,6 @@ class PolicyEnforcingEntityRepositoryTest {
 			StepVerifier.create(result).verifyComplete();
 		}
 		verify(delegate).get(NODE_CHILD, PolicyResolverTest.Node.class);
-		// a collision is unreadable on its own and fails closed first, so no body under that uid is asked about
-		verify(decisionCache, never()).decide(eq(SHARED_UID), any(), any(), any(), any());
 	}
 
 	static Stream<Arguments> resourceTypes() {
@@ -946,7 +946,7 @@ class PolicyEnforcingEntityRepositoryTest {
 					: new PolicyCarriers.ListedId(null, PolicyCarriers.NO_ID);
 		});
 		when(policyResolver.resolveListed(any(), any(), eq(PolicyAction.READ))).thenAnswer(invocation -> Mono.just(
-				new ResolvedPolicies(Map.of(denied(invocation.getArgument(0)) ? DENIED_UID : ALLOWED_UID,
+				new ResolvedPolicies(ResolvedPolicyFixtures.one(denied(invocation.getArgument(0)) ? DENIED_UID : ALLOWED_UID,
 						FIRST_POLICY), List.of())));
 		decides(ALLOWED_UID, true);
 		decides(DENIED_UID, false);
@@ -1674,7 +1674,7 @@ class PolicyEnforcingEntityRepositoryTest {
 
 	private void governedBy(Object entity, String uid) {
 		when(policyResolver.resolveListed(same(entity), any(), eq(PolicyAction.READ)))
-				.thenReturn(Mono.just(new ResolvedPolicies(Map.of(uid, FIRST_POLICY), List.of())));
+				.thenReturn(Mono.just(new ResolvedPolicies(ResolvedPolicyFixtures.one(uid, FIRST_POLICY), List.of())));
 	}
 
 	/** Applies {@code change} to {@code stored} and returns the offerings a rescan admits afterwards. */

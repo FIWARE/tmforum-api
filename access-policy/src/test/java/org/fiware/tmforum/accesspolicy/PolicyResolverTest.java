@@ -257,7 +257,7 @@ class PolicyResolverTest {
 		ResolvedPolicies resolved = resolver.resolve(root, URI.create(ROOT), action).block();
 
 		assertEquals(List.of(), resolved.unreadable());
-		assertEquals(expected, resolved.policies().keySet());
+		assertEquals(expected, Set.copyOf(resolved.labels()));
 	}
 
 	private List<String> logged(Level level) {
@@ -296,7 +296,7 @@ class PolicyResolverTest {
 	void theCompositionUnionsEveryLevel(String name, Node root, List<Node> stored, List<String> expectedUids) {
 		ResolvedPolicies resolved = resolve(root, stored);
 
-		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()));
+		assertEquals(expectedUids, resolved.labels());
 		assertEquals(List.of(), resolved.unreadable());
 		stored.forEach(node -> verify(delegate, times(1)).get(eq(URI.create(node.id())), eq(Node.class)));
 		verify(delegate, never()).get(eq(URI.create(ROOT)), any());
@@ -315,18 +315,12 @@ class PolicyResolverTest {
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("collisions")
-	void aUidCollisionAcrossEntitiesDeniesEvenUnderFailOpenAndIsLogged(String name, Node root, List<Node> stored,
-			String locations) {
+	void aSharedUidOnDifferentBodiesKeepsBoth(String name, Node root, List<Node> stored, String locations) {
 		ResolvedPolicies resolved = resolve(root, stored);
 
-		assertEquals(Map.of(), resolved.policies());
-		assertEquals(List.of(new UnreadablePolicy(locations, SHARED_UID, ScopedPolicyResolution.CONFLICTING_UID,
-						true)),
-				resolved.unreadable());
-		List<String> errors = logged(Level.ERROR);
-		assertEquals(1, errors.size(), errors.toString());
-		assertTrue(errors.getFirst().contains(SHARED_UID) && errors.getFirst().contains(locations), errors.getFirst());
-		assertFalse(errors.getFirst().contains(BODY) || errors.getFirst().contains(OTHER_BODY), errors.getFirst());
+		assertEquals(List.of(SHARED_UID, SHARED_UID), resolved.labels());
+		assertEquals(List.of(), resolved.unreadable());
+		assertEquals(List.of(), logged(Level.ERROR));
 	}
 
 	/** A chain of {@code length} composed nodes below the root; only the last carries a policy. */
@@ -344,7 +338,7 @@ class PolicyResolverTest {
 	void aChainWithinTheLimitResolvesFully(int length) {
 		ResolvedPolicies resolved = resolveChain(length);
 
-		assertEquals(List.of(LEAF_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(LEAF_UID), resolved.labels());
 		assertEquals(List.of(), resolved.unreadable());
 	}
 
@@ -359,7 +353,7 @@ class PolicyResolverTest {
 
 		ResolvedPolicies resolved = resolve(node(ROOT, CHAIN_PREFIX + 1, CHAIN_PREFIX + MAX_COMPOSITION_DEPTH), stored);
 
-		assertEquals(List.of(LEAF_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(LEAF_UID), resolved.labels());
 		assertEquals(List.of(), resolved.unreadable(), "The long path's depth must not make C too deep.");
 	}
 
@@ -391,9 +385,9 @@ class PolicyResolverTest {
 						Map.of(), composed(ROOT, PolicyResolver.COMPOSED_OF + "not a uri"),
 						PolicyResolver.COMPOSED_UNREADABLE),
 				Arguments.of("carrier throws in carriedPolicies", List.of(new ComposedReference(B, Broken.class)),
-						Map.of(B, new Broken(B, false)), brokenCarrier, ScopedPolicyResolution.CARRIER_FAILED),
+						Map.of(B, new Broken(B, false)), brokenCarrier, PolicyResolution.CARRIER_FAILED),
 				Arguments.of("carrier throws in composedOf", List.of(new ComposedReference(B, Broken.class)),
-						Map.of(B, new Broken(B, true)), brokenCarrier, ScopedPolicyResolution.CARRIER_FAILED),
+						Map.of(B, new Broken(B, true)), brokenCarrier, PolicyResolution.CARRIER_FAILED),
 				Arguments.of("a reference without id", List.of(new ComposedReference(null, Node.class)),
 						Map.of(), Node.class.getName(), "the carrier returned a composed reference"));
 	}
@@ -407,7 +401,7 @@ class PolicyResolverTest {
 
 		ResolvedPolicies resolved = resolver.resolve(root, URI.create(ROOT), PolicyAction.READ).block();
 
-		assertEquals(List.of(ROOT_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(ROOT_UID), resolved.labels());
 		assertEquals(1, resolved.unreadable().size(), resolved.unreadable().toString());
 		UnreadablePolicy unreadable = resolved.unreadable().getFirst();
 		assertEquals(location, unreadable.location());
@@ -430,7 +424,7 @@ class PolicyResolverTest {
 
 		ResolvedPolicies resolved = resolve(root, List.of());
 
-		assertEquals(List.of(ROOT_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(ROOT_UID), resolved.labels());
 		assertEquals(List.of(), resolved.unreadable());
 		verify(delegate, never()).get(any(), any());
 	}
@@ -440,7 +434,7 @@ class PolicyResolverTest {
 		ResolvedPolicies resolved = resolve(node(ROOT, List.of(policy(ROOT_UID)), A, B),
 				List.of(node(B, List.of(policy(B_UID)))));
 
-		assertEquals(List.of(ROOT_UID, B_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(ROOT_UID, B_UID), resolved.labels());
 		assertEquals(List.of(), resolved.unreadable());
 		List<String> warnings = logged(Level.WARN);
 		assertEquals(1, warnings.size(), warnings.toString());
@@ -460,16 +454,16 @@ class PolicyResolverTest {
 		Node root = node(ROOT, A);
 		List<Node> stored = List.of(node(A, List.of(policy(A_UID)), B), node(B, List.of(policy(B_UID))));
 
-		assertEquals(List.of(A_UID, B_UID), List.copyOf(resolve(root, stored).policies().keySet()));
+		assertEquals(List.of(A_UID, B_UID), resolve(root, stored).labels());
 		store.put(B, node(B, List.of(policy(C_UID))));
-		assertEquals(List.of(A_UID, B_UID), List.copyOf(resolve(root, List.of()).policies().keySet()),
+		assertEquals(List.of(A_UID, B_UID), resolve(root, List.of()).labels(),
 				"The second resolve is served from the cache.");
 		verify(delegate, times(1)).get(eq(URI.create(A)), any());
 		verify(delegate, times(1)).get(eq(URI.create(B)), any());
 
 		compositionCache.evict(B).block();
 
-		assertEquals(List.of(A_UID, C_UID), List.copyOf(resolve(root, List.of()).policies().keySet()));
+		assertEquals(List.of(A_UID, C_UID), resolve(root, List.of()).labels());
 		verify(delegate, times(1)).get(eq(URI.create(A)), any());
 		verify(delegate, times(2)).get(eq(URI.create(B)), any());
 	}
@@ -493,7 +487,7 @@ class PolicyResolverTest {
 
 		ResolvedPolicies second = resolve(root, List.of(node(A, List.of(policy(A_UID)))));
 
-		assertEquals(List.of(A_UID), List.copyOf(second.policies().keySet()));
+		assertEquals(List.of(A_UID), second.labels());
 		assertEquals(List.of(), second.unreadable());
 	}
 
@@ -505,7 +499,7 @@ class PolicyResolverTest {
 
 		ResolvedPolicies resolved = resolve(node(ROOT, List.of(policy(ROOT_UID)), A), List.of());
 
-		assertEquals(List.of(ROOT_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(ROOT_UID), resolved.labels());
 		assertEquals(List.of(), resolved.unreadable());
 		verify(delegate, never()).get(any(), any());
 	}

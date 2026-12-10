@@ -101,7 +101,7 @@ class ServiceSpecificationPolicyCarrierTest {
 			List<String> expectedUnreadableLocations) {
 		ResolvedPolicies resolved = CARRIER.resolve(specification, PolicyAction.READ, true);
 
-		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()), description);
+		assertEquals(expectedUids, resolved.labels(), description);
 		assertEquals(expectedUnreadableLocations,
 				resolved.unreadable().stream().map(UnreadablePolicy::location).toList(), description);
 	}

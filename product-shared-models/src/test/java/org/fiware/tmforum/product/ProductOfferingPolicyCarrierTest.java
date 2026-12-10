@@ -94,7 +94,7 @@ class ProductOfferingPolicyCarrierTest {
 			List<String> expectedUids, List<String> expectedUnreadableLocations) {
 		ResolvedPolicies resolved = CARRIER.resolve(offering, scope, true);
 
-		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()), description);
+		assertEquals(expectedUids, resolved.labels(), description);
 		assertEquals(expectedUnreadableLocations,
 				resolved.unreadable().stream().map(UnreadablePolicy::location).toList(), description);
 	}

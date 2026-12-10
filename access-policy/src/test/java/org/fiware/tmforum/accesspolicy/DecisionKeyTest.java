@@ -26,7 +26,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DecisionKeyTest {
 
 	private static final String SHA_256_HEX_PATTERN = "[0-9a-f]{64}";
-	private static final String UID = "urn:policy:1";
 	private static final String SCOPE = "catalog";
 	private static final String ACTION = "read";
 	private static final String IDENTITY = "did:web:consumer.example";
@@ -46,15 +45,15 @@ class DecisionKeyTest {
 	private static final Subject SUBJECT = Subject.of(IDENTITY, CLAIMS, EXPIRES_AT, TOKEN);
 
 	/** The arguments of one {@link DecisionKey#of} call. */
-	private record Input(String uid, Map<String, Object> policy, String scope, String action,
+	private record Input(Map<String, Object> policy, String scope, String action,
 			ValidationRequest.Resource resource, Subject subject) {
 
 		DecisionKey key() {
-			return DecisionKey.of(uid, policy, action, resource, subject, scope);
+			return DecisionKey.of(policy, action, resource, subject, scope);
 		}
 
 		Input withResource(ValidationRequest.Resource other) {
-			return new Input(uid, policy, scope, action, other, subject);
+			return new Input(policy, scope, action, other, subject);
 		}
 	}
 
@@ -64,27 +63,26 @@ class DecisionKeyTest {
 	}
 
 	private static Input base(Map<String, Object> policy) {
-		return new Input(UID, policy, SCOPE, ACTION, RESOURCE, SUBJECT);
+		return new Input(policy, SCOPE, ACTION, RESOURCE, SUBJECT);
 	}
 
 	private static Stream<Arguments> differingInputs() {
 		Input base = base(SUBJECT_ONLY_POLICY);
 		return Stream.of(
-				Arguments.of("fingerprint", new Input(UID, SUBJECT_ONLY_POLICY, SCOPE, ACTION, RESOURCE,
+				Arguments.of("fingerprint", new Input(SUBJECT_ONLY_POLICY, SCOPE, ACTION, RESOURCE,
 						Subject.of(IDENTITY, Map.of("verifiableCredential", List.of()), EXPIRES_AT, TOKEN))),
-				Arguments.of("scope", new Input(UID, SUBJECT_ONLY_POLICY, "contract.negotiation", ACTION, RESOURCE,
+				Arguments.of("scope", new Input(SUBJECT_ONLY_POLICY, "contract.negotiation", ACTION, RESOURCE,
 						SUBJECT)),
-				Arguments.of("action", new Input(UID, SUBJECT_ONLY_POLICY, SCOPE, "order", RESOURCE, SUBJECT)),
-				Arguments.of("identity", new Input(UID, SUBJECT_ONLY_POLICY, SCOPE, ACTION, RESOURCE,
+				Arguments.of("action", new Input(SUBJECT_ONLY_POLICY, SCOPE, "order", RESOURCE, SUBJECT)),
+				Arguments.of("identity", new Input(SUBJECT_ONLY_POLICY, SCOPE, ACTION, RESOURCE,
 						Subject.of("did:web:other.example", CLAIMS, EXPIRES_AT, TOKEN))),
-				Arguments.of("anonymous subject", new Input(UID, SUBJECT_ONLY_POLICY, SCOPE, ACTION, RESOURCE,
+				Arguments.of("anonymous subject", new Input(SUBJECT_ONLY_POLICY, SCOPE, ACTION, RESOURCE,
 						Subject.ANONYMOUS)),
-				Arguments.of("policy body", new Input(UID, Map.of("permission", List.of(Map.of("action", "read",
+				Arguments.of("policy body", new Input(Map.of("permission", List.of(Map.of("action", "read",
 						"constraint", Map.of("leftOperand", "vc:country", "rightOperand", "AT")))), SCOPE, ACTION,
 						RESOURCE, SUBJECT)),
-				Arguments.of("uid", new Input("urn:policy:2", SUBJECT_ONLY_POLICY, SCOPE, ACTION, RESOURCE, SUBJECT)),
-				Arguments.of("missing scope", new Input(UID, SUBJECT_ONLY_POLICY, null, ACTION, RESOURCE, SUBJECT)),
-				Arguments.of("scope moved to action", new Input(UID, SUBJECT_ONLY_POLICY, null, SCOPE, RESOURCE,
+				Arguments.of("missing scope", new Input(SUBJECT_ONLY_POLICY, null, ACTION, RESOURCE, SUBJECT)),
+				Arguments.of("scope moved to action", new Input(SUBJECT_ONLY_POLICY, null, SCOPE, RESOURCE,
 						SUBJECT)))
 				.map(arguments -> Arguments.of(arguments.get()[0], base, arguments.get()[1]));
 	}
@@ -97,14 +95,14 @@ class DecisionKeyTest {
 
 	@Test
 	void aRefreshedTokenWithTheSameClaimsKeepsTheKey() {
-		Input refreshed = new Input(UID, SUBJECT_ONLY_POLICY, SCOPE, ACTION, RESOURCE,
+		Input refreshed = new Input(SUBJECT_ONLY_POLICY, SCOPE, ACTION, RESOURCE,
 				Subject.of(IDENTITY, CLAIMS, EXPIRES_AT.plusSeconds(3600), REFRESHED_TOKEN));
 		assertEquals(base(SUBJECT_ONLY_POLICY).key(), refreshed.key());
 	}
 
 	@Test
 	void theTokenIsNotPartOfTheKey() {
-		Input otherToken = new Input(UID, RESOURCE_POLICY, SCOPE, ACTION, RESOURCE,
+		Input otherToken = new Input(RESOURCE_POLICY, SCOPE, ACTION, RESOURCE,
 				Subject.of(IDENTITY, CLAIMS, EXPIRES_AT, REFRESHED_TOKEN));
 		assertEquals(base(RESOURCE_POLICY).key(), otherToken.key());
 	}
@@ -192,14 +190,14 @@ class DecisionKeyTest {
 
 	private static Stream<Arguments> sparseInputs() {
 		return Stream.of(
-				Arguments.of("anonymous subject", new Input(UID, RESOURCE_POLICY, SCOPE, ACTION, RESOURCE,
+				Arguments.of("anonymous subject", new Input(RESOURCE_POLICY, SCOPE, ACTION, RESOURCE,
 						Subject.ANONYMOUS)),
 				Arguments.of("null resource", base(RESOURCE_POLICY).withResource(null)),
 				Arguments.of("null type, id and entity", base(RESOURCE_POLICY).withResource(
 						new ValidationRequest.Resource(null, null, null))),
 				Arguments.of("null values in the entity", base(RESOURCE_POLICY).withResource(
 						new ValidationRequest.Resource(RESOURCE_TYPE, RESOURCE_ID, nullValues()))),
-				Arguments.of("null policy and uid", new Input(null, null, SCOPE, ACTION, RESOURCE, SUBJECT)));
+				Arguments.of("null policy", new Input(null, SCOPE, ACTION, RESOURCE, SUBJECT)));
 	}
 
 	@ParameterizedTest(name = "{0}")

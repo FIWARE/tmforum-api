@@ -62,13 +62,13 @@ public interface PolicyCarrier<T> {
 	default ResolvedPolicies resolve(T entity, PolicyAction action, boolean legacyBindings) {
 		try {
 			PolicyCarriers.Walked<CarriedPolicy> carried = PolicyCarriers.walk(this,
-					() -> carriedPolicies(entity), ScopedPolicyResolution.NO_CARRIED_POLICIES);
+					() -> carriedPolicies(entity), PolicyResolution.NO_CARRIED_POLICIES);
 			if (carried.failure() != null) {
 				return ResolvedPolicies.unreadable(carried.failure());
 			}
-			return ScopedPolicyResolution.resolve(carried.values(), action, legacyBindings);
+			return PolicyResolution.resolve(carried.values(), action, legacyBindings);
 		} catch (RuntimeException e) {
-			return ResolvedPolicies.unreadable(PolicyCarriers.failure(this, ScopedPolicyResolution.CARRIER_FAILED + e));
+			return ResolvedPolicies.unreadable(PolicyCarriers.failure(this, PolicyResolution.CARRIER_FAILED + e));
 		}
 	}
 }

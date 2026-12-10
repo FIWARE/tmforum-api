@@ -43,6 +43,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	private static final String IDENTITY_FIELD = "identity";
 	private static final String TOKEN_FIELD = "token";
 	private static final String PAYLOAD_FIELD = "payload";
+	private static final String ACTION_FIELD = "action";
 	private static final String RESOURCE_FIELD = "resource";
 	private static final String ENTITY_FIELD = "entity";
 	private static final String RELATED_PARTY_FIELD = "relatedParty";
@@ -66,6 +67,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	private final HttpServer server;
 	private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 	private final Map<RuleKey, Answer> rules = new ConcurrentHashMap<>();
+	private final Map<ActionRuleKey, Answer> actionRules = new ConcurrentHashMap<>();
 	private final List<RelatedPartyRule> relatedPartyRules = new CopyOnWriteArrayList<>();
 	private final Set<EntityRule> entityRules = ConcurrentHashMap.newKeySet();
 	private final List<Map<String, Object>> requests = new CopyOnWriteArrayList<>();
@@ -116,6 +118,18 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	/** A {@code null} identity matches the anonymous subject. */
 	public StubPolicyDecisionPoint deny(String policyUid, String identity, String reason) {
 		rules.put(new RuleKey(policyUid, identity), new Answer(false, reason));
+		return this;
+	}
+
+	/** Like {@link #permit(String, String)}, for requests at {@code action} only; checked before the uid rules. */
+	public StubPolicyDecisionPoint permit(String policyUid, String identity, String action) {
+		actionRules.put(new ActionRuleKey(policyUid, identity, action), new Answer(true, null));
+		return this;
+	}
+
+	/** Like {@link #deny(String, String, String)}, for requests at {@code action} only; checked before the uid rules. */
+	public StubPolicyDecisionPoint deny(String policyUid, String identity, String action, String reason) {
+		actionRules.put(new ActionRuleKey(policyUid, identity, action), new Answer(false, reason));
 		return this;
 	}
 
@@ -197,6 +211,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	/** Drops rules, failures, delay, recorded requests and the count. */
 	public void reset() {
 		rules.clear();
+		actionRules.clear();
 		relatedPartyRules.clear();
 		entityRules.clear();
 		requests.clear();
@@ -310,7 +325,9 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		if (entityRules.contains(new EntityRule(policyUid, entityId(request), identity))) {
 			return new Answer(true, null);
 		}
-		return rules.getOrDefault(new RuleKey(policyUid, identity), defaultAnswer.get());
+		Answer byAction = actionRules.get(new ActionRuleKey(policyUid, identity,
+				stringAt(request, JSON_INPUT_FIELD, PAYLOAD_FIELD, ACTION_FIELD)));
+		return byAction != null ? byAction : rules.getOrDefault(new RuleKey(policyUid, identity), defaultAnswer.get());
 	}
 
 	private void pause() {
@@ -337,6 +354,9 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 
 	private static Answer denyByDefault() {
 		return new Answer(false, DEFAULT_DENY_REASON);
+	}
+
+	private record ActionRuleKey(String policyUid, String identity, String action) {
 	}
 
 	private record RuleKey(String policyUid, String identity) {
