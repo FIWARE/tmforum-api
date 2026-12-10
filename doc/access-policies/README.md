@@ -4,8 +4,9 @@ Design documentation for an **optional** filter in `tmforum-api` that decides, p
 the calling subject may see or order it — from ODRL policies the entities already carry, with the
 decision delegated to an external Policy Decision Point.
 
-> :construction: **Status: in progress.** Parts are implemented, ticket by ticket ([TICKETS.md](./TICKETS.md));
-> the code is the reference for what has shipped. This folder is the analysis, the architecture and the use cases the implementation has to satisfy.
+> The code and its Javadoc, mapped by [access-policy/README.md](../../access-policy/README.md), are the
+> reference; [RELEASE_NOTES_ACCESS_POLICIES.md](../../release-notes/RELEASE_NOTES_ACCESS_POLICIES.md) is the
+> release note. This folder is the architecture, the decisions and the use cases behind it.
 
 ## Where this comes from
 
@@ -25,10 +26,12 @@ and orderable only to participants established in DE, AT or CH."*
 
 ## Why it lands in this project
 
-The short version — the long one is [DECISIONS.md AP-2](./DECISIONS.md#ap-3--enforce-at-the-storage-port):
+The short version — the long one is [DECISIONS.md AP-3](./DECISIONS.md#ap-3--enforce-at-the-storage-port):
 
-* **The policy is a field of the entity.** The component that just loaded the offering already holds
-  its policy. Anything outside has to fetch it again, over HTTP, with privileged credentials.
+* **The policy is carried by the entity.** The component that just loaded the offering already holds
+  its policy. Anything outside has to fetch it again, over HTTP, with privileged credentials. It is
+  not a typed field: it survives in `Entity.additionalProperties` and needs a `@schemaLocation`
+  ([policy round-trip finding](./AP-01_FINDINGS.md)).
 * **Paging.** This project implements TMF630 pagination properly — `X-Result-Count`,
   `X-Total-Count`, `Link` with `self`/`first`/`prev`/`next`/`last`, and `206 Partial Content`, all
   derived from `PagedResult` in [`AbstractApiController#list`](../../common/src/main/java/org/fiware/tmforum/common/rest/AbstractApiController.java)
@@ -42,19 +45,16 @@ The short version — the long one is [DECISIONS.md AP-2](./DECISIONS.md#ap-3--e
 
 | Document | What it covers |
 |---|---|
-| [ANALYSIS.md](./ANALYSIS.md) | What governs access to TMForum resources today, who calls these APIs, and the precise gap |
-| [ARCHITECTURE.md](./ARCHITECTURE.md) | The design against this codebase: the storage-port decorator, subject resolution, the PDP client, pagination, configuration, rollout |
+| [ARCHITECTURE.md](./ARCHITECTURE.md) | The design against this codebase: the storage-port decorator, subject resolution, the PDP client, pagination, configuration |
 | [USE_CASES.md](./USE_CASES.md) | UC-1 … UC-12, with actors, preconditions, flow and acceptance criteria |
 | [POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md) | The ODRL a provider writes, and the vocabulary the PDP has to understand |
 | [DECISIONS.md](./DECISIONS.md) | The decisions behind the design, including the gateway-plugin alternative and why it was dropped |
 | [AP-01_FINDINGS.md](./AP-01_FINDINGS.md) | Whether a policy survives the entity round-trip on each carrier and storage, and the accessor paths to read it |
-| [TICKETS.md](./TICKETS.md) | The implementation broken into tickets, their order, and the four points where the design does not yet hold against the code |
 
 ## Reading order
 
-[ANALYSIS.md](./ANALYSIS.md) for why the feature is needed. [USE_CASES.md](./USE_CASES.md) for what
-it does. [ARCHITECTURE.md](./ARCHITECTURE.md) if you are going to build it.
-[TICKETS.md](./TICKETS.md) if you are going to plan it.
+[USE_CASES.md](./USE_CASES.md) for what it does. [ARCHITECTURE.md](./ARCHITECTURE.md) if you are going
+to change it. [DECISIONS.md](./DECISIONS.md) for why it is built this way.
 
 ## The shape of it, in one paragraph
 

@@ -1,7 +1,7 @@
 # Architecture: per-entity access policies
 
-> :construction: Proposal. [DECISIONS.md](./DECISIONS.md) records the decisions this rests on and
-> the alternatives weighed against them.
+> The code is the reference where this text and it differ. [DECISIONS.md](./DECISIONS.md) records the
+> decisions this rests on and the alternatives weighed against them.
 
 - [Goals and non-goals](#goals-and-non-goals)
 - [Overview](#overview)
@@ -20,7 +20,6 @@
 - [Audit](#audit)
 - [Configuration](#configuration)
 - [Testing](#testing)
-- [Rollout](#rollout)
 - [Open questions](#open-questions)
 
 ## Goals and non-goals
@@ -45,7 +44,7 @@
 * Authentication as a product feature. The filter validates a token because it needs a subject; it
   is not a general security layer for these APIs, and the gateway in front keeps doing its job.
 * Entitlement to whatever service a product grants. That is enforced elsewhere, after an order
-  completes (plane 1 in [ANALYSIS.md](./ANALYSIS.md#plane-1--the-data-plane-policy-authorizationpolicy)).
+  completes, through the data-plane `authorizationPolicy` the connector enforces.
 * Row-level security on arbitrary entity types. The feature targets the catalog, ordering and quote
   resources; see [The decision model](#the-decision-model).
 
@@ -113,7 +112,7 @@ therefore capture `PropagatedContext.getOrEmpty()` at handler entry and wrap tha
 `AbstractApiController.inRequestContext`. Otherwise its references are validated without a decision.
 See [AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read).
 
-It also keeps the feature honest about [C1](./ANALYSIS.md#constraints-that-shape-any-solution): the
+It also keeps the feature optional and inert when off, as a general TMForum implementation needs: the
 decorator is one `@Requires`-gated bean. Off, it does not exist, and the active `@StorageAdapter` bean
 is injected directly as it is today.
 
@@ -145,7 +144,7 @@ reads the entity through the decorated port before writing it, and a denial answ
 | `contract.negotiation` | creating or patching a `ProductOrder` or `Quote` | `403`, naming the offering |
 
 These are the scope names the Dataspace Protocol side already uses, deliberately: a policy written
-once is evaluated the same way on both paths ([C6](./ANALYSIS.md#constraints-that-shape-any-solution)).
+once is evaluated the same way on both paths, and nothing here re-implements evaluation.
 The PDP additionally receives `protocol: "tmf"`, so a policy that genuinely needs to differentiate
 can, while one that does not — almost all of them — does not have to.
 
@@ -160,7 +159,7 @@ with no policy on the contents. There is no upward rule: a catalog is visible un
 
 **1 — on the offering**, in `productOfferingTerm`. This already exists and is already honoured by
 the Dataspace Protocol side. The term needs a `@schemaLocation` that admits both keys, or the API
-rejects it with `400` ([AP-01 finding](./AP-01_FINDINGS.md#what-a-provider-must-write)):
+rejects it with `400` ([policy round-trip finding](./AP-01_FINDINGS.md#what-a-provider-must-write)):
 
 ```json
 "productOfferingTerm": [ { "name": "edc:contractDefinition",
@@ -271,8 +270,7 @@ entity was read by id.
 names: `ReferenceValidationService` only checks that the target exists, and the API adds no
 ownership check. Who may write a catalog or category, and so list another party's entities, is not
 decided by this project: the access-policy layer only decides reads, and the PDP is never asked about
-a write. Restrict catalog and category writes in front of the API (gateway, identity layer). This
-was decided for [AP-14](./TICKETS.md#ap-14--catalog-and-category-policies). What such a write can do
+a write. Restrict catalog and category writes in front of the API (gateway, identity layer). What such a write can do
 follows from the evaluation: through its `accessPolicy` a container decides over every offering and
 category it lists. A denying policy hides them. A reused `odrl:uid` with another body
 (`CONFLICTING_UID`) makes them unreadable, which hides them. A container can narrow the default
@@ -342,7 +340,7 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
   PolicyEnforcingEntityRepository.java @Primary decorator of EntityRepository
   PageRefill.java                      page refill within max-scan, total-count; resumes from a memoised boundary
   CursorMemo.java                      cache `cursor-memo`: where filtered offset F begins in storage, per subject
-                                              and query; generation + shared stamp, see Pagination (AP-19)
+                                              and query; generation + shared stamp, see Pagination
   QueryKeyEncoding.java                injective JSON encoding of an EntityQuery for the memo key
   PolicyEnforcingReferenceReadRepository.java
                                        @Primary decorator of ReferenceReadRepository: drops references the
@@ -399,9 +397,12 @@ read that does ([Bypass](#bypass-no-caller-is-exempted-locally)). Every other go
 one `AccessDecision`. A denial is an empty `Mono`, so the controller answers the same `404` as for a
 genuine miss; in `mode: observe` it is logged instead.
 
-Writes pass straight through. The port's write side is untouched; `update` and `delete` are gated by
-the controller's `get` before the write ([AP-8](./DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it)),
-and ordering is handled separately ([Writes](#writes-ordering-and-quoting)).
+The decorator decides no write. API writes go through an `EntityEventPublisher` straight to the adapter
+and never reach it; its `createDomainEntity`/`updateDomainEntity`/`deleteDomainEntity` serve direct port
+writers only, delegate, and then evict the `CompositionCache`/`CursorMemo` entries the write invalidates.
+`update` and `delete` are gated by the controller's `get` before the write
+([AP-8](./DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it)), and ordering is handled
+separately ([Writes](#writes-ordering-and-quoting)).
 
 ### `SubjectResolutionFilter`
 
@@ -416,7 +417,7 @@ machinery is introduced.
 
 This project validates no tokens today. The filter has to bring that capability with it, and it
 cannot be delegated to the gateway, because the callers that most need enforcing never pass through
-one ([C3](./ANALYSIS.md#constraints-that-shape-any-solution)).
+one.
 
 **Validation.** Signature, issuer, audience and expiry against a configured JWKS endpoint, with the
 key set cached and refreshed, with a direct `nimbus-jose-jwt` dependency and a hand-written validator
@@ -467,8 +468,8 @@ The project depends on this shape, not on the implementation behind it. The refe
 full request copied from the test fixtures.
 
 **The API forwards, the PAP decides.** While access policies are enabled, every access decision is
-the PAP's (wistefan on PR #20, quoted in
-[AP-6](./DECISIONS.md#ap-6--optional-default-allow-and-every-decision-the-paps)). The API validates
+the PAP's
+([AP-6](./DECISIONS.md#ap-6--optional-default-allow-and-every-decision-the-paps)). The API validates
 the token and forwards two things, extracting nothing from either:
 
 * **`resource.entity`** is the governed entity whole, in its TMF representation: field for field the
@@ -538,16 +539,16 @@ Cost control, in the order it should be built:
    number of items. Each window is sized from the work still remaining (offset still to skip plus items
    still to collect) × `overfetch-factor`, capped by `max-window` (the backend's page cap) but never below
    the client's `limit`, unless the scan budget left is smaller.
-2. **Cursor memo** ([AP-19](./TICKETS.md#ap-19--the-cursor-memo), `CursorMemo`, cache `cursor-memo`).
+2. **Cursor memo** (`CursorMemo`, cache `cursor-memo`).
    After an enforced refill serves a full page, it records where the next filtered offset begins in
    storage, so the next sequential page (offset O → O + limit, what every UI does) resumes there for
    about one window instead of rescanning from 0. A deep random `offset` without an entry takes the
    rescan from 0 and stays bounded by `max-scan`. Details below.
-3. **Predicate push-down.** When every governing policy for a type reduces to an attribute predicate
-   (`relatedParty`, `category`, `lifecycleStatus`), translate it into the NGSI-LD query instead of
-   deciding per entity, and let the broker do offset, limit and count. `QueryParser` / `QueryParams`
-   already build that syntax. This is exact and O(1) and is the proper endgame for large catalogs;
-   it is a later phase because it only covers policies of a particular shape.
+3. **Predicate push-down** is not implemented. When every governing policy for a type reduces to an
+   attribute predicate (`relatedParty`, `category`, `lifecycleStatus`), it could be translated into the
+   NGSI-LD query instead of deciding per entity, letting the broker do offset, limit and count. That
+   would be exact and O(1), but only for policies of that shape; today every list is decided per entity
+   within `max-scan`.
 
 ### Cursor memo
 
@@ -680,8 +681,7 @@ hidden entity matching the predicate exists. Regex prefixes recover a hidden val
 budget, and one `INFO` line in the rarer case where the collection grew past the budget while it was counted.
 The line names the remedy (raise `max-scan`, or switch to `omit`) but not the filter, so it cannot tell a probe
 from ordinary paging through a collection larger than `max-scan`, where every page degrades. It is not a
-detection mechanism. Both channels are an accepted risk until
-[AP-20](./TICKETS.md#ap-20--predicate-push-down). The cursor memo ([AP-19](./TICKETS.md#ap-19--the-cursor-memo))
+detection mechanism. Both channels are an accepted risk, since there is no predicate push-down. The cursor memo
 closes neither: the `400` channel moves from "the whole match set exceeds `max-scan`" to "the matches after
 the last memoised boundary exceed `max-scan`", and the `exact` header rule (storage total above `max-scan`)
 is unchanged, on a resumed page too. The memo's storage offsets are never exposed to the client. In `observe` mode lists are not refilled: one
@@ -848,21 +848,20 @@ without a request, it decides as the anonymous subject, so a lost request contex
 
 While access policies are enabled, every governed read made for an HTTP caller goes to the PDP. The
 API validates the token and forwards entity and token ([The PDP contract](#the-pdp-contract)); it
-exempts no caller by missing token, role, allowlist or ownership. That is wistefan's ruling on PR #20
+exempts no caller by missing token, role, allowlist or ownership
 ([AP-6](./DECISIONS.md#ap-6--optional-default-allow-and-every-decision-the-paps)): "All access
 decisions belong to the ODRL-PAP, as long as this feature is activated."
 
-The local switches an earlier draft had — `owner-exempt`, `anonymous-decision`,
-`bypass-unauthenticated`, `bypass-roles` and `bypass-subjects` — were removed by
-[AP-09](./TICKETS.md#ap-09--bypass-owner-exemption-and-observe-mode). Setting any of them fails the
-boot with a message saying the PDP now decides it.
+There are no local switches such as `owner-exempt`, `anonymous-decision`,
+`bypass-unauthenticated`, `bypass-roles` or `bypass-subjects`. Setting any of them fails the
+boot with a message saying the PDP decides it.
 
 **Tokens.** A request with no bearer token, or with one that fails validation, goes to the PDP as
 anonymous: no identity, no claims, no token. A rejected token is never forwarded. Whether an anonymous
 read of an entity is permitted is written in that entity's policy, like everything else.
 
 **Infrastructure callers.** `contract-management`, the EDC connector and `consent-facade` call
-without a token today ([C2](./ANALYSIS.md#constraints-that-shape-any-solution)). Once the feature is
+without a token today. Once the feature is
 enabled their reads of a governed entity go to the PDP as anonymous, and a restricted entity answers
 them `404` — order activation and catalog building then fail. **Before enabling**, each of them must
 present a token the PAP permits for the governed entities it reads, or the policies must permit
@@ -871,7 +870,7 @@ switch off.
 
 **Reads outside a request.** A `get` with no current HTTP request — the migrators, TMF event
 notifications, the outbox — is the server reading its own store, not a caller's access. It passes
-through unfiltered, as in [AP-08](./TICKETS.md#ap-08--the-decorator-get-only). It is the one
+through unfiltered. It is the one
 pass-through left. A request the `SubjectResolutionFilter` did not run for is a caller, and goes to the
 PDP as anonymous.
 
@@ -990,7 +989,7 @@ A broker that ignores the header is caught at read time by the index's null-coun
 PostgreSQL adapter always reports a total and needs nothing.
 
 A denied read answers **`404`**, never `403`: the existence of a restricted entity is itself
-information ([C7](./ANALYSIS.md#constraints-that-shape-any-solution)). A denied **order** or
+information, so a denied read of a known id must be indistinguishable from an unknown one. A denied **order** or
 **quote** answers `403` and names the offering and, when one denied, the contract policy uid, so the
 caller can tell which credential it lacks. Reference validation hides an offering the caller cannot
 see, so the `403` is only answered for a visible one and confirms nothing a `GET` would not
@@ -1027,13 +1026,13 @@ would lock everyone, the owner included, out of every specification and offering
 read, nobody could repair the dangling reference through the API either.
 
 There is no `owner-exempt`, `anonymous-decision`, `bypass-unauthenticated`, `bypass-roles` or
-`bypass-subjects` any more (removed by AP-09, see [Bypass](#bypass-no-caller-is-exempted-locally)),
-and no `derive-catalog-visibility` (removed by [AP-14](./TICKETS.md#ap-14--catalog-and-category-policies): a catalog's visibility follows its own
+`bypass-subjects` any more (removed, see [Bypass](#bypass-no-caller-is-exempted-locally)),
+and no `derive-catalog-visibility` (removed: a catalog's visibility follows its own
 `accessPolicy` only). Setting any of them fails the boot.
 
 ## Audit
 
-[AP-18](./TICKETS.md#ap-18--the-access-audit-log). With `audit.enabled`, the get gate, the
+With `audit.enabled`, the get gate, the
 reference gate and the contract check each publish one `AccessAuditRecord.Decision` per decision,
 and a list publishes one `AccessAuditRecord.ListSummary`. In `observe` mode the audit is the entire
 output of the feature.
@@ -1069,7 +1068,7 @@ rule was evaluated, and `writtenType`/`writtenId` the order or quote. There, `EN
 means the *written* resource could not be rendered for the PDP, and `detail` says so.
 
 **Reasons.** `AccessAuditReason` maps 1:1 from `AccessDecision.Source`. There is no "bypassed",
-because AP-09 removed bypass.
+because there is no local bypass.
 
 | `AccessDecision.Source` | `reason` | `detail` |
 |---|---|---|
@@ -1201,24 +1200,13 @@ Following the project's conventions ([AGENTS.md](../../AGENTS.md)):
   it asserts the `Link` relations and the `206`/`200` status, not only the body.
 * Both broker profiles, since `totalCount` availability differs between them.
 
-## Rollout
-
-| Phase | Content |
-|---|---|
-| 0 | the PDP learns the instance-level vocabulary and the two scopes (external, see [POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#vocabulary)) |
-| 1 | `access-policy` module: properties, `Subject`, `SubjectResolutionFilter`, PDP client. No enforcement; the subject is merely resolvable |
-| 2 | decorator: `get` only. `404` on deny; entity and token forwarded, owner exemption by policy, no local bypass; `observe` (would-be drops logged at `INFO`). [UC-1](./USE_CASES.md#uc-1--an-entity-restricted-by-a-subject-attribute) partially, [UC-7](./USE_CASES.md#uc-7--a-provider-manages-its-own-restricted-entity), [UC-8](./USE_CASES.md#uc-8--an-entity-without-a-policy-stays-public) |
-| 3 | decorator: `findEntities` / `findEntitiesPolymorphic` with refill and `total-count`. [UC-3](./USE_CASES.md#uc-3--a-private-catalog-for-a-named-partner), [UC-6](./USE_CASES.md#uc-6--a-restriction-inherited-from-a-shared-service-specification), [UC-12](./USE_CASES.md#uc-12--paging-a-filtered-collection) |
-| 4 | ordering and quote: contract-policy check on create. [UC-2](./USE_CASES.md#uc-2--visible-but-not-orderable) |
-| 5 | audit (`observe` records it too), cursor memo |
-| 6 | predicate push-down; infrastructure callers permitted by policy |
-
 ## Open questions
 
 1. ~~**JWT validation dependency.**~~ Resolved by
    [AP-7](./DECISIONS.md#ap-7--validate-tokens-with-nimbus-jose-jwt-not-micronaut-security):
    `nimbus-jose-jwt` with a hand-written validator, since `micronaut-security` cannot be inert when off.
-2. ~~**How does an entity declare the policies it carries?**~~ Resolved by AP-07. The carriers live
+2. ~~**How does an entity declare the policies it carries?**~~ Resolved by
+   [AP-10](./DECISIONS.md#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules). The carriers live
    where the module graph (`access-policy` ← `common` ← `service-shared-models` ←
    `product-shared-models`) lets them see both the SPI and the domain classes, so nothing is dragged
    the wrong way:
@@ -1239,7 +1227,7 @@ Following the project's conventions ([AGENTS.md](../../AGENTS.md)):
    `party-role` and `customer-bill-management` guards this. `CatalogPolicyCarrier` and
    `CategoryPolicyCarrier` live in `product-shared-models` too, and `Catalog` moved there (keeping
    its package `productcatalog.domain`), so every module deciding offerings decides their catalogs.
-3. ~~**Catalog and category policies.**~~ Resolved by [AP-14](./TICKETS.md#ap-14--catalog-and-category-policies): the policy rides on the entity as a
+3. ~~**Catalog and category policies.**~~ Resolved: the policy rides on the entity as a
    top-level `accessPolicy` extension (`@schemaLocation`), no TMF620 change and no PDP registration
    ([§ 3 — on a catalog or category](#where-a-provider-writes-a-policy),
    [AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carry)).
@@ -1252,7 +1240,7 @@ Following the project's conventions ([AGENTS.md](../../AGENTS.md)):
 6. **Sorting.** `orderBy` is applied by the broker over the unfiltered set. Filtering afterwards
    preserves relative order, so a sorted filtered page is still correctly sorted — but this should be
    asserted in a test rather than assumed.
-7. **Who may list an entity in a container.** *Settled for [AP-14](./TICKETS.md#ap-14--catalog-and-category-policies):* a catalog or
+7. **Who may list an entity in a container.** *Settled:* a catalog or
    category passes its policy to whatever it lists, and the API adds no ownership check
    ([Who may write a container](#how-inherited-policies-are-found)). Who may write a container is not
    defined by this project; restrict it in front of the API.
