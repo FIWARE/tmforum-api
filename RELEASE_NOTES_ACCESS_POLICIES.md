@@ -55,8 +55,10 @@ What phase 6 not shipping means:
   a list and the contract check answer `503` with `Retry-After`, and a write referencing a governed entity answers
   `400`. Limits (`max-scan`, `max-references`, `max-contract-offerings`) answer `400`, a full
   `max-concurrent-lists` answers `503`.
-* **`mode: observe`** asks the PDP as `enforce` does but filters and refuses nothing; every would-be drop is logged
-  once at `INFO`. Start here.
+* **`mode: observe`** asks the PDP as `enforce` does for reads by id and for the contract check, but for a list only
+  over the one page storage returns: no refill, no `exact` count scan, no cursor memo. It filters and refuses
+  nothing; every would-be drop is logged once at `INFO`. Start here, but do not size PDP load or `max-scan` from an
+  observe run: `enforce` asks more.
 * **Audit log** (`audit.enabled`, off by default): each decision is handed to an `AccessAuditSink` on one worker;
   the default sink logs one `INFO` line per record. `audit.list-detail` chooses the per-entity records of a list.
 * **Cursor memo** (`cursor-memo.enabled`, on by default): a sequential next page resumes from a memoised storage
@@ -99,13 +101,17 @@ silently ignored. Delete them:
 
 ### Only when enabled
 
-* An inline offering on an order or quote (`product.productOffering`) is reference-validated: an unknown or hidden
-  one answers `400`, where it used to be created.
-* A reference whose id names a governed type is validated as local under any `href`, a `references.external-hosts`
-  one included. Another deployment's governed entity is no longer accepted unvalidated.
-* An order or quote whose contract check gets no `catalog` verdict from `ContractPolicyCheck` answers `503`, so no
-  offering skips its contract policy while the PDP is unavailable.
-* An offering the caller cannot see answers `400` on an order or quote (hidden reference), not `403`.
+Bullets marked *enforce* do not apply in `observe`, which only logs them; an operator starting observe-first meets
+them at the switch.
+
+* An inline offering on an order or quote (`product.productOffering`) is reference-validated: an unknown one answers
+  `400`, where it used to be created, and in *enforce* so does a hidden one.
+* *enforce*: a reference whose id names a governed type is validated as local under any `href`, a
+  `references.external-hosts` one included. Another deployment's governed entity is no longer accepted unvalidated.
+  `observe` logs `Observe mode skips the external reference …` and leaves it unvalidated.
+* *enforce*, with `fail-open: false`: an order or quote whose contract check gets no `catalog` verdict from
+  `ContractPolicyCheck` answers `503`, so no offering skips its contract policy while the PDP is unavailable.
+* *enforce*: an offering the caller cannot see answers `400` on an order or quote (hidden reference), not `403`.
 
 ### Always on
 

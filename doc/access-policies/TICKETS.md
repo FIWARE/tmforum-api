@@ -4,7 +4,7 @@ The work needed to build what [ARCHITECTURE.md](./ARCHITECTURE.md) proposes, cut
 each be built, reviewed and merged on their own. Ticket numbers are stable; phases are the ones in
 [ARCHITECTURE.md § Rollout](./ARCHITECTURE.md#rollout).
 
-> **Status: implemented** (tickets 179–201), except phase 6: [AP-20](#ap-20--predicate-push-down) and
+> **Status: implemented** (tickets 179–198 and 201), except phase 6: [AP-20](#ap-20--predicate-push-down) and
 > [AP-21](#ap-21--infrastructure-callers-by-policy) were not built. The code is the reference for what shipped; where
 > a ticket has an *As built* or *Resolved* note, that note wins over the text above it. The tickets were written against
 > `9d309bf2` and **re-validated against `origin/ticket-88/work` at `9b4a6b00`**, which is the base the
