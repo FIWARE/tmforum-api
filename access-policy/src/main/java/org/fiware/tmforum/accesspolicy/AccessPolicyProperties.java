@@ -39,6 +39,7 @@ public class AccessPolicyProperties {
 	public static final Duration DEFAULT_PDP_TIMEOUT = Duration.ofSeconds(2);
 	public static final String DEFAULT_IDENTITY_CLAIM = "verifiableCredential.issuer";
 	public static final int DEFAULT_AUDIT_QUEUE_CAPACITY = 10_000;
+	public static final boolean DEFAULT_LEGACY_BINDINGS = true;
 
 	/**
 	 * Switches the whole feature. Off by default; while off, none of its beans exist.
@@ -132,6 +133,12 @@ public class AccessPolicyProperties {
 	 * {@code 400} once it has scanned {@code max-scan} entities.
 	 */
 	private boolean failOpen = false;
+
+	/**
+	 * Deprecated: whether the pre-AP-24 bindings (a term's {@code accessPolicy}, an {@code authorizationPolicy}
+	 * characteristic) are still read as visibility policies. Read per call, so cached compositions do not depend on it.
+	 */
+	private boolean legacyBindings = DEFAULT_LEGACY_BINDINGS;
 
 	private Pdp pdp = new Pdp();
 

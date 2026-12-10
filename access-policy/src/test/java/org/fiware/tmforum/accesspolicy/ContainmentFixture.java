@@ -70,7 +70,8 @@ final class ContainmentFixture {
 
 	private static List<CarriedPolicy> carried(List<Object> policies) {
 		return IntStream.range(0, policies.size())
-				.mapToObj(i -> new CarriedPolicy(POLICY_LOCATION.formatted(i), policies.get(i)))
+				.mapToObj(i -> new CarriedPolicy(POLICY_LOCATION.formatted(i), policies.get(i),
+						PolicyBinding.ACCESS_POLICY))
 				.toList();
 	}
 

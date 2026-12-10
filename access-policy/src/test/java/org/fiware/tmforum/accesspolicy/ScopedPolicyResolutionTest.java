@@ -48,8 +48,10 @@ class ScopedPolicyResolutionTest {
 	@MethodSource("collidingOwnership")
 	void aUidCollisionWithAnInheritedCopyDeniesEvenUnderFailOpen(String name, int own, boolean failClosed) {
 		List<CarriedPolicy> carried = List.of(
-				new CarriedPolicy(FIRST_LOCATION, PolicyResolverTest.policy(COLLIDING_UID, "one")),
-				new CarriedPolicy(SECOND_LOCATION, PolicyResolverTest.policy(COLLIDING_UID, "two")));
+				new CarriedPolicy(FIRST_LOCATION, PolicyResolverTest.policy(COLLIDING_UID, "one"),
+						PolicyBinding.ACCESS_POLICY),
+				new CarriedPolicy(SECOND_LOCATION, PolicyResolverTest.policy(COLLIDING_UID, "two"),
+						PolicyBinding.ACCESS_POLICY));
 
 		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(carried, own, CATALOG);
 
@@ -113,7 +115,8 @@ class ScopedPolicyResolutionTest {
 	private static ResolvedPolicies resolve(PolicyScope scope, Object... values) {
 		List<CarriedPolicy> carried = new ArrayList<>();
 		IntStream.range(0, values.length).forEach(i -> carried.add(new CarriedPolicy("policy[" + i + "]",
-				values[i] instanceof String text && text.startsWith("{") ? json(text) : values[i])));
+				values[i] instanceof String text && text.startsWith("{") ? json(text) : values[i],
+				PolicyBinding.ACCESS_POLICY)));
 		return ScopedPolicyResolution.resolve(carried, scope);
 	}
 
@@ -331,8 +334,8 @@ class ScopedPolicyResolutionTest {
 	@EnumSource(PolicyScope.class)
 	void conflictingDuplicatesFailAtEveryScope(PolicyScope scope) {
 		List<CarriedPolicy> carried = List.of(
-				new CarriedPolicy(LOCATION, json(uc1Permissions(CATALOG_RULE))),
-				new CarriedPolicy(OTHER_LOCATION, json(uc1Permissions(CONTRACT_RULE))));
+				new CarriedPolicy(LOCATION, json(uc1Permissions(CATALOG_RULE)), PolicyBinding.ACCESS_POLICY),
+				new CarriedPolicy(OTHER_LOCATION, json(uc1Permissions(CONTRACT_RULE)), PolicyBinding.ACCESS_POLICY));
 
 		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(carried, scope);
 
@@ -381,7 +384,8 @@ class ScopedPolicyResolutionTest {
 	@MethodSource("canonicallyEqualBodies")
 	void canonicallyEqualBodiesCollapse(String name, Map<String, Object> body, Map<String, Object> other) {
 		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(
-				List.of(new CarriedPolicy(LOCATION, body), new CarriedPolicy(OTHER_LOCATION, other)), CATALOG);
+				List.of(new CarriedPolicy(LOCATION, body, PolicyBinding.ACCESS_POLICY),
+						new CarriedPolicy(OTHER_LOCATION, other, PolicyBinding.ACCESS_POLICY)), CATALOG);
 
 		assertEquals(List.of(), resolved.unreadable());
 		assertEquals(Set.of(UID), resolved.policies().keySet());
@@ -404,7 +408,8 @@ class ScopedPolicyResolutionTest {
 	@MethodSource("differentBodies")
 	void differentBodiesStillConflict(String name, Map<String, Object> body, Map<String, Object> other) {
 		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(
-				List.of(new CarriedPolicy(LOCATION, body), new CarriedPolicy(OTHER_LOCATION, other)), CATALOG);
+				List.of(new CarriedPolicy(LOCATION, body, PolicyBinding.ACCESS_POLICY),
+						new CarriedPolicy(OTHER_LOCATION, other, PolicyBinding.ACCESS_POLICY)), CATALOG);
 
 		assertEquals(Map.of(), resolved.policies());
 		assertEquals(List.of(new UnreadablePolicy(LOCATION + ", " + OTHER_LOCATION, UID, CONFLICT_REASON)),
@@ -431,8 +436,8 @@ class ScopedPolicyResolutionTest {
 	@MethodSource("nullOnlyInTheUnreadableCopy")
 	void anUnreadableCopyFailsTheCollapsedUidInEitherOrder(String name, Map<String, Object> unreadableBody,
 			Map<String, Object> readableBody, boolean unreadableFirst) {
-		CarriedPolicy unreadableCopy = new CarriedPolicy(LOCATION, unreadableBody);
-		CarriedPolicy readableCopy = new CarriedPolicy(OTHER_LOCATION, readableBody);
+		CarriedPolicy unreadableCopy = new CarriedPolicy(LOCATION, unreadableBody, PolicyBinding.ACCESS_POLICY);
+		CarriedPolicy readableCopy = new CarriedPolicy(OTHER_LOCATION, readableBody, PolicyBinding.ACCESS_POLICY);
 		List<UnreadablePolicy> expected = ScopedPolicyResolution.resolve(List.of(unreadableCopy), CATALOG).unreadable();
 
 		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(unreadableFirst

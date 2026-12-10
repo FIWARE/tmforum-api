@@ -45,9 +45,11 @@ import static org.mockito.Mockito.when;
 class CompositionCacheTest {
 
 	private static final String ID = ContainmentFixture.offeringId("offering-1");
+	private static final String NODE_KEY = CompositionCache.nodeKey(ID);
 	private static final ComposedReference REFERENCE = new ComposedReference(ID, Object.class);
 	private static final CompositionNode NODE = new CompositionNode(
-			List.of(new CarriedPolicy("accessPolicy[0]", PolicyResolverTest.policy("urn:policy:spec"))), List.of(),
+			List.of(new CarriedPolicy("accessPolicy[0]", PolicyResolverTest.policy("urn:policy:spec"),
+					PolicyBinding.ACCESS_POLICY)), List.of(),
 			List.of(new CompositionNode.Reference(ContainmentFixture.offeringId("offering-2"), Object.class.getName())));
 	private static final CompositionNode OTHER_NODE = new CompositionNode(List.of(), List.of(), List.of());
 	private static final String LOAD_FAILURE = "broker down";
@@ -189,7 +191,7 @@ class CompositionCacheTest {
 	void evictCompletesOnlyOnceTheInvalidationHas() {
 		CacheManager<Object> cacheManager = TestCaches.mapBacked(CompositionCache.CACHE_NAME, new HashMap<>());
 		CompletableFuture<Boolean> invalidation = new CompletableFuture<>();
-		when(cacheManager.getCache(CompositionCache.CACHE_NAME).async().invalidate(ID)).thenReturn(invalidation);
+		when(cacheManager.getCache(CompositionCache.CACHE_NAME).async().invalidate(NODE_KEY)).thenReturn(invalidation);
 
 		StepVerifier.create(TestCaches.compositionCache(cacheManager).evict(ID))
 				.expectSubscription()
@@ -203,9 +205,9 @@ class CompositionCacheTest {
 		return Stream.of(
 				Arguments.of("fails", (Consumer<AsyncCache<Object>>) broken -> doReturn(
 						CompletableFuture.failedFuture(new IllegalStateException("cache down")))
-						.when(broken).invalidate(ID)),
+						.when(broken).invalidate(NODE_KEY)),
 				Arguments.of("throws", (Consumer<AsyncCache<Object>>) broken ->
-						doThrow(new IllegalStateException("cache down")).when(broken).invalidate(ID)));
+						doThrow(new IllegalStateException("cache down")).when(broken).invalidate(NODE_KEY)));
 	}
 
 	@ParameterizedTest(name = "invalidation {0}")

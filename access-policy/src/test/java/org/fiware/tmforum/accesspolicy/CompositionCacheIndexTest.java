@@ -64,6 +64,9 @@ class CompositionCacheIndexTest {
 	private static final String OTHER_OFFERING_ID = ContainmentFixture.offeringId("offering-2");
 	private static final String CATEGORY_ID = ContainmentFixture.categoryId("category-1");
 	private static final String CATALOG_ID = ContainmentFixture.catalogId("catalog-1");
+	private static final String OFFERING_KEY = CompositionCache.nodeKey(OFFERING_ID);
+	private static final String OTHER_OFFERING_KEY = CompositionCache.nodeKey(OTHER_OFFERING_ID);
+	private static final String CATEGORY_KEY = CompositionCache.nodeKey(CATEGORY_ID);
 	// no carrier governs this type
 	private static final String ORDER_ID = ContainmentFixture.id("product-order", "order-1");
 	private static final ComposedReference REFERENCE = new ComposedReference(OFFERING_ID, Object.class);
@@ -86,7 +89,7 @@ class CompositionCacheIndexTest {
 	private static final CachedRead INDEX_READ = new CachedRead("index", CONTAINER_INDEX_KEY, INDEX, OTHER_INDEX,
 			(cache, load) -> cache.index(load.cast(ContainerIndex.class).map(CompositionCacheIndexTest::scanned))
 					.cast(Object.class));
-	private static final CachedRead NODE_READ = new CachedRead("node", OFFERING_ID, NODE, OTHER_NODE,
+	private static final CachedRead NODE_READ = new CachedRead("node", OFFERING_KEY, NODE, OTHER_NODE,
 			(cache, load) -> cache.node(REFERENCE, load.cast(CompositionNode.class)).cast(Object.class));
 
 	private final Map<Object, Object> store = new ConcurrentHashMap<>();
@@ -299,14 +302,14 @@ class CompositionCacheIndexTest {
 	}
 
 	static Stream<Arguments> evictionScopes() {
-		Set<Object> everything = Set.of(OFFERING_ID, OTHER_OFFERING_ID, CONTAINER_INDEX_KEY, CONTAINER_INDEX_STAMP_KEY);
+		Set<Object> everything = Set.of(OFFERING_KEY, OTHER_OFFERING_KEY, CONTAINER_INDEX_KEY, CONTAINER_INDEX_STAMP_KEY);
 		Map<String, BiFunction<CompositionCache, String, Mono<Void>>> ways = Map.of(
 				"evict", CompositionCache::evict,
 				"entityChanged", (cache, id) -> cache.entityChanged(URI.create(id)));
 		Map<String, Set<Object>> remaining = Map.of(
-				CATALOG_ID, Set.of(OFFERING_ID, OTHER_OFFERING_ID),
-				CATEGORY_ID, Set.of(OFFERING_ID, OTHER_OFFERING_ID),
-				OFFERING_ID, Set.of(OTHER_OFFERING_ID, CONTAINER_INDEX_KEY, CONTAINER_INDEX_STAMP_KEY),
+				CATALOG_ID, Set.of(OFFERING_KEY, OTHER_OFFERING_KEY),
+				CATEGORY_ID, Set.of(OFFERING_KEY, OTHER_OFFERING_KEY),
+				OFFERING_ID, Set.of(OTHER_OFFERING_KEY, CONTAINER_INDEX_KEY, CONTAINER_INDEX_STAMP_KEY),
 				ORDER_ID, everything);
 		return ways.entrySet().stream().flatMap(way -> remaining.entrySet().stream()
 				.map(scope -> Arguments.of(way.getKey(), scope.getKey(), way.getValue(), scope.getValue())));
@@ -316,7 +319,7 @@ class CompositionCacheIndexTest {
 	@MethodSource("evictionScopes")
 	void anEvictionDropsWhatTheWriteCanMakeStale(String way, String writtenId,
 			BiFunction<CompositionCache, String, Mono<Void>> eviction, Set<Object> remaining) {
-		store.putAll(Map.of(OFFERING_ID, NODE, OTHER_OFFERING_ID, OTHER_NODE, CONTAINER_INDEX_KEY, INDEX,
+		store.putAll(Map.of(OFFERING_KEY, NODE, OTHER_OFFERING_KEY, OTHER_NODE, CONTAINER_INDEX_KEY, INDEX,
 				CONTAINER_INDEX_STAMP_KEY, INDEX.stamp()));
 
 		eviction.apply(cache, writtenId).block(VERIFY_TIMEOUT);
@@ -474,7 +477,7 @@ class CompositionCacheIndexTest {
 	void anIndexLoadSeedsItsContainersNodesUnlessAContainerWriteOverlaps(String name, String writtenId,
 			boolean stored) {
 		// a write during the store: one during the scan cancels it (see aContainerWriteCancelsTheScan...)
-		CompletableFuture<Boolean> seed = holdPut(CATEGORY_ID);
+		CompletableFuture<Boolean> seed = holdPut(CATEGORY_KEY);
 		CompletableFuture<ContainerIndex> caller = cache.index(
 				Mono.just(new CompositionCache.ScannedIndex(INDEX, Map.of(CATEGORY_ID, NODE)))).toFuture();
 		if (writtenId != null) {
@@ -484,7 +487,7 @@ class CompositionCacheIndexTest {
 
 		assertEquals(INDEX, caller.join());
 		assertEquals(stored
-				? Map.of(CATEGORY_ID, NODE, CONTAINER_INDEX_KEY, INDEX, CONTAINER_INDEX_STAMP_KEY, INDEX.stamp())
+				? Map.of(CATEGORY_KEY, NODE, CONTAINER_INDEX_KEY, INDEX, CONTAINER_INDEX_STAMP_KEY, INDEX.stamp())
 				: Map.of(), store);
 	}
 

@@ -102,7 +102,8 @@ class PolicyResolverTest {
 		@Override
 		public List<CarriedPolicy> carriedPolicies(Node entity) {
 			return IntStream.range(0, entity.policies().size())
-					.mapToObj(i -> new CarriedPolicy("accessPolicy[" + i + "]", entity.policies().get(i)))
+					.mapToObj(i -> new CarriedPolicy("accessPolicy[" + i + "]", entity.policies().get(i),
+							PolicyBinding.ACCESS_POLICY))
 					.toList();
 		}
 
@@ -461,7 +462,7 @@ class PolicyResolverTest {
 
 	@Test
 	void aCachedReferenceToAnUnknownTypeAddsNothing() {
-		cached.put(A, new CompositionNode(List.of(), List.of(),
+		cached.put(CompositionCache.nodeKey(A), new CompositionNode(List.of(), List.of(),
 				List.of(new CompositionNode.Reference(B, "org.fiware.tmforum.accesspolicy.NoSuchType"),
 						new CompositionNode.Reference(C, Ungoverned.class.getName()))));
 

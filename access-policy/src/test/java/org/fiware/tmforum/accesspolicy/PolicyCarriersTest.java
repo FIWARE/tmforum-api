@@ -83,7 +83,7 @@ class PolicyCarriersTest {
 
 		@Override
 		public List<CarriedPolicy> carriedPolicies(T entity) {
-			return List.of(new CarriedPolicy("accessPolicy", CATALOG_POLICY));
+			return List.of(new CarriedPolicy("accessPolicy", CATALOG_POLICY, PolicyBinding.ACCESS_POLICY));
 		}
 	}
 

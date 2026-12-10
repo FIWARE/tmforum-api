@@ -40,6 +40,7 @@ class CatalogAndCategoryPolicyCarrierTest {
 			 "odrl:uid": "%s",
 			 "odrl:permission": {"dspace:scope": "catalog", "odrl:action": {"@id": "odrl:read"}}}""".formatted(POLICY_UID);
 	private static final String OTHER_PROPERTY = "otherExtension";
+	private static final String CONTRACT_POLICY = "contractPolicy";
 	private static final String STRING_VALUE = "not a policy";
 	private static final String OTHER_ID_PREFIX = "urn:ngsi-ld:listed:";
 	private static final int SEVERAL = 3;
@@ -72,7 +73,7 @@ class CatalogAndCategoryPolicyCarrierTest {
 				Arguments.of(governed, "an accessPolicy", List.of(property(ProductOfferingPolicyCarrier.ACCESS_POLICY,
 						policy)), List.of(POLICY_UID), List.of()),
 				Arguments.of(governed, "a contractPolicy is ignored",
-						List.of(property(ProductOfferingPolicyCarrier.CONTRACT_POLICY, policy)), List.of(), List.of()),
+						List.of(property(CONTRACT_POLICY, policy)), List.of(), List.of()),
 				Arguments.of(governed, "an unreadable accessPolicy and a null entry",
 						Arrays.asList(null, property(ProductOfferingPolicyCarrier.ACCESS_POLICY, STRING_VALUE)),
 						List.of(), List.of(ProductOfferingPolicyCarrier.ACCESS_POLICY))));

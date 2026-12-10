@@ -201,7 +201,8 @@ class PolicyEnforcingEntityRepositoryContextTest {
 
 		@Override
 		public List<CarriedPolicy> carriedPolicies(WiringNode entity) {
-			return entity.policies().stream().map(policy -> new CarriedPolicy("accessPolicy", policy)).toList();
+			return entity.policies().stream().map(policy -> new CarriedPolicy("accessPolicy", policy,
+					PolicyBinding.ACCESS_POLICY)).toList();
 		}
 
 		@Override

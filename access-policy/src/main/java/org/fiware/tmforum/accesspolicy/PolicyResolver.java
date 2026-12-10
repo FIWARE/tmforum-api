@@ -208,7 +208,8 @@ public class PolicyResolver {
 					}
 					CompositionNode node = found.get();
 					List<CarriedPolicy> carried = node.carried().stream().map(policy -> policy == null ? null
-							: new CarriedPolicy(prefixed(id, policy.location()), policy.value()))
+							: new CarriedPolicy(prefixed(id, policy.location()), policy.value(),
+									policy.binding()))
 							.toList();
 					walk.carried.addAll(carried);
 					if (!step.containerHeld()) {

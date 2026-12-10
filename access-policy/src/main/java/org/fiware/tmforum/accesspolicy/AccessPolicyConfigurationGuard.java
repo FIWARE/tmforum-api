@@ -49,6 +49,10 @@ public class AccessPolicyConfigurationGuard {
 	private static final String UPSTREAM_TOTAL_LOG = TOTAL_COUNT_KEY + " is upstream: every enforced list reports the "
 			+ "storage's unfiltered total and links to its last page, which tells any caller how many entities it "
 			+ "may not see. Use exact or omit unless that count is not confidential.";
+	private static final String LEGACY_BINDINGS_KEY = AccessPolicyProperties.PREFIX + ".legacy-bindings";
+	private static final String LEGACY_BINDINGS_LOG = LEGACY_BINDINGS_KEY + " is on (deprecated): a term's "
+			+ "accessPolicy and an authorizationPolicy characteristic are still read as visibility policies. Move them "
+			+ "into the entity's top-level accessPolicy and set it to false.";
 	private static final String PDP_SERVICE_URL_KEY = PolicyDecisionPoint.SERVICE_PREFIX + ".url";
 	private static final String PDP_SERVICE_URLS_KEY = PolicyDecisionPoint.SERVICE_PREFIX + ".urls";
 	private static final String PDP_SERVICE_PATH_KEY = PolicyDecisionPoint.SERVICE_PREFIX + ".path";
@@ -77,6 +81,7 @@ public class AccessPolicyConfigurationGuard {
 			typedKey("decision-ttl", Duration.class),
 			Map.entry(INDEX_LOAD_TIMEOUT_KEY, Duration.class),
 			typedKey("fail-open", Boolean.class),
+			typedKey("legacy-bindings", Boolean.class),
 			Map.entry(PDP_TIMEOUT_KEY, Duration.class),
 			typedKey("audit.enabled", Boolean.class),
 			typedKey("audit.list-detail", ListDetail.class),
@@ -129,6 +134,13 @@ public class AccessPolicyConfigurationGuard {
 			checkPositive(environment, INDEX_LOAD_TIMEOUT_KEY);
 			checkPositive(environment, CURSOR_MEMO_TTL_KEY);
 			warnUpstreamTotal(environment);
+			warnLegacyBindings(environment);
+		}
+	}
+
+	private static void warnLegacyBindings(Environment environment) {
+		if (environment.getProperty(LEGACY_BINDINGS_KEY, Boolean.class).orElse(AccessPolicyProperties.DEFAULT_LEGACY_BINDINGS)) {
+			log.warn(LEGACY_BINDINGS_LOG);
 		}
 	}
 
