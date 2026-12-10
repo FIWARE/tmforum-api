@@ -171,7 +171,7 @@ class ContractPolicyCheckTest {
 	}
 
 	private void resolves(Offering offering, URI id, ResolvedPolicies policies) {
-		when(policyResolver.resolve(offering, id, PolicyScope.CONTRACT_NEGOTIATION)).thenReturn(Mono.just(policies));
+		when(policyResolver.resolve(offering, id, PolicyAction.USE)).thenReturn(Mono.just(policies));
 	}
 
 	private void carries(Offering offering, URI id, String uid, Map<String, Object> policy) {
@@ -179,7 +179,7 @@ class ContractPolicyCheckTest {
 	}
 
 	private void decides(String uid, AccessDecision decision) {
-		when(decisionCache.decide(eq(uid), any(), anyString(), anyString(), any(), any()))
+		when(decisionCache.decide(eq(uid), any(), any(), any(), any()))
 				.thenReturn(Mono.just(decision));
 	}
 
@@ -319,7 +319,7 @@ class ContractPolicyCheckTest {
 		assertEquals(record, byMode.get(Mode.OBSERVE));
 		assertEquals(permitted, record.permitted());
 		assertEquals(AccessAuditReason.of(sourceOf(scenario)), record.reason());
-		assertEquals(PolicyScope.CONTRACT_NEGOTIATION.value(), record.scope());
+		assertEquals(PolicyAction.USE.value(), record.action());
 		assertEquals(OFFERING_TYPE, record.resourceType());
 		assertEquals(OFFERING_ID.toString(), record.resourceId());
 		assertEquals(ORDER_TYPE, record.writtenType());
@@ -374,7 +374,7 @@ class ContractPolicyCheckTest {
 
 		ArgumentCaptor<ValidationRequest.Resource> resource = ArgumentCaptor.forClass(ValidationRequest.Resource.class);
 		verify(decisionCache).decide(eq(CONTRACT_UID), eq(CONTRACT_POLICY),
-				eq(PolicyScope.CONTRACT_NEGOTIATION.value()), eq(PolicyDecider.ACTION_USE), resource.capture(),
+				eq(PolicyAction.USE), resource.capture(),
 				eq(CONSUMER));
 		assertEquals(new ValidationRequest.Resource(ORDER_TYPE, ORDER_ID.toString(), ORDER), resource.getValue());
 		verify(renderer, never()).render(any());
@@ -407,10 +407,10 @@ class ContractPolicyCheckTest {
 		if (catalogCase == CatalogCase.HIDDEN) {
 			// skipped like an unknown id: a 403 would confirm that it exists
 			StepVerifier.create(checked).verifyComplete();
-			verify(decisionCache, never()).decide(eq(CONTRACT_UID), any(), anyString(), anyString(), any(), any());
+			verify(decisionCache, never()).decide(eq(CONTRACT_UID), any(), any(), any(), any());
 		} else if (catalogCase == CatalogCase.CATALOG_PDP_FAILURE) {
 			StepVerifier.create(checked).verifyError(PolicyDecisionPointUnavailableException.class);
-			verify(decisionCache, never()).decide(eq(CONTRACT_UID), any(), anyString(), anyString(), any(), any());
+			verify(decisionCache, never()).decide(eq(CONTRACT_UID), any(), any(), any(), any());
 		} else {
 			StepVerifier.create(checked).verifyErrorSatisfies(error -> assertEquals(CONTRACT_UID,
 					assertInstanceOf(ContractPolicyDeniedException.class, error).policyUid()));
@@ -419,7 +419,7 @@ class ContractPolicyCheckTest {
 
 	/** Builds the check on a real catalog gate over the same mocks, which decides the offering as {@code catalog}. */
 	private void realCatalogGate(AccessDecision catalog) {
-		when(policyResolver.resolve(OFFERING, OFFERING_ID, PolicyScope.CATALOG)).thenReturn(Mono.just(
+		when(policyResolver.resolve(OFFERING, OFFERING_ID, PolicyAction.READ)).thenReturn(Mono.just(
 				new ResolvedPolicies(Map.of(CATALOG_UID, CATALOG_POLICY), List.of())));
 		decides(CATALOG_UID, catalog);
 		when(views.find(Offering.class)).thenReturn(Optional.of(new PolicyResourceView<Offering>() {
@@ -450,7 +450,7 @@ class ContractPolicyCheckTest {
 
 		verify(renderer, times(1)).renderTmf(ORDER);
 		verify(delegate, times(1)).get(OFFERING_ID, Offering.class);
-		verify(decisionCache, times(2)).decide(anyString(), any(), anyString(), anyString(), any(), any());
+		verify(decisionCache, times(2)).decide(anyString(), any(), any(), any(), any());
 	}
 
 	@Test
@@ -474,7 +474,7 @@ class ContractPolicyCheckTest {
 				.verifyError(ContractPolicyDeniedException.class);
 
 		verify(delegate, never()).get(OTHER_OFFERING_ID, Offering.class);
-		verify(decisionCache, never()).decide(eq(OTHER_CONTRACT_UID), any(), anyString(), anyString(), any(), any());
+		verify(decisionCache, never()).decide(eq(OTHER_CONTRACT_UID), any(), any(), any(), any());
 	}
 
 	@Test
@@ -485,7 +485,7 @@ class ContractPolicyCheckTest {
 		StepVerifier.create(check.contractCheckFor(Offering.class, ORDER_TYPE, ORDER_ID, ORDER)
 				.apply(List.of(OFFERING_ID))).verifyError(ContractPolicyDeniedException.class);
 
-		verify(decisionCache).decide(eq(CONTRACT_UID), any(), anyString(), anyString(), any(),
+		verify(decisionCache).decide(eq(CONTRACT_UID), any(), any(), any(),
 				eq(Subject.ANONYMOUS));
 	}
 
@@ -557,7 +557,7 @@ class ContractPolicyCheckTest {
 	}
 
 	private static Map<String, Object> subjectOnlyPolicy() {
-		return Map.of("uid", CONTRACT_UID, "permission", List.of(Map.of("action", PolicyDecider.ACTION_USE,
+		return Map.of("uid", CONTRACT_UID, "permission", List.of(Map.of("action", PolicyAction.USE.value(),
 				"constraint", Map.of("leftOperand", "vc:country", "operator", "eq", "rightOperand", "DE"))));
 	}
 
@@ -583,12 +583,12 @@ class ContractPolicyCheckTest {
 
 	static Stream<Arguments> resourceSidePolicies() {
 		return Stream.of(
-				Arguments.of(Named.of("odrl:target", policyWith(Map.of("action", PolicyDecider.ACTION_USE,
+				Arguments.of(Named.of("odrl:target", policyWith(Map.of("action", PolicyAction.USE.value(),
 						"target", OFFERING_ID.toString())))),
-				Arguments.of(Named.of("owner clause", policyWith(Map.of("action", PolicyDecider.ACTION_USE,
+				Arguments.of(Named.of("owner clause", policyWith(Map.of("action", PolicyAction.USE.value(),
 						"constraint", Map.of("leftOperand", "tmf:relatedParty", "operator", "eq",
 								"rightOperand", "provider"))))),
-				Arguments.of(Named.of("owner clause in an or", policyWith(Map.of("action", PolicyDecider.ACTION_USE,
+				Arguments.of(Named.of("owner clause in an or", policyWith(Map.of("action", PolicyAction.USE.value(),
 						"constraint", Map.of("or", List.of(
 								Map.of("leftOperand", "vc:country", "operator", "eq", "rightOperand", "DE"),
 								Map.of("leftOperand", "tmf:relatedParty", "operator", "eq",
@@ -625,7 +625,7 @@ class ContractPolicyCheckTest {
 
 		StepVerifier.create(contractCheck.apply(List.of(OFFERING_ID)))
 				.verifyError(ContractPolicyDeniedException.class);
-		verify(decisionCache).decide(eq(CONTRACT_UID), any(), anyString(), anyString(), any(), eq(CONSUMER));
+		verify(decisionCache).decide(eq(CONTRACT_UID), any(), any(), any(), eq(CONSUMER));
 	}
 
 	/** The INFO events the check logs while {@code call} runs. */

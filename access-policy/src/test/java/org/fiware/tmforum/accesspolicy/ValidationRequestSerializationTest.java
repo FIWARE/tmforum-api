@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
@@ -120,27 +121,27 @@ class ValidationRequestSerializationTest {
 
 	/** The request {@link #FULL_FIXTURE} pins. */
 	static ValidationRequest fullRequest() {
-		return ValidationRequest.of(fullPolicy(), SCOPE, READ, fullResource(),
-				subjectPresenting(List.of(credential())));
+		return ValidationRequest.of(fullPolicy(), READ, fullResource(),
+				subjectPresenting(List.of(credential())), SCOPE);
 	}
 
 	private static Stream<Arguments> requests() {
 		return Stream.of(
 				Arguments.of(FULL_FIXTURE, fullRequest()),
 				Arguments.of(FULL_FIXTURE,
-						ValidationRequest.of(fullPolicy(), SCOPE, READ, fullResource(),
-								subjectPresenting(credential()))),
+						ValidationRequest.of(fullPolicy(), READ, fullResource(),
+								subjectPresenting(credential()), SCOPE)),
 				Arguments.of("validation-request-null-credential.json",
-						ValidationRequest.of(fullPolicy(), SCOPE, READ, fullResource(),
-								subjectPresenting(Arrays.asList(null, credential())))),
+						ValidationRequest.of(fullPolicy(), READ, fullResource(),
+								subjectPresenting(Arrays.asList(null, credential())), SCOPE)),
 				Arguments.of("validation-request-anonymous.json",
-						ValidationRequest.of(readAllPolicy(), SCOPE, READ,
+						ValidationRequest.of(readAllPolicy(), READ,
 								new ValidationRequest.Resource("Category", "urn:ngsi-ld:Category:compute", null),
-								Subject.ANONYMOUS)),
+								Subject.ANONYMOUS, SCOPE)),
 				Arguments.of("validation-request-jwt-credential.json",
-						ValidationRequest.of(policy(FULL_POLICY_UID, Map.of("action", UPDATE)), SCOPE, UPDATE,
+						ValidationRequest.of(policy(FULL_POLICY_UID, Map.of("action", UPDATE)), UPDATE,
 								new ValidationRequest.Resource(OFFERING_TYPE, OFFERING_ID, null),
-								subjectPresenting(JWT_CREDENTIAL))));
+								subjectPresenting(JWT_CREDENTIAL), SCOPE)));
 	}
 
 	@ParameterizedTest(name = "{0}")
@@ -151,11 +152,21 @@ class ValidationRequestSerializationTest {
 
 	@Test
 	void fixesTheProtocol() throws IOException {
-		ValidationRequest request = ValidationRequest.of(readAllPolicy(), SCOPE, READ,
-				new ValidationRequest.Resource(OFFERING_TYPE, OFFERING_ID, null), Subject.ANONYMOUS);
+		ValidationRequest request = ValidationRequest.of(readAllPolicy(), READ,
+				new ValidationRequest.Resource(OFFERING_TYPE, OFFERING_ID, null), Subject.ANONYMOUS, SCOPE);
 
 		Map<?, ?> payload = (Map<?, ?>) ((Map<?, ?>) toTree(request).get("jsonInput")).get("payload");
 		assertEquals(EXPECTED_PROTOCOL, payload.get("protocol"));
+	}
+
+	@Test
+	void leavesOutAnUnsetScope() throws IOException {
+		ValidationRequest request = ValidationRequest.of(readAllPolicy(), READ,
+				new ValidationRequest.Resource(OFFERING_TYPE, OFFERING_ID, null), Subject.ANONYMOUS, null);
+
+		Map<?, ?> payload = (Map<?, ?>) ((Map<?, ?>) toTree(request).get("jsonInput")).get("payload");
+		assertFalse(payload.containsKey("scope"), "A request without scope should send no scope key.");
+		assertEquals(READ, payload.get("action"));
 	}
 
 	// Plain maps and lists compare by content, so key order on either side does not matter.

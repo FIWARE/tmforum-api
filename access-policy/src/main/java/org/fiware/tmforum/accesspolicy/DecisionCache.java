@@ -64,14 +64,18 @@ public class DecisionCache {
 	 * The PDP verdict, served from the cache for {@code min(token exp, decision-ttl)} after the call that produced it.
 	 * Never errors or completes empty, like the PDP client: only a policy verdict is cached and a failing cache is a miss.
 	 */
-	public Mono<AccessDecision> decide(String policyUid, Map<String, Object> policy, String scope, String action,
+	public Mono<AccessDecision> decide(String policyUid, Map<String, Object> policy, PolicyAction action,
 			ValidationRequest.Resource resource, Subject subject) {
 		Objects.requireNonNull(subject, "subject");
+		Objects.requireNonNull(action, "action");
+		// read per call, so a test or a refresh changes the wire scope without a restart
+		Map<String, String> requestScopes = properties.getPdp().getRequestScopes();
+		String scope = requestScopes == null ? null : requestScopes.get(action.value());
 		Mono<AccessDecision> askPdp = Mono.defer(() -> policyDecisionPoint.decide(policyUid,
-				ValidationRequest.of(policy, scope, action, resource, subject)));
+				ValidationRequest.of(policy, action.value(), resource, subject, scope)));
 		DecisionKey key;
 		try {
-			key = DecisionKey.of(policyUid, policy, scope, action, resource, subject);
+			key = DecisionKey.of(policyUid, policy, action.value(), resource, subject, scope);
 		} catch (RuntimeException e) {
 			log.warn("No decision cache key for policy {}, asking the PDP uncached: {}", policyUid, e.toString());
 			return askPdp;

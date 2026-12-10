@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Finds the ODRL policies an entity type carries. Implementations only walk their domain object; scope filtering,
+ * Finds the ODRL policies an entity type carries. Implementations only walk their domain object; action filtering,
  * uid keying and malformed handling live in {@link #resolve}, which implementations do not override.
  */
 public interface PolicyCarrier<T> {
@@ -28,7 +28,7 @@ public interface PolicyCarrier<T> {
 	 */
 	boolean hasOwnType(T entity, URI id);
 
-	/** Every raw policy on {@code entity}, at any scope, in a stable order. */
+	/** Every raw policy on {@code entity}, for any action, in a stable order. */
 	List<CarriedPolicy> carriedPolicies(T entity);
 
 	/**
@@ -55,15 +55,18 @@ public interface PolicyCarrier<T> {
 		return List.of();
 	}
 
-	/** The policies {@code entity} carries at {@code scope}; never throws, a failing walk comes back unreadable. */
-	default ResolvedPolicies resolve(T entity, PolicyScope scope) {
+	/**
+	 * The policies {@code entity} carries for {@code action}, legacy bindings only while {@code legacyBindings}; never
+	 * throws, a failing walk comes back unreadable.
+	 */
+	default ResolvedPolicies resolve(T entity, PolicyAction action, boolean legacyBindings) {
 		try {
 			PolicyCarriers.Walked<CarriedPolicy> carried = PolicyCarriers.walk(this,
 					() -> carriedPolicies(entity), ScopedPolicyResolution.NO_CARRIED_POLICIES);
 			if (carried.failure() != null) {
 				return ResolvedPolicies.unreadable(carried.failure());
 			}
-			return ScopedPolicyResolution.resolve(carried.values(), scope);
+			return ScopedPolicyResolution.resolve(carried.values(), action, legacyBindings);
 		} catch (RuntimeException e) {
 			return ResolvedPolicies.unreadable(PolicyCarriers.failure(this, ScopedPolicyResolution.CARRIER_FAILED + e));
 		}

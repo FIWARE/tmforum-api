@@ -19,8 +19,8 @@ import java.util.Set;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
-import static org.fiware.tmforum.accesspolicy.PolicyScope.CATALOG;
-import static org.fiware.tmforum.accesspolicy.PolicyScope.CONTRACT_NEGOTIATION;
+import static org.fiware.tmforum.accesspolicy.PolicyAction.READ;
+import static org.fiware.tmforum.accesspolicy.PolicyAction.USE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -53,7 +53,7 @@ class ScopedPolicyResolutionTest {
 				new CarriedPolicy(SECOND_LOCATION, PolicyResolverTest.policy(COLLIDING_UID, "two"),
 						PolicyBinding.ACCESS_POLICY));
 
-		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(carried, own, CATALOG);
+		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(carried, own, READ, true);
 
 		assertEquals(List.of(failClosed), resolved.unreadable().stream().map(UnreadablePolicy::failClosed).toList());
 		assertEquals(!failClosed, resolved.unreadable().getFirst().decision(true).permitted());
@@ -112,52 +112,52 @@ class ScopedPolicyResolutionTest {
 		}
 	}
 
-	private static ResolvedPolicies resolve(PolicyScope scope, Object... values) {
+	private static ResolvedPolicies resolve(PolicyAction scope, Object... values) {
 		List<CarriedPolicy> carried = new ArrayList<>();
 		IntStream.range(0, values.length).forEach(i -> carried.add(new CarriedPolicy("policy[" + i + "]",
 				values[i] instanceof String text && text.startsWith("{") ? json(text) : values[i],
 				PolicyBinding.ACCESS_POLICY)));
-		return ScopedPolicyResolution.resolve(carried, scope);
+		return ScopedPolicyResolution.resolve(carried, scope, true);
 	}
 
 	private static Stream<Arguments> wellFormed() {
 		String mixed = uc1Permissions(CATALOG_RULE, SCOPELESS_RULE);
 		String twoKinds = uc1("\"permission\": [%s], \"prohibition\": [%s]".formatted(CATALOG_RULE, CONTRACT_RULE));
 		return Stream.of(
-				Arguments.of("UC-1 access policy at catalog", uc1Permissions(CATALOG_RULE), CATALOG,
+				Arguments.of("UC-1 access policy at catalog", uc1Permissions(CATALOG_RULE), READ,
 						uc1Permissions(CATALOG_RULE)),
-				Arguments.of("UC-1 access policy at contract", uc1Permissions(CATALOG_RULE), CONTRACT_NEGOTIATION, null),
-				Arguments.of("UC-1 contract policy at contract", uc1Permissions(CONTRACT_RULE), CONTRACT_NEGOTIATION,
+				Arguments.of("UC-1 access policy at contract", uc1Permissions(CATALOG_RULE), USE, null),
+				Arguments.of("UC-1 contract policy at contract", uc1Permissions(CONTRACT_RULE), USE,
 						uc1Permissions(CONTRACT_RULE)),
-				Arguments.of("UC-1 contract policy at catalog", uc1Permissions(CONTRACT_RULE), CATALOG, null),
-				Arguments.of("UC-6 single permission at catalog", uc6("\"dspace:scope\": \"catalog\","), CATALOG,
+				Arguments.of("UC-1 contract policy at catalog", uc1Permissions(CONTRACT_RULE), READ, null),
+				Arguments.of("UC-6 single permission at catalog", uc6("\"dspace:scope\": \"catalog\","), READ,
 						uc6("\"dspace:scope\": \"catalog\",")),
 				Arguments.of("UC-6 single permission at contract", uc6("\"dspace:scope\": \"catalog\","),
-						CONTRACT_NEGOTIATION, null),
-				Arguments.of("UC-6 scope-less at catalog", uc6(""), CATALOG, null),
-				Arguments.of("UC-6 scope-less at contract", uc6(""), CONTRACT_NEGOTIATION, null),
-				Arguments.of("transfer.process is ignored at catalog", uc1Permissions(TRANSFER_RULE), CATALOG, null),
+						USE, null),
+				Arguments.of("UC-6 scope-less at catalog", uc6(""), READ, null),
+				Arguments.of("UC-6 scope-less at contract", uc6(""), USE, null),
+				Arguments.of("transfer.process is ignored at catalog", uc1Permissions(TRANSFER_RULE), READ, null),
 				Arguments.of("transfer.process is ignored at contract", uc1Permissions(TRANSFER_RULE),
-						CONTRACT_NEGOTIATION, null),
-				Arguments.of("scope-less at catalog", uc1Permissions(SCOPELESS_RULE), CATALOG, null),
-				Arguments.of("scope-less at contract", uc1Permissions(SCOPELESS_RULE), CONTRACT_NEGOTIATION, null),
-				Arguments.of("mixed keeps only the scoped rule", mixed, CATALOG, uc1Permissions(CATALOG_RULE)),
-				Arguments.of("mixed at the other scope", mixed, CONTRACT_NEGOTIATION, null),
-				Arguments.of("an emptied rule key is removed", twoKinds, CATALOG, uc1Permissions(CATALOG_RULE)),
-				Arguments.of("the other rule key at its scope", twoKinds, CONTRACT_NEGOTIATION,
+						USE, null),
+				Arguments.of("scope-less at catalog", uc1Permissions(SCOPELESS_RULE), READ, null),
+				Arguments.of("scope-less at contract", uc1Permissions(SCOPELESS_RULE), USE, null),
+				Arguments.of("mixed keeps only the scoped rule", mixed, READ, uc1Permissions(CATALOG_RULE)),
+				Arguments.of("mixed at the other scope", mixed, USE, null),
+				Arguments.of("an emptied rule key is removed", twoKinds, READ, uc1Permissions(CATALOG_RULE)),
+				Arguments.of("the other rule key at its scope", twoKinds, USE,
 						uc1("\"prohibition\": [%s]".formatted(CONTRACT_RULE))),
-				Arguments.of("scope as @value", uc6("\"dspace:scope\": {\"@value\": \"catalog\"},"), CATALOG,
+				Arguments.of("scope as @value", uc6("\"dspace:scope\": {\"@value\": \"catalog\"},"), READ,
 						uc6("\"dspace:scope\": {\"@value\": \"catalog\"},")),
-				Arguments.of("scope as a list", uc6("\"dspace:scope\": [\"catalog\"],"), CATALOG,
+				Arguments.of("scope as a list", uc6("\"dspace:scope\": [\"catalog\"],"), READ,
 						uc6("\"dspace:scope\": [\"catalog\"],")),
 				Arguments.of("scope as a list of @value", uc6("\"dspace:scope\": [{\"@value\": \"catalog\"}],"),
-						CATALOG, uc6("\"dspace:scope\": [{\"@value\": \"catalog\"}],")),
+						READ, uc6("\"dspace:scope\": [{\"@value\": \"catalog\"}],")),
 				Arguments.of("scope under its full IRI",
-						uc6("\"https://w3id.org/dspace/2024/1/scope\": \"catalog\","), CATALOG,
+						uc6("\"https://w3id.org/dspace/2024/1/scope\": \"catalog\","), READ,
 						uc6("\"https://w3id.org/dspace/2024/1/scope\": \"catalog\",")),
 				Arguments.of("a rule with @id and @type",
 						uc1Permissions("{\"@id\": \"urn:rule:1\", \"@type\": \"Permission\", \"action\": \"read\", "
-								+ "\"dspace:scope\": \"catalog\"}"), CATALOG,
+								+ "\"dspace:scope\": \"catalog\"}"), READ,
 						uc1Permissions("{\"@id\": \"urn:rule:1\", \"@type\": \"Permission\", \"action\": \"read\", "
 								+ "\"dspace:scope\": \"catalog\"}")),
 				Arguments.of("UC-2 shape with the DSP context", """
@@ -165,7 +165,7 @@ class ScopedPolicyResolutionTest {
 								 "@type": "Offer", "odrl:uid": "%s", "assigner": "did:web:mp-operations.org",
 								 "permission": [{"action": "use", "dspace:scope": "contract.negotiation",
 								   "constraint": {"leftOperand": "dspace:membershipType", "operator": "eq",
-								     "rightOperand": "FullMember"}}]}""".formatted(UID), CONTRACT_NEGOTIATION,
+								     "rightOperand": "FullMember"}}]}""".formatted(UID), USE,
 						"""
 								{"@context": ["http://www.w3.org/ns/odrl.jsonld", "https://w3id.org/dspace/2024/1/context.json"],
 								 "@type": "Offer", "odrl:uid": "%s", "assigner": "did:web:mp-operations.org",
@@ -176,7 +176,7 @@ class ScopedPolicyResolutionTest {
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("wellFormed")
-	void wellFormedPoliciesNarrowToTheScope(String name, String policy, PolicyScope scope, String expected) {
+	void wellFormedPoliciesNarrowToTheScope(String name, String policy, PolicyAction scope, String expected) {
 		ResolvedPolicies resolved = resolve(scope, policy);
 
 		assertEquals(List.of(), resolved.unreadable());
@@ -184,8 +184,8 @@ class ScopedPolicyResolutionTest {
 	}
 
 	@ParameterizedTest
-	@EnumSource(PolicyScope.class)
-	void aBareUidUnderTheOdrlContextIsTheUid(PolicyScope scope) {
+	@EnumSource(PolicyAction.class)
+	void aBareUidUnderTheOdrlContextIsTheUid(PolicyAction scope) {
 		String policy = """
 				{"@context": ["http://www.w3.org/ns/odrl.jsonld", {"dspace": "https://w3id.org/dspace/2024/1/"}],
 				 "uid": "%s", "permission": [%s, %s]}""".formatted(UID, CATALOG_RULE, CONTRACT_RULE);
@@ -300,7 +300,7 @@ class ScopedPolicyResolutionTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("unreadable")
 	void uninterpretablePoliciesAreUnreadableAtEveryScope(String name, Object policy) {
-		for (PolicyScope scope : PolicyScope.values()) {
+		for (PolicyAction scope : PolicyAction.values()) {
 			ResolvedPolicies resolved = resolve(scope, policy);
 
 			assertEquals(Map.of(), resolved.policies(), scope.value());
@@ -314,14 +314,14 @@ class ScopedPolicyResolutionTest {
 
 	@Test
 	void anUnreadablePolicyKeepsItsUid() {
-		ResolvedPolicies resolved = resolve(CATALOG, uc1Permissions("{\"action\": \"read\", \"odrl:scope\": \"catalog\"}"));
+		ResolvedPolicies resolved = resolve(READ, uc1Permissions("{\"action\": \"read\", \"odrl:scope\": \"catalog\"}"));
 
 		assertEquals(UID, resolved.unreadable().getFirst().policyUid());
 	}
 
 	@ParameterizedTest
-	@EnumSource(PolicyScope.class)
-	void equalDuplicatesCollapse(PolicyScope scope) {
+	@EnumSource(PolicyAction.class)
+	void equalDuplicatesCollapse(PolicyAction scope) {
 		String policy = uc1Permissions(CATALOG_RULE, CONTRACT_RULE);
 
 		ResolvedPolicies resolved = resolve(scope, policy, policy);
@@ -331,17 +331,66 @@ class ScopedPolicyResolutionTest {
 	}
 
 	@ParameterizedTest
-	@EnumSource(PolicyScope.class)
-	void conflictingDuplicatesFailAtEveryScope(PolicyScope scope) {
+	@EnumSource(PolicyAction.class)
+	void conflictingDuplicatesFailAtEveryScope(PolicyAction scope) {
 		List<CarriedPolicy> carried = List.of(
 				new CarriedPolicy(LOCATION, json(uc1Permissions(CATALOG_RULE)), PolicyBinding.ACCESS_POLICY),
 				new CarriedPolicy(OTHER_LOCATION, json(uc1Permissions(CONTRACT_RULE)), PolicyBinding.ACCESS_POLICY));
 
-		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(carried, scope);
+		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(carried, scope, true);
 
 		assertEquals(Map.of(), resolved.policies());
 		assertEquals(List.of(new UnreadablePolicy(LOCATION + ", " + OTHER_LOCATION, UID, CONFLICT_REASON)),
 				resolved.unreadable());
+	}
+
+	private static Stream<Arguments> legacyBindingFilter() {
+		return Stream.of(
+				Arguments.of(READ, true, Set.of(UID, OTHER_UID)),
+				Arguments.of(USE, true, Set.of(OTHER_UID)),
+				Arguments.of(READ, false, Set.of(OTHER_UID)),
+				Arguments.of(USE, false, Set.of(OTHER_UID)));
+	}
+
+	@ParameterizedTest(name = "{0}, legacy-bindings {1}")
+	@MethodSource("legacyBindingFilter")
+	void aLegacyBindingIsReadOnlyAtReadWhileLegacyBindingsAreOn(PolicyAction action, boolean legacyBindings,
+			Set<String> expected) {
+		Map<String, Object> accessPolicy = new HashMap<>(json(uc1Permissions(CATALOG_RULE, CONTRACT_RULE)));
+		accessPolicy.put("odrl:uid", OTHER_UID);
+		List<CarriedPolicy> carried = List.of(
+				new CarriedPolicy(LOCATION, json(uc1Permissions(CATALOG_RULE, CONTRACT_RULE)),
+						PolicyBinding.LEGACY_VISIBILITY),
+				new CarriedPolicy(OTHER_LOCATION, accessPolicy, PolicyBinding.ACCESS_POLICY));
+
+		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(carried, action, legacyBindings);
+
+		assertEquals(List.of(), resolved.unreadable());
+		assertEquals(expected, resolved.policies().keySet());
+	}
+
+	private static Stream<Arguments> legacyCopyOfAnAccessPolicy() {
+		return Stream.of(
+				Arguments.of(READ, true, false),
+				Arguments.of(USE, true, true),
+				Arguments.of(READ, false, true),
+				Arguments.of(USE, false, true));
+	}
+
+	/** The binding filter runs before the uid collapse: a dropped legacy copy can no longer conflict. */
+	@ParameterizedTest(name = "{0}, legacy-bindings {1}")
+	@MethodSource("legacyCopyOfAnAccessPolicy")
+	void aDroppedLegacyCopyCannotConflict(PolicyAction action, boolean legacyBindings, boolean readable) {
+		List<CarriedPolicy> carried = List.of(
+				new CarriedPolicy(LOCATION, json(uc1Permissions(CATALOG_RULE)), PolicyBinding.LEGACY_VISIBILITY),
+				new CarriedPolicy(OTHER_LOCATION, json(uc1Permissions(CATALOG_RULE, CONTRACT_RULE)),
+						PolicyBinding.ACCESS_POLICY));
+
+		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(carried, action, legacyBindings);
+
+		assertEquals(readable ? List.of() : List.of(new UnreadablePolicy(LOCATION + ", " + OTHER_LOCATION, UID,
+				CONFLICT_REASON)), resolved.unreadable());
+		assertEquals(readable ? Set.of(UID) : Set.of(), resolved.policies().keySet());
 	}
 
 	/** The UC-1 catalog policy with another {@code rightOperand} and extra top-level and constraint keys. */
@@ -385,7 +434,7 @@ class ScopedPolicyResolutionTest {
 	void canonicallyEqualBodiesCollapse(String name, Map<String, Object> body, Map<String, Object> other) {
 		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(
 				List.of(new CarriedPolicy(LOCATION, body, PolicyBinding.ACCESS_POLICY),
-						new CarriedPolicy(OTHER_LOCATION, other, PolicyBinding.ACCESS_POLICY)), CATALOG);
+						new CarriedPolicy(OTHER_LOCATION, other, PolicyBinding.ACCESS_POLICY)), READ, true);
 
 		assertEquals(List.of(), resolved.unreadable());
 		assertEquals(Set.of(UID), resolved.policies().keySet());
@@ -409,7 +458,7 @@ class ScopedPolicyResolutionTest {
 	void differentBodiesStillConflict(String name, Map<String, Object> body, Map<String, Object> other) {
 		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(
 				List.of(new CarriedPolicy(LOCATION, body, PolicyBinding.ACCESS_POLICY),
-						new CarriedPolicy(OTHER_LOCATION, other, PolicyBinding.ACCESS_POLICY)), CATALOG);
+						new CarriedPolicy(OTHER_LOCATION, other, PolicyBinding.ACCESS_POLICY)), READ, true);
 
 		assertEquals(Map.of(), resolved.policies());
 		assertEquals(List.of(new UnreadablePolicy(LOCATION + ", " + OTHER_LOCATION, UID, CONFLICT_REASON)),
@@ -438,10 +487,10 @@ class ScopedPolicyResolutionTest {
 			Map<String, Object> readableBody, boolean unreadableFirst) {
 		CarriedPolicy unreadableCopy = new CarriedPolicy(LOCATION, unreadableBody, PolicyBinding.ACCESS_POLICY);
 		CarriedPolicy readableCopy = new CarriedPolicy(OTHER_LOCATION, readableBody, PolicyBinding.ACCESS_POLICY);
-		List<UnreadablePolicy> expected = ScopedPolicyResolution.resolve(List.of(unreadableCopy), CATALOG).unreadable();
+		List<UnreadablePolicy> expected = ScopedPolicyResolution.resolve(List.of(unreadableCopy), READ, true).unreadable();
 
 		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(unreadableFirst
-				? List.of(unreadableCopy, readableCopy) : List.of(readableCopy, unreadableCopy), CATALOG);
+				? List.of(unreadableCopy, readableCopy) : List.of(readableCopy, unreadableCopy), READ, true);
 
 		assertEquals(1, expected.size());
 		assertNotNull(expected.getFirst().reason());
@@ -453,14 +502,14 @@ class ScopedPolicyResolutionTest {
 	void distinctUidsKeepTheCarriedOrder() {
 		String other = uc1Permissions(CATALOG_RULE).replace(UID, OTHER_UID);
 
-		ResolvedPolicies resolved = resolve(CATALOG, other, uc1Permissions(CATALOG_RULE));
+		ResolvedPolicies resolved = resolve(READ, other, uc1Permissions(CATALOG_RULE));
 
 		assertEquals(List.of(OTHER_UID, UID), List.copyOf(resolved.policies().keySet()));
 	}
 
 	@Test
 	void aReadablePolicyNextToAnUnreadableOneStillResolves() {
-		ResolvedPolicies resolved = resolve(CATALOG, uc1Permissions(CATALOG_RULE), "not a policy");
+		ResolvedPolicies resolved = resolve(READ, uc1Permissions(CATALOG_RULE), "not a policy");
 
 		assertEquals(Set.of(UID), resolved.policies().keySet());
 		assertEquals(1, resolved.unreadable().size());
@@ -469,14 +518,14 @@ class ScopedPolicyResolutionTest {
 	@Test
 	void emptiness() {
 		assertTrue(ResolvedPolicies.NONE.isEmpty());
-		assertTrue(resolve(CATALOG).isEmpty());
-		assertTrue(resolve(CATALOG, uc1Permissions(SCOPELESS_RULE)).isEmpty());
-		assertFalse(resolve(CATALOG, (Object) null).isEmpty());
+		assertTrue(resolve(READ).isEmpty());
+		assertTrue(resolve(READ, uc1Permissions(SCOPELESS_RULE)).isEmpty());
+		assertFalse(resolve(READ, (Object) null).isEmpty());
 	}
 
 	@Test
 	void theResultIsUnmodifiable() {
-		ResolvedPolicies resolved = resolve(CATALOG, uc1Permissions(CATALOG_RULE));
+		ResolvedPolicies resolved = resolve(READ, uc1Permissions(CATALOG_RULE));
 
 		assertTrue(isUnmodifiable(() -> resolved.policies().clear()));
 		assertTrue(isUnmodifiable(() -> resolved.policies().get(UID).clear()));

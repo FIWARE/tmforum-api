@@ -14,6 +14,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -52,7 +53,6 @@ import static org.mockito.Mockito.when;
 class DecisionCacheTest {
 
 	private static final String POLICY_UID = "urn:uuid:5d4c3b2a-1f0e-4d9c-8b7a-695847362514";
-	private static final String SCOPE = "catalog";
 	private static final String ACTION = "read";
 	private static final String DENY_REASON = "not a member";
 	private static final String JWKS_URI = "https://keycloak.example.org/realms/test/protocol/openid-connect/certs";
@@ -133,7 +133,7 @@ class DecisionCacheTest {
 
 	private static AccessDecision decide(DecisionCache cache, Map<String, Object> policy, int resource,
 			Subject subject) {
-		return cache.decide(POLICY_UID, policy, SCOPE, ACTION, resource(resource), subject).block(VERIFY_TIMEOUT);
+		return cache.decide(POLICY_UID, policy, PolicyAction.READ, resource(resource), subject).block(VERIFY_TIMEOUT);
 	}
 
 	private static String policyUid(int index) {
@@ -149,7 +149,7 @@ class DecisionCacheTest {
 
 			List<AccessDecision> decisions = Flux.range(0, RESOURCE_COUNT)
 					.flatMap(i -> cache.decide(policyUid(i % POLICY_COUNT), subjectOnlyPolicy(policyUid(i % POLICY_COUNT)),
-							SCOPE, ACTION, resource(i), subject))
+							PolicyAction.READ, resource(i), subject))
 					.collectList()
 					.block(VERIFY_TIMEOUT);
 
@@ -281,6 +281,36 @@ class DecisionCacheTest {
 			}
 		}
 		verify(pdp, times(ROUNDS)).decide(eq(POLICY_UID), any());
+	}
+
+	private static Stream<Arguments> requestScopes() {
+		Map<String, String> readOnly = Map.of(PolicyAction.READ.value(), "catalog");
+		return Stream.of(
+				Arguments.of(PolicyAction.READ, AccessPolicyProperties.DEFAULT_REQUEST_SCOPES, "catalog"),
+				Arguments.of(PolicyAction.USE, AccessPolicyProperties.DEFAULT_REQUEST_SCOPES, "contract.negotiation"),
+				Arguments.of(PolicyAction.READ, readOnly, "catalog"),
+				Arguments.of(PolicyAction.USE, readOnly, null),
+				Arguments.of(PolicyAction.READ, Map.of(), null));
+	}
+
+	@ParameterizedTest(name = "{0} with {1} sends scope {2}")
+	@MethodSource("requestScopes")
+	void sendsTheScopeConfiguredForTheAction(PolicyAction action, Map<String, String> requestScopes,
+			String expectedScope) {
+		PolicyDecisionPoint pdp = mock(PolicyDecisionPoint.class);
+		when(pdp.decide(eq(POLICY_UID), any())).thenReturn(Mono.just(AccessDecision.policy(true, null, POLICY_UID)));
+		try (ApplicationContext context = context(false)) {
+			AccessPolicyProperties properties = context.getBean(AccessPolicyProperties.class);
+			properties.getPdp().setRequestScopes(requestScopes);
+			DecisionCache cache = new DecisionCache(properties, pdp, context.getBean(CacheManager.class), clock);
+			cache.decide(POLICY_UID, subjectOnlyPolicy(POLICY_UID), action, resource(0), subject())
+					.block(VERIFY_TIMEOUT);
+		}
+		ArgumentCaptor<ValidationRequest> request = ArgumentCaptor.forClass(ValidationRequest.class);
+		verify(pdp).decide(eq(POLICY_UID), request.capture());
+		ValidationRequest.Payload payload = request.getValue().jsonInput().payload();
+		assertEquals(action.value(), payload.action());
+		assertEquals(expectedScope, payload.scope());
 	}
 
 	@Test

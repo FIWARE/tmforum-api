@@ -507,11 +507,11 @@ class CursorMemoTest {
 			when(carriers.idOf(any())).thenAnswer(invocation -> new PolicyCarriers.ListedId(
 					URI.create(invocation.getArgument(0, Offering.class).id()), null));
 			PolicyResolver resolver = mock(PolicyResolver.class);
-			when(resolver.resolveListed(any(), any(), eq(PolicyScope.CATALOG))).thenAnswer(invocation -> Mono.just(
+			when(resolver.resolveListed(any(), any(), eq(PolicyAction.READ))).thenAnswer(invocation -> Mono.just(
 					new ResolvedPolicies(Map.of(admitted(invocation.getArgument(0)) ? ALLOWED_UID : DENIED_UID,
 							Map.of()), List.of())));
 			DecisionCache decisions = mock(DecisionCache.class);
-			when(decisions.decide(anyString(), any(), anyString(), anyString(), any(), any()))
+			when(decisions.decide(anyString(), any(), any(), any(), any()))
 					.thenAnswer(invocation -> Mono.just(AccessDecision.policy(
 							ALLOWED_UID.equals(invocation.getArgument(0)), "verdict", invocation.getArgument(0))));
 			PolicyResourceViews views = mock(PolicyResourceViews.class);

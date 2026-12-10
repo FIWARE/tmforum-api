@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
@@ -134,11 +135,15 @@ class PolicyResolverContainerTest {
 	}
 
 	private ResolvedPolicies resolve(Object root) {
-		return resolver.resolve(root, URI.create(ContainmentFixture.idOf(root)), PolicyScope.CATALOG).block();
+		return resolve(root, PolicyAction.READ);
+	}
+
+	private ResolvedPolicies resolve(Object root, PolicyAction action) {
+		return resolver.resolve(root, URI.create(ContainmentFixture.idOf(root)), action).block();
 	}
 
 	private ResolvedPolicies resolveListed(Object root) {
-		return resolver.resolveListed(root, URI.create(ContainmentFixture.idOf(root)), PolicyScope.CATALOG).block();
+		return resolver.resolveListed(root, URI.create(ContainmentFixture.idOf(root)), PolicyAction.READ).block();
 	}
 
 	private long gets(String id) {
@@ -297,7 +302,7 @@ class PolicyResolverContainerTest {
 	@Test
 	void aTypeNoCarrierContainsNeverLoadsTheIndex() {
 		ResolvedPolicies resolved = resolver.resolve(new PolicyResolverTest.Node("urn:ngsi-ld:node:root",
-				List.of(policy(OFFERING_UID)), List.of()), URI.create("urn:ngsi-ld:node:root"), PolicyScope.CATALOG)
+				List.of(policy(OFFERING_UID)), List.of()), URI.create("urn:ngsi-ld:node:root"), PolicyAction.READ)
 				.block();
 
 		assertEquals(Set.of(OFFERING_UID), uids(resolved));
@@ -481,7 +486,7 @@ class PolicyResolverContainerTest {
 				emptyIndex, properties);
 
 		ResolvedPolicies resolved = emptyIndexResolver.resolve(offering(List.of()), URI.create(OFFERING),
-				PolicyScope.CATALOG).block();
+				PolicyAction.READ).block();
 
 		assertTrue(resolved.unreadable().stream().anyMatch(unreadable ->
 						unreadable.reason().startsWith(PolicyResolver.CONTAINERS_UNREADABLE)
@@ -557,6 +562,98 @@ class PolicyResolverContainerTest {
 		assertEquals(List.of(true), resolved.unreadable().stream()
 				.filter(unreadable -> PolicyResolver.TOO_DEEP.equals(unreadable.reason()))
 				.map(UnreadablePolicy::failClosed).toList(), resolved.unreadable().toString());
+	}
+
+	/** A policy with a rule for each action, so only the walk decides whether it is consulted at {@code use}. */
+	private static Map<String, Object> forBothActions(String uid) {
+		Map<String, Object> constraint = Map.of("leftOperand", "vc:country", "operator", "eq", "rightOperand", BODY);
+		return Map.of("@context", "http://www.w3.org/ns/odrl.jsonld", "odrl:uid", uid,
+				"permission", List.of(
+						Map.of("action", "read", "dspace:scope", "catalog", "constraint", constraint),
+						Map.of("action", "use", "dspace:scope", "contract.negotiation", "constraint", constraint)));
+	}
+
+	private static Stream<Arguments> containerPaths() {
+		return Stream.of(
+				Arguments.of("a catalog listing the offering",
+						new Offering(OFFERING, List.of(forBothActions(OFFERING_UID)), List.of()),
+						List.of(new Category(CHILD, List.of(), null, List.of(OFFERING), List.of()),
+								new Catalog(CATALOG, List.of(forBothActions(CATALOG_UID)), List.of(CHILD))),
+						Set.of(OFFERING_UID, CATALOG_UID)),
+				Arguments.of("a category in the offering's category list",
+						new Offering(OFFERING, List.of(forBothActions(OFFERING_UID)), List.of(CHILD)),
+						List.of(new Category(CHILD, List.of(forBothActions(CHILD_UID)), null, List.of(), List.of())),
+						Set.of(OFFERING_UID, CHILD_UID)),
+				Arguments.of("that category's parent",
+						new Offering(OFFERING, List.of(forBothActions(OFFERING_UID)), List.of(CHILD)),
+						List.of(new Category(CHILD, List.of(), PARENT, List.of(), List.of()),
+								new Category(PARENT, List.of(forBothActions(PARENT_UID)), null, List.of(), List.of())),
+						Set.of(OFFERING_UID, PARENT_UID)));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("containerPaths")
+	void aContainerIsConsultedAtReadButNeverWalkedAtUse(String name, Offering root, List<Object> containers,
+			Set<String> atRead) {
+		stored(containers.toArray());
+
+		ResolvedPolicies atUse = resolve(root, PolicyAction.USE);
+
+		assertEquals(Set.of(OFFERING_UID), uids(atUse));
+		assertEquals(List.of(), atUse.unreadable());
+		assertFalse(atUse.containerHeldOnly());
+		for (Object container : containers) {
+			assertEquals(0, gets(ContainmentFixture.idOf(container)), "No container is read at use.");
+		}
+		verify(delegate, never()).findEntities(any(), any(), any(Class.class), any(), any(), any());
+		assertEquals(0, cacheReads(CompositionCache.CONTAINER_INDEX_STAMP_KEY), "The index is never fetched at use.");
+
+		assertEquals(atRead, uids(resolve(root, PolicyAction.READ)));
+	}
+
+	@ParameterizedTest
+	@EnumSource(PolicyAction.class)
+	void anUnreadableCategoryOfTheOfferingIsUnreadableAtReadOnly(PolicyAction action) {
+		stored(category(CHILD, CHILD_UID, null, List.of(), List.of()));
+		doReturn(Mono.error(new IllegalStateException(PAGE_FAILURE))).when(delegate).get(eq(URI.create(CHILD)), any());
+
+		ResolvedPolicies resolved = resolve(offering(List.of(), CHILD), action);
+
+		assertEquals(action == PolicyAction.READ, resolved.unreadable().stream()
+				.anyMatch(unreadable -> unreadable.reason().startsWith(PolicyResolver.COMPOSED_UNREADABLE)),
+				resolved.unreadable().toString());
+		if (action == PolicyAction.USE) {
+			assertEquals(List.of(), resolved.unreadable());
+			assertEquals(0, gets(CHILD));
+		}
+	}
+
+	@ParameterizedTest
+	@EnumSource(PolicyAction.class)
+	void aTooDeepCategoryChainIsUnreadableAtReadOnly(PolicyAction action) {
+		int levels = PolicyResolver.MAX_COMPOSITION_DEPTH + 1;
+		for (int level = 1; level <= levels; level++) {
+			String parent = level == levels ? null : categoryId(LEVEL_PREFIX + (level + 1));
+			stored(category(categoryId(LEVEL_PREFIX + level), PARENT_UID + level, parent, List.of(), List.of()));
+		}
+
+		ResolvedPolicies resolved = resolve(offering(List.of(), categoryId(LEVEL_PREFIX + 1)), action);
+
+		assertEquals(action == PolicyAction.READ ? List.of(PolicyResolver.TOO_DEEP) : List.of(),
+				resolved.unreadable().stream().map(UnreadablePolicy::reason)
+						.filter(PolicyResolver.TOO_DEEP::equals).toList(), resolved.unreadable().toString());
+		if (action == PolicyAction.USE) {
+			assertEquals(List.of(), resolved.unreadable());
+		}
+	}
+
+	@ParameterizedTest
+	@EnumSource(PolicyAction.class)
+	void aMissingCategoryRestrictsNothingAtEitherAction(PolicyAction action) {
+		ResolvedPolicies resolved = resolve(offering(List.of(), CHILD), action);
+
+		assertEquals(List.of(), resolved.unreadable());
+		assertTrue(resolved.isEmpty(), resolved.toString());
 	}
 
 	@Test

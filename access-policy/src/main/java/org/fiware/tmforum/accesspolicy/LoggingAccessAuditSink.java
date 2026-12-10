@@ -46,8 +46,8 @@ public class LoggingAccessAuditSink implements AccessAuditSink {
 	private static final Logger AUDIT_LOG = LoggerFactory.getLogger(LOGGER_NAME);
 	private static final String PERMIT = "permit";
 	private static final String DENY = "deny";
-	private static final String DECISION_MESSAGE = "access %s on %s %s %s for %s: %s";
-	private static final String SUMMARY_MESSAGE = "access list on %s %s for %s: %s, decided %d, permitted %d, "
+	private static final String DECISION_MESSAGE = "access %s to %s %s %s for %s: %s";
+	private static final String SUMMARY_MESSAGE = "access list to %s %s for %s: %s, decided %d, permitted %d, "
 			+ "denied %d, undecided %d";
 	private static final String POLICY_UID = "policyUid";
 	private static final String METHOD = "method";
@@ -87,7 +87,7 @@ public class LoggingAccessAuditSink implements AccessAuditSink {
 		fields.put(WRITTEN_TYPE, decision.writtenType());
 		fields.put(WRITTEN_ID, decision.writtenId());
 		StringBuilder message = new StringBuilder(String.format(DECISION_MESSAGE,
-				decision.permitted() ? PERMIT : DENY, decision.scope(), decision.resourceType(), decision.resourceId(),
+				decision.permitted() ? PERMIT : DENY, decision.action(), decision.resourceType(), decision.resourceId(),
 				decision.subject(), decision.reason()));
 		DECISION_MESSAGE_FIELDS.forEach(name -> appendField(message, name, fields.get(name)));
 		log(fields, message);
@@ -105,7 +105,7 @@ public class LoggingAccessAuditSink implements AccessAuditSink {
 		summary.deniedByReason().forEach((reason, count) -> fields.put(DENIED_BY_REASON + reason.name(), count));
 		String deniedByPolicy = counts(summary.deniedByPolicy());
 		fields.put(DENIED_BY_POLICY, deniedByPolicy.isEmpty() ? null : deniedByPolicy);
-		StringBuilder message = new StringBuilder(String.format(SUMMARY_MESSAGE, summary.scope(),
+		StringBuilder message = new StringBuilder(String.format(SUMMARY_MESSAGE, summary.action(),
 				summary.resourceTypes(), summary.subject(), summary.outcome(), summary.decided(), summary.permitted(),
 				summary.denied(), summary.undecided()));
 		List.of(REQUEST_ID, METHOD, PATH).forEach(name -> appendField(message, name, fields.get(name)));
@@ -121,7 +121,7 @@ public class LoggingAccessAuditSink implements AccessAuditSink {
 		Map<String, Object> fields = new LinkedHashMap<>();
 		fields.put(KIND, kind);
 		fields.put("timestamp", record.timestamp().toString());
-		fields.put("scope", record.scope());
+		fields.put("action", record.action());
 		fields.put("subject", record.subject());
 		fields.put(METHOD, record.method());
 		fields.put(PATH, record.path());

@@ -3,7 +3,7 @@ package org.fiware.tmforum.product;
 import io.github.wistefan.mapping.UnmappedProperty;
 import org.fiware.tmforum.accesspolicy.ComposedReference;
 import org.fiware.tmforum.accesspolicy.PolicyCarrier;
-import org.fiware.tmforum.accesspolicy.PolicyScope;
+import org.fiware.tmforum.accesspolicy.PolicyAction;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
 import org.fiware.tmforum.accesspolicy.UnreadablePolicy;
 import org.fiware.tmforum.common.domain.EntityWithId;
@@ -83,7 +83,7 @@ class CatalogAndCategoryPolicyCarrierTest {
 	@MethodSource("extensions")
 	void resolvesOwnAccessPolicy(Governed governed, String description, List<UnmappedProperty> properties,
 			List<String> expectedUids, List<String> expectedUnreadableLocations) {
-		ResolvedPolicies resolved = governed.carrier().resolve(governed.entity().apply(properties), PolicyScope.CATALOG);
+		ResolvedPolicies resolved = governed.carrier().resolve(governed.entity().apply(properties), PolicyAction.READ, true);
 
 		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()), description);
 		assertEquals(expectedUnreadableLocations,

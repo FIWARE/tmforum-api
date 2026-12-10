@@ -1,7 +1,7 @@
 package org.fiware.tmforum.product;
 
 import org.fiware.tmforum.accesspolicy.ComposedReference;
-import org.fiware.tmforum.accesspolicy.PolicyScope;
+import org.fiware.tmforum.accesspolicy.PolicyAction;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
 import org.fiware.tmforum.accesspolicy.UnreadablePolicy;
 import org.fiware.tmforum.service.CharacteristicPolicyValues;
@@ -95,7 +95,7 @@ class ProductSpecificationPolicyCarrierTest {
 	@MethodSource("specifications")
 	void resolvesAtCatalogScope(String description, ProductSpecification specification, List<String> expectedUids,
 			List<String> expectedUnreadableLocations) {
-		ResolvedPolicies resolved = CARRIER.resolve(specification, PolicyScope.CATALOG);
+		ResolvedPolicies resolved = CARRIER.resolve(specification, PolicyAction.READ, true);
 
 		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()), description);
 		assertEquals(expectedUnreadableLocations,

@@ -35,7 +35,7 @@ class RecordingAuditPublisher extends AccessAuditPublisher {
 	/** {@code record} with its timestamp cleared, so records of two runs compare equal. */
 	static AccessAuditRecord.Decision untimed(AccessAuditRecord.Decision record) {
 		return new AccessAuditRecord.Decision(Instant.EPOCH, record.permitted(), record.reason(), record.detail(),
-				record.policyUid(), record.scope(), record.resourceType(), record.resourceId(), record.subject(),
+				record.policyUid(), record.action(), record.resourceType(), record.resourceId(), record.subject(),
 				record.method(), record.path(), record.requestId(), record.writtenType(), record.writtenId());
 	}
 }

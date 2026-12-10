@@ -27,10 +27,10 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
- * Has the PDP decide, at scope {@code contract.negotiation} and action {@code use}, whether the current request may
+ * Has the PDP decide, at action {@code use}, whether the current request may
  * create or patch an order or quote referencing the given entities: their contract policies against the order or quote.
- * Entities are read through the {@code catalog} gate, so one the caller may not read is skipped like an unknown id
- * instead of confirming its existence with a {@code 403}; a catalog decision the PDP fails answers {@code 503}, as the
+ * Entities are read through the {@code read} gate, so one the caller may not read is skipped like an unknown id
+ * instead of confirming its existence with a {@code 403}; a read decision the PDP fails answers {@code 503}, as the
  * contract decision would. A contract policy that is not provably subject-only is
  * denied without asking the PDP, even under {@code fail-open}.
  */
@@ -77,7 +77,7 @@ public class ContractPolicyCheck {
 	/**
 	 * Completes empty when every id's contract policies permit the write, else errors with
 	 * {@link ContractPolicyDeniedException} or {@link PolicyDecisionPointUnavailableException}, the latter also when the
-	 * {@code catalog} decision fails. Ids not stored as {@code entityClass}, or denied to the caller at {@code catalog},
+	 * {@code read} decision fails. Ids not stored as {@code entityClass}, or denied to the caller at {@code read},
 	 * are skipped. Callers reference-validate every id first, and a governed id is validated as local under any href,
 	 * so no skipped id is written (AP-9). Call on the request thread: without a request it reads unfiltered and decides
 	 * as anonymous.
@@ -93,7 +93,7 @@ public class ContractPolicyCheck {
 			log.warn(NO_REQUEST, resourceType, resourceId);
 		}
 		Subject subject = request.flatMap(SubjectResolutionFilter::subjectOf).orElse(Subject.ANONYMOUS);
-		// reference validation of the same request has usually cached the catalog decision; a miss costs a PDP call.
+		// reference validation of the same request has usually cached the read decision; a miss costs a PDP call.
 		// A failing one answers 503 instead of skipping, so a decision expiring between validation and this check
 		// cannot leave the offering unchecked.
 		Function<URI, Mono<T>> read = request.<Function<URI, Mono<T>>>map(
@@ -108,9 +108,9 @@ public class ContractPolicyCheck {
 			return Flux.fromIterable(distinct)
 					.concatMap(id -> read.apply(id)
 							.flatMap(entity -> decider.decideOn(
-									policyResolver.resolve(entity, id, PolicyScope.CONTRACT_NEGOTIATION)
+									policyResolver.resolve(entity, id, PolicyAction.USE)
 											.map(resolved -> subjectSideOnly(resolved, id)),
-									PolicyScope.CONTRACT_NEGOTIATION, PolicyDecider.ACTION_USE, resource, subject))
+									PolicyAction.USE, resource, subject))
 							.doOnNext(decision -> enforce(decision, request.orElse(null), id,
 									PolicyEnforcingEntityRepository.resourceType(id, entityClass), resourceType, resourceId,
 									subject)))
@@ -165,7 +165,7 @@ public class ContractPolicyCheck {
 		// one read for the record and the observe line, so a toggle in between cannot drop both or log both
 		boolean audited = auditPublisher.isEnabled();
 		if (audited) {
-			auditPublisher.publish(AccessAuditRecord.decision(decision, PolicyScope.CONTRACT_NEGOTIATION, offeringType,
+			auditPublisher.publish(AccessAuditRecord.decision(decision, PolicyAction.USE, offeringType,
 					id, subject, request, resourceType, resourceId));
 		}
 		if (decision.permitted()) {
