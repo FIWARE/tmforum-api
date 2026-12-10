@@ -67,7 +67,9 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
    startup while it is on). Carriers always emit legacy policies tagged `LEGACY_VISIBILITY`. The property is
    applied at resolution, per call, so cached `CompositionNode`s do not depend on it.
 6. **Audit:** `AccessAuditRecord.scope` becomes `action` (`read`/`use`). The same field rename applies to the
-   list summary and the logging sink's structured fields. Everything else in the audit is unchanged.
+   list summary and the logging sink's structured fields. Everything else in the audit is unchanged. Log
+   consumers see the change: the key `scope` with `catalog`/`contract.negotiation` becomes the key `action` with
+   `read`/`use`, so a SIEM query or alert on `scope` must be updated on deploy (Step 8's upgrade procedure and AP-11).
 7. **Schema location:** `extension-schemas/tmf-access-policy.json` (draft 2020-12, `accessPolicy: {type: object}`,
    `required` absent). When an entity needs another extension too, its own schema must `allOf` this one. The
    migrator never overwrites a foreign `@schemaLocation`.
@@ -359,8 +361,19 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
     tmf-access-policy.json".
   - Otherwise write the top-level `accessPolicy` with the body verbatim. With `--remove-legacy`, remove the
     `authorizationPolicy` characteristic in the same write; term `accessPolicy` entries always stay.
-- Writes must not fire TMForum events or outbox rows. Use the adapter-level update path the import uses, or add a
-  narrow `PostgresEntityRepository`/NGSI-LD update that skips the outbox. The command is idempotent, so a second
+- Writes must not fire TMForum events or outbox rows. The migrator calls the adapter's `updateDomainEntity`
+  (`PostgresEntityRepository`, `NgsiLdBaseRepository`) directly: neither writes an outbox row or fires an event
+  (events come only from `AbstractApiController`, outbox rows only from `updateWithEvent`). No new write path is
+  needed; `importDomainEntity` is insert-only and is not used.
+- The write is a **partial** domain object of the entity's class carrying only the id, the new top-level
+  `accessPolicy` and, when it was absent, `@schemaLocation`, never the whole entity read back. Both adapters write
+  only the carried attributes (Postgres `DocumentMode.CARRIED_ATTRIBUTES`; the broker PATCHes them, or replaces
+  just those with `replaceOnUpdate`), so an API PATCH landing between the migrator's read and write survives. The
+  remaining window is limited to the attributes the migrator itself writes, which it has just read as absent.
+  Under `--remove-legacy` the partial object also carries the `productSpecCharacteristic`/
+  `specCharacteristic` list without the `authorizationPolicy` entry; that list is written whole, so a
+  concurrent change to it would be lost. The runbook therefore requires a write freeze on specifications for an
+  `--apply --remove-legacy` run (plain `--apply` needs none). The command is idempotent, so a second
   `--apply` run reports zero changes. On `--storage broker` the broker still notifies its own NGSI-LD
   subscriptions (`NgsiLdEventHandler`, `POST /callback`); that cannot be suppressed from the migrator, so the
   runbook states that NGSI-LD subscribers may see the update.
@@ -398,7 +411,8 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   is written under a trusted remote ODRL `@context` resolves as it does in the detector; a body with a non-string or unknown
   `dspace:scope` is flagged `previously-unreadable`) and `MigrateAccessPoliciesIT`
   against broker and postgresql (idempotence, no TMForum event and no outbox row, round trip read through the new
-  carrier).
+  carrier, and a lost-update case: an unrelated attribute changed after the migrator's read, through a test hook
+  between read and write, survives the write).
 - Document the command in `data-migrator/README.md`, and in `RUNBOOK_POSTGRESQL.md` if it is relevant there,
   including the NGSI-LD subscription note.
 
@@ -411,7 +425,8 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   over `offering.category` and its `parentId` chain) from the `use` resolution only, while the order path's `read`
   gate keeps every container rule and fail-closed case in force for orders exactly as before, with
   `subjectSideOnly` limited to `use`-applicable rules, and its consequences; filter-then-collapse; hash keying
-  instead of uid; the audit field; `--remove-legacy` never touching a term's `accessPolicy`, which `fdsc-edc`
+  instead of uid; the audit field (consequence: the logged key `scope` with `catalog`/`contract.negotiation`
+  becomes `action` with `read`/`use`, so audit queries and alerts must follow); `--remove-legacy` never touching a term's `accessPolicy`, which `fdsc-edc`
   reads), and the deliberate absence of a `contractPolicy`
   bridge, including the upgrade window in which orders previously gated only by `contractPolicy` fall back to the
   default decision. Its consequences also list the visibility side (Decision 8): a body without a `read`
@@ -440,9 +455,11 @@ fail-open/closed) stays as it is. This ticket changes the input format only.
   containers included), and review every `previously-unreadable` body. A flagged term `accessPolicy` is also the
   EDC access policy: if adding a `read` rule there is unwanted for `fdsc-edc`, migrate it to the top level, add
   `read` to the top-level copy, and deploy with `legacy-bindings=false` instead (with it on, the term body still
-  applies at `read`). Then deploy with
+  applies at `read`). Update every audit-log query, dashboard or alert that matches the field `scope`: from the
+  deploy on the key is `action` and the values `catalog`/`contract.negotiation` become `read`/`use`. Then deploy with
   `legacy-bindings=true`, author `use` permissions, run
-  `migrate-access-policies --dry-run`, then `--apply`, then set `legacy-bindings=false`.
+  `migrate-access-policies --dry-run`, then `--apply` (with a write freeze on specifications only if
+  `--remove-legacy` is passed), then set `legacy-bindings=false`.
 - Update `AGENTS.md` (the access-policy block) so it reflects the final model.
 - Acceptance: no doc under `doc/access-policies/` describes `dspace:scope` as read by this project, and
   `git grep -n "contract.negotiation\|PolicyScope" -- doc access-policy/src/main` returns only historical mentions
