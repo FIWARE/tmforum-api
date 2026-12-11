@@ -643,8 +643,8 @@ another component reads ([README § Upgrading](./README.md#upgrading-to-one-plai
   specification, so the provider writes it, with the `use` permission, before deploying
   ([upgrade procedure](./README.md#upgrading-to-one-plain-access-policy)). Accepted risk: under the default
   `default-decision: allow`, preventing the window rests on the operator. Two safety nets support it: the dry
-  run exits with code `3` when it reports `contract-policy-dropped`, `governs-orders` or `unorderable`, so a
-  rollout pipeline can stop on it, and `access-policy.default-decision-use: deny` makes an offering without a
+  run exits with code `3` when it reports `contract-policy-dropped`, `governs-orders`, `unorderable` or
+  `refused-at-use`, so a rollout pipeline can stop on it, and `access-policy.default-decision-use: deny` makes an offering without a
   policy unorderable at `use` while leaving `read` at `default-decision`, so the window fails safe instead of
   open.
 * **Visibility changes on deploy (choice 8).** A body without a `read`-applicable permission (an EDC-style term

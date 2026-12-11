@@ -81,6 +81,19 @@ public final class ResourceConstraintDetector {
 	}
 
 	/**
+	 * Whether the {@code use} check refuses {@code policy} as resource-side: only its {@code use}-applicable rules
+	 * count under {@code pdp.matches-action}, else every rule; never throws.
+	 */
+	boolean refusedAtUse(Map<String, Object> policy, boolean matchesAction) {
+		return matchesAction ? constrainsResourceFor(policy, PolicyAction.USE) : constrainsResource(policy);
+	}
+
+	/** {@link #refusedAtUse(Map, boolean)} over {@code vocabulary}, for callers outside the API (the migrator). */
+	public static boolean refusedAtUse(Map<String, Object> policy, boolean matchesAction, Vocabulary vocabulary) {
+		return new ResourceConstraintDetector(vocabulary).refusedAtUse(policy, matchesAction);
+	}
+
+	/**
 	 * The top-level permission, prohibition and obligation rules that can apply to {@code action}: those whose
 	 * {@code action} is absent, not a plain string, or {@code action} in compact, prefixed or expanded form. Under a
 	 * context this cannot read every rule is kept. Throws on a body it cannot walk.

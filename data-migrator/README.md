@@ -120,7 +120,8 @@ It works on one store, so a PostgreSQL-only deployment needs no broker:
 
 - Run the dry run against the live storage **before** deploying the new API version: it only reads, and its flags
   name the entities whose visibility or orderability changes with the deploy. A successful dry run exits `3` when it
-  reports `contract-policy-dropped`, `governs-orders` or `unorderable`, so a rollout pipeline can stop on it; `0`
+  reports `contract-policy-dropped`, `governs-orders`, `unorderable` or `refused-at-use`, so a rollout pipeline can
+  stop on it; `0`
   means no order finding is left, and a failure exits `1` as for every command.
 - For every `ProductOffering`, `ProductSpecification` and `ServiceSpecification` it collects the legacy bodies and
   writes the single distinct one, verbatim, as top-level `accessPolicy`, setting `@schemaLocation` to
@@ -142,8 +143,9 @@ It works on one store, so a PostgreSQL-only deployment needs no broker:
 - A PostgreSQL page that fails to map is read again row by row: an unmappable row is reported as an error by its
   offset, and the rest of the type is still covered.
 - `--access-policy-config` is the API's configuration file (YAML or properties); only its
-  `access-policy.resource-constraints.*` keys are read, so the flags expand prefixes and `@context`s exactly as the
-  deployed API does. Without it the default vocabulary applies, and the report's header says so.
+  `access-policy.resource-constraints.*` keys and `access-policy.pdp.matches-action` are read, so the flags expand
+  prefixes and `@context`s, and check orderability, exactly as the deployed API does. Without it the defaults apply
+  (`matches-action: false`), and the report's header says so.
 - Writes go through the storage adapter, so they fire no TMForum event and write no outbox row. On the broker, its
   own NGSI-LD subscriptions are still notified of every write. The command is idempotent: a second `--apply` run
   changes nothing.
@@ -155,6 +157,7 @@ It works on one store, so a PostgreSQL-only deployment needs no broker:
 | `contract-policy-dropped` | a term carries a `contractPolicy`, which is no longer read; its rules no longer gate orders | write the offering's top-level `accessPolicy` by hand before deploying, with a `use` permission for whoever may order it |
 | `governs-orders` | a migrated legacy body now also governs `use` | if the entity should stay orderable, write its top-level `accessPolicy` by hand before deploying (its access rules plus a `use` permission); do not edit the legacy body, which `fdsc-edc` or order activation also reads ([upgrade procedure](../doc/access-policies/README.md#upgrading-to-one-plain-access-policy)) |
 | `unorderable` | an existing top-level `accessPolicy` has no `use`-applicable permission | add a `use` permission to it if the entity should stay orderable |
+| `refused-at-use` | the order and quote check refuses the body without asking the PDP: with `pdp.matches-action: false` (the default) any rule may constrain the resource (a `read` rule's owner clause or `odrl:target` included), with `true` a `use`-applicable rule or a policy-level key does. Raised for an existing top-level `accessPolicy` and for a migrated body | constrain only the caller's attributes on those rules, or set `matches-action: true` if the PDP matches on action ([POLICY_EXAMPLES § Actions](../doc/access-policies/POLICY_EXAMPLES.md#actions-which-permission-is-evaluated-where)) |
 | `hidden-on-deploy` | the body has no `read`-applicable permission (on any binding, catalogs and categories included) | add a `read` permission where the entity should stay visible; for a `use`-only body this matters only under exact action matching at the PDP |
 | `previously-unreadable` | the previous release failed closed on this body; it is now sent to the PDP whole | review it: it may permit now |
 | `previously-ignored-rules` | the previous release could read the body but dropped some rules at `read` (unscoped, or scoped other than `catalog`); they now reach the PDP at `read` | review them: they may narrow or widen visibility |

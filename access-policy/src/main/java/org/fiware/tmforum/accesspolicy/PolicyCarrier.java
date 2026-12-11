@@ -6,7 +6,7 @@ import java.util.Set;
 
 /**
  * Finds the ODRL policies an entity type carries. Implementations only walk their domain object; action filtering,
- * uid keying and malformed handling live in {@link #resolve}, which implementations do not override.
+ * digest keying and malformed handling live in {@link #resolve}, which implementations do not override.
  */
 public interface PolicyCarrier<T> {
 

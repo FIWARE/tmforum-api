@@ -78,6 +78,13 @@ class MigrateAccessPoliciesCommandTest {
 	private static final Map<String, Object> USE_POLICY = Map.of("permission", List.of(Map.of("action", "odrl:use")));
 	private static final Map<String, Object> READ_AND_USE_POLICY = Map.of("permission",
 			List.of(Map.of("action", "odrl:read"), Map.of("action", "odrl:use")));
+	// UC-7: the read rule checks the forwarded entity's owner, which at use is the caller-written order
+	private static final Map<String, Object> OWNER_CLAUSE_READ_POLICY = Map.of("permission", List.of(
+			Map.of("action", "odrl:read", "constraint", List.of(Map.of(
+					"leftOperand", "tmf:relatedParty", "operator", "odrl:eq", "rightOperand", "urn:party:provider"))),
+			Map.of("action", "odrl:use")));
+	private static final Map<String, Object> TARGETED_USE_POLICY = Map.of("permission", List.of(
+			Map.of("action", "odrl:read"), Map.of("action", "odrl:use", "target", "urn:asset:one")));
 
 	private final FakeStore store = new FakeStore();
 	private MigrationContexts contexts;
@@ -234,6 +241,50 @@ class MigrateAccessPoliciesCommandTest {
 		List<Entry> dropped = report.entries(Outcome.CONTRACT_POLICY_DROPPED);
 		assertEquals(1, dropped.size(), printed(report));
 		assertEquals("productOfferingTerm[0].contractPolicy", dropped.getFirst().location());
+	}
+
+	private record RefusedCase(String name, Map<String, Object> body, boolean refusedByDefault,
+			boolean refusedWhenMatchingAction) {
+		@Override
+		public String toString() {
+			return name;
+		}
+	}
+
+	static Stream<RefusedCase> refusedCases() {
+		return Stream.of(
+				new RefusedCase("subject-only rules", READ_AND_USE_POLICY, false, false),
+				new RefusedCase("owner clause on the read rule", OWNER_CLAUSE_READ_POLICY, true, false),
+				new RefusedCase("target on the use rule", TARGETED_USE_POLICY, true, true));
+	}
+
+	// the order check reads every rule unless the PDP is known to match on action, see ContractPolicyCheck
+	@ParameterizedTest
+	@MethodSource("refusedCases")
+	void flagsATopLevelPolicyTheOrderCheckRefuses(RefusedCase refusedCase) {
+		store.add(withTop(new ProductOffering(OFFERING_ID), refusedCase.body()));
+
+		MigrateAccessPoliciesReport byDefault = run(false, false, Vocabulary.DEFAULTS, false);
+		MigrateAccessPoliciesReport matchingAction = run(false, false, Vocabulary.DEFAULTS, true);
+
+		assertEquals(refusedCase.refusedByDefault() ? 1 : 0, byDefault.entries(Outcome.REFUSED_AT_USE).size(),
+				printed(byDefault));
+		assertEquals(refusedCase.refusedWhenMatchingAction() ? 1 : 0,
+				matchingAction.entries(Outcome.REFUSED_AT_USE).size(), printed(matchingAction));
+		assertEquals(refusedCase.refusedByDefault(), byDefault.hasOrderFindings(), printed(byDefault));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void flagsAMigratedBodyTheOrderCheckRefuses(boolean matchesAction) {
+		store.add(offering(term(OWNER_CLAUSE_READ_POLICY)));
+
+		MigrateAccessPoliciesReport report = run(false, false, Vocabulary.DEFAULTS, matchesAction);
+
+		assertEquals(1, report.entries(Outcome.MIGRATED).size(), printed(report));
+		List<Entry> refused = report.entries(Outcome.REFUSED_AT_USE);
+		assertEquals(matchesAction ? 0 : 1, refused.size(), printed(report));
+		refused.forEach(entry -> assertEquals(ACCESS_POLICY, entry.location(), printed(report)));
 	}
 
 	@Test
@@ -478,11 +529,13 @@ class MigrateAccessPoliciesCommandTest {
 		Path config = directory.resolve("application.properties");
 		Files.writeString(config, """
 				access-policy.enabled=true
+				access-policy.pdp.url=http://pdp
+				access-policy.pdp.matches-action=true
 				access-policy.resource-constraints.prefixes.ex=http://www.w3.org/ns/odrl/2/
 				""");
 
-		assertEquals(Map.of("access-policy.resource-constraints.prefixes.ex", "http://www.w3.org/ns/odrl/2/"),
-				ResourceConstraintsConfig.read(config));
+		assertEquals(Map.of("access-policy.resource-constraints.prefixes.ex", "http://www.w3.org/ns/odrl/2/",
+				"access-policy.pdp.matches-action", "true"), ResourceConstraintsConfig.read(config));
 	}
 
 	private MigrateAccessPoliciesReport run(boolean apply, boolean removeLegacy) {
@@ -490,7 +543,12 @@ class MigrateAccessPoliciesCommandTest {
 	}
 
 	private MigrateAccessPoliciesReport run(boolean apply, boolean removeLegacy, Vocabulary vocabulary) {
-		return new MigrateAccessPoliciesCommand(store, REGISTRY, OBJECT_MAPPER, vocabulary,
+		return run(apply, removeLegacy, vocabulary, false);
+	}
+
+	private MigrateAccessPoliciesReport run(boolean apply, boolean removeLegacy, Vocabulary vocabulary,
+			boolean matchesAction) {
+		return new MigrateAccessPoliciesCommand(store, REGISTRY, OBJECT_MAPPER, vocabulary, matchesAction,
 				new MigrateAccessPoliciesCommand.Options(apply, removeLegacy, SCHEMA, PAGE_SIZE)).run(List.of());
 	}
 

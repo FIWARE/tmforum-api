@@ -116,6 +116,12 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	private static final Duration AUDIT_TIMEOUT = Duration.ofSeconds(10);
 	private static final Duration AUDIT_POLL_INTERVAL = Duration.ofMillis(50);
 	private static final String ODRL_UID = "odrl:uid";
+	private static final String CONSTRAINT = "constraint";
+	private static final String LEFT_OPERAND = "leftOperand";
+	private static final String OPERATOR = "operator";
+	private static final String RIGHT_OPERAND = "rightOperand";
+	private static final String EQ = "eq";
+	private static final String OWNER_OPERAND = "tmf:relatedParty";
 	private static final String IDENTITY = "did:web:a.example.org";
 	private static final String TOKEN = AccessPolicyTestEnvironment.token(IDENTITY);
 	private static final String STUB_DENY_REASON = "stub: denied by the IT";
@@ -198,6 +204,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	@AfterEach
 	public void deleteOfferings() {
 		properties.setLegacyBindings(AccessPolicyProperties.DEFAULT_LEGACY_BINDINGS);
+		properties.getPdp().setMatchesAction(true);
 		properties.getAudit().setEnabled(false);
 		testEntityCleaner.deleteAll(String.join(",", ProductOffering.TYPE_PRODUCT_OFFERING, Category.TYPE_CATEGORY,
 				Catalog.TYPE_CATALOG));
@@ -497,6 +504,49 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		}
 		assertTrue(audited.stream().noneMatch(line -> line.contains(AccessAuditReason.POLICY_UNREADABLE.name())),
 				"No decision may be audited as unreadable: " + audited);
+	}
+
+	static Stream<Arguments> resourceSideReadRules() {
+		return Stream.of(ResourceSideReadRule.values()).flatMap(rule -> Stream.of(
+				Arguments.of(rule, false, HttpStatus.FORBIDDEN),
+				Arguments.of(rule, true, HttpStatus.CREATED)));
+	}
+
+	/**
+	 * With the default {@code pdp.matches-action: false}, a {@code read} rule that may constrain the resource refuses
+	 * the order fail-closed: at use the resource is the caller-written order, which a PDP ignoring action would check.
+	 */
+	@ParameterizedTest(name = "{0}, matches-action: {1} -> {2}")
+	@MethodSource("resourceSideReadRules")
+	public void aResourceSideReadRuleRefusesTheOrderUnlessThePdpMatchesAction(ResourceSideReadRule rule,
+			boolean matchesAction, HttpStatus expected) {
+		pdp().permit(DSPACE_POLICY_UID, IDENTITY);
+		String offeringId = storeOffering(offering -> withTopLevelPolicy(offering, rule.policy()));
+		properties.getPdp().setMatchesAction(matchesAction);
+		int ordersBefore = orderCount();
+
+		HttpResponse<String> response = postOrder(orderReferencing(offeringId));
+
+		assertEquals(expected, response.getStatus(), response.body());
+		assertEquals(ordersBefore + (matchesAction ? 1 : 0), orderCount(),
+				"Only an order the use check lets through may be written.");
+	}
+
+	/** A read rule the use check may see as resource-side; both bodies carry an unconstrained use permission. */
+	enum ResourceSideReadRule {
+		DSPACE_SCOPE_TARGET_REFINEMENT,
+		UC7_OWNER_CLAUSE;
+
+		ObjectNode policy() {
+			ObjectNode policy = ((ObjectNode) fixture(DSPACE_POLICY_FIXTURE)).deepCopy();
+			if (this == UC7_OWNER_CLAUSE) {
+				ObjectNode ownerClause = JsonNodeFactory.instance.objectNode();
+				ownerClause.put(LEFT_OPERAND, OWNER_OPERAND).put(OPERATOR, EQ).put(RIGHT_OPERAND, IDENTITY);
+				((ArrayNode) policy.get(PERMISSION)).set(0, JsonNodeFactory.instance.objectNode()
+						.put(ACTION, READ_ACTION).set(CONSTRAINT, ownerClause));
+			}
+			return policy;
+		}
 	}
 
 	static Stream<Arguments> containersWithoutAUsePermission() {

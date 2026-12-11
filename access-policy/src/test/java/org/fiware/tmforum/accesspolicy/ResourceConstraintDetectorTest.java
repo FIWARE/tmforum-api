@@ -257,6 +257,25 @@ class ResourceConstraintDetectorTest {
 		assertEquals(expected, DETECTOR.constrainsResourceFor(parse(policy), action));
 	}
 
+	private static Stream<Arguments> refusedAtUse() {
+		String readOwner = rule("\"read\"", OWNER_CLAUSE);
+		String useSubject = rule("\"use\"", SUBJECT_CONSTRAINT);
+		return Stream.of(
+				Arguments.of("subject-only rules", rules(useSubject), false, false),
+				Arguments.of("read owner clause", rules(readOwner, useSubject), true, false),
+				Arguments.of("use owner clause", rules(rule("\"use\"", OWNER_CLAUSE)), true, true));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("refusedAtUse")
+	void refusesAtUseByTheConfiguredActionMatching(String description, String policy, boolean refusedByDefault,
+			boolean refusedWhenMatchingAction) {
+		assertEquals(refusedByDefault, ResourceConstraintDetector.refusedAtUse(parse(policy), false,
+				ResourceConstraintDetector.Vocabulary.DEFAULTS));
+		assertEquals(refusedWhenMatchingAction, ResourceConstraintDetector.refusedAtUse(parse(policy), true,
+				ResourceConstraintDetector.Vocabulary.DEFAULTS));
+	}
+
 	private static Stream<Arguments> applicableRuleCounts() {
 		return Stream.of(
 				Arguments.of("read and use", rules(rule("\"read\"", SUBJECT_CONSTRAINT),

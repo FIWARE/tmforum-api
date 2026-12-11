@@ -471,6 +471,12 @@ to the top-level `read` permission and its contract policy to the `use` permissi
 connector expects it (with the term's own `@schemaLocation`); `migrate-access-policies --remove-legacy` never
 removes a term's `accessPolicy`.
 
+Do not copy the connector's scoping into the top-level policy. A rule scoped the `fdsc-edc` way, with an
+`odrl:target` (an `AssetCollection` with a `dspace:scope` refinement), constrains the resource. On the `use`
+permission it is refused for every order and quote, whatever `access-policy.pdp.matches-action` says. On the
+`read` permission it is refused too while that switch is off (the default). Write the top-level permissions
+without `target`.
+
 While `legacy-bindings` is on, the term's `accessPolicy` also decides visibility here, whole, at `read`. An
 EDC-style access policy with only `use` permissions then hides the offering under exact action matching. Either
 add a `read` permission to it, or, if that is unwanted for the connector, give the offering a top-level policy

@@ -18,7 +18,7 @@ class MigrateAccessPoliciesReport {
 	private static final String ROW_FORMAT = "%-28s %-30s %-70s %s%n";
 	/** Outcomes after which anyone who can see the entity may order it, or nobody can. */
 	static final Set<Outcome> ORDER_FINDINGS = EnumSet.of(Outcome.CONTRACT_POLICY_DROPPED, Outcome.GOVERNS_ORDERS,
-			Outcome.UNORDERABLE);
+			Outcome.UNORDERABLE, Outcome.REFUSED_AT_USE);
 
 	/** What happened to an entity, or what a dry run found about one of its bodies. */
 	enum Outcome {
@@ -32,6 +32,7 @@ class MigrateAccessPoliciesReport {
 		CONTRACT_POLICY_DROPPED("contract-policy-dropped"),
 		GOVERNS_ORDERS("governs-orders"),
 		UNORDERABLE("unorderable"),
+		REFUSED_AT_USE("refused-at-use"),
 		HIDDEN_ON_DEPLOY("hidden-on-deploy"),
 		PREVIOUSLY_UNREADABLE("previously-unreadable"),
 		PREVIOUSLY_IGNORED_RULES("previously-ignored-rules"),
@@ -118,8 +119,8 @@ class MigrateAccessPoliciesReport {
 		out.printf("  without legacy policy: %d%n", withoutLegacy);
 		counts().forEach((outcome, count) -> out.printf("  %s: %d%n", outcome.label(), count));
 		if (hasOrderFindings()) {
-			out.println("Orders change for the entities flagged contract-policy-dropped, governs-orders or unorderable: "
-					+ "review them before deploying.");
+			out.println("Orders change for the entities flagged contract-policy-dropped, governs-orders, unorderable "
+					+ "or refused-at-use: review them before deploying.");
 		}
 		out.println(succeeded() ? "Access policy migration succeeded." : "Access policy migration FAILED.");
 		out.flush();

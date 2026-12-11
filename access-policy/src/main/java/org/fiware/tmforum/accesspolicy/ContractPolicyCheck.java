@@ -152,10 +152,7 @@ public class ContractPolicyCheck {
 		List<UnreadablePolicy> refused = new ArrayList<>();
 		resolved.policies().forEach((digest, policy) -> {
 			// without a PDP known to match on action, a read rule could be satisfied by the caller-written resource
-			boolean resourceSide = properties.getPdp().isMatchesAction()
-					? detector.constrainsResourceFor(policy.body(), PolicyAction.USE)
-					: detector.constrainsResource(policy.body());
-			if (resourceSide) {
+			if (detector.refusedAtUse(policy.body(), properties.getPdp().isMatchesAction())) {
 				log.warn(RESOURCE_SIDE_POLICY, policy.label(), id);
 				refused.add(new UnreadablePolicy(id.toString(), policy.label(), RESOURCE_SIDE_REASON, true));
 			} else {

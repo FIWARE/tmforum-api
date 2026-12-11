@@ -207,6 +207,9 @@ class AccessPolicyPropertiesTest {
 						Decision.DENY),
 				Arguments.of("pdp.matches-action", "true",
 						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().isMatchesAction(), true),
+				Arguments.of("pdp.request-scopes.use", "contract.negotiation",
+						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().getRequestScopes(),
+						Map.of("use", "contract.negotiation")),
 				Arguments.of("legacy-bindings", "TRUE",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isLegacyBindings, true),
 				Arguments.of("audit.enabled", "true",
@@ -292,7 +295,10 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("resource-constraints.subject-side-namespaces"),
 						List.of(CLAIMS_NAMESPACE, "claims#")), "resource-constraints.subject-side-namespaces"),
 				Arguments.of(Map.of(key("resource-constraints.trusted-remote-contexts"), "/context.jsonld"),
-						"resource-constraints.trusted-remote-contexts")));
+						"resource-constraints.trusted-remote-contexts"),
+				Arguments.of(Map.of(key("pdp.request-scopes.reed"), "catalog"), "pdp.request-scopes.reed"),
+				Arguments.of(Map.of(key("pdp.request-scopes.negotiate"), "contract.negotiation"),
+						"pdp.request-scopes.negotiate")));
 	}
 
 	@DisplayName("A value that does not convert, or a refill bound below 1, fails the startup instead of falling back to the default.")

@@ -136,10 +136,13 @@ governs `read` and `use`. The migrator's dry run names every entity affected. Th
    and `@context`s expand as the deployed API will:
    `migrate-access-policies --storage <broker|postgresql> --dry-run --schema-location <the hosted schema>
    --access-policy-config <the API's file>`. It exits `3` while it reports `contract-policy-dropped`,
-   `governs-orders` or `unorderable`, so a rollout pipeline can stop on it.
+   `governs-orders`, `unorderable` or `refused-at-use`, so a rollout pipeline can stop on it.
 2. Act on its flags:
    * `unorderable`: add a `use` permission to the existing top-level `accessPolicy` if the entity should stay
      orderable.
+   * `refused-at-use`: the order check refuses the body without asking the PDP, because a rule may constrain the
+     resource (with `pdp.matches-action: false`, a `read` rule's owner clause or `odrl:target` counts too). Drop
+     that constraint, or set `matches-action: true` if the PDP matches on action.
    * The edits for `governs-orders` and `contract-policy-dropped` below are made now, **before deploying**. The
      previous release does not read a top-level `accessPolicy` on an offering or specification, so a policy
      written now takes effect when the new release starts and not before. Written after the deploy, it leaves a

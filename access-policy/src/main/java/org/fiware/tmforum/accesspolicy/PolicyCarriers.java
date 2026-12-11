@@ -305,7 +305,7 @@ public class PolicyCarriers {
 
 	/**
 	 * One entity's raw policies for every action, the ones that failed before any could be read, and its direct
-	 * composition. {@code carried} may hold nulls, which scoped resolution reports as unreadable.
+	 * composition. {@code carried} may hold nulls, which {@code PolicyResolution} reports as unreadable.
 	 */
 	record View(List<CarriedPolicy> carried, List<UnreadablePolicy> unreadable, List<ComposedReference> composedOf) {
 

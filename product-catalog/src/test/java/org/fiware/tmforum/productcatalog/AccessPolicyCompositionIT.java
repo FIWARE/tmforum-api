@@ -217,7 +217,7 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 		assertTrue(errors.isEmpty(), "A shared uid is no error: " + errors);
 	}
 
-	/** Plan step 6: an equal body reached over two paths (offering and service specification) is decided once. */
+	/** An equal body reached over two paths (offering and service specification) is decided once. */
 	@ParameterizedTest(name = "permitted: {0}")
 	@ValueSource(booleans = {true, false})
 	public void equalBodiesOnTwoPathsMakeOnePdpCall(boolean permitted) throws Exception {

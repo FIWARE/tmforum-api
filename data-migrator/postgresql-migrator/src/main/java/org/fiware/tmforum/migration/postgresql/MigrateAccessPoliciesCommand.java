@@ -52,6 +52,10 @@ class MigrateAccessPoliciesCommand {
 	static final String GOVERNS_ORDERS = "now governs orders: if it should stay orderable, write its top-level "
 			+ "accessPolicy by hand before deploying (its access rules plus a `use` permission); do not edit the legacy body";
 	static final String UNORDERABLE = "no `use`-applicable permission: the entity becomes unorderable once deployed";
+	static final String REFUSED_AT_USE = "the order and quote check refuses it fail-closed once deployed: %s may "
+			+ "constrain the caller-written order or quote; constrain only the caller's attributes there";
+	static final String ANY_RULE = "a rule (any action, since pdp.matches-action is false)";
+	static final String USE_RULE = "a `use`-applicable rule or a policy-level key";
 	static final String HIDDEN_ON_DEPLOY =
 			"no `read`-applicable permission: add a `read` permission where the body should keep the entity visible";
 	static final String EXACT_MATCHING_QUALIFIER = " (only under exact action matching; a PDP applying ODRL's "
@@ -92,14 +96,16 @@ class MigrateAccessPoliciesCommand {
 	private final AccessPolicyStore store;
 	private final EntityTypeRegistry registry;
 	private final Vocabulary vocabulary;
+	private final boolean matchesAction;
 	private final Options options;
 	private final List<Governed> governed;
 
 	MigrateAccessPoliciesCommand(AccessPolicyStore store, EntityTypeRegistry registry, ObjectMapper objectMapper,
-			Vocabulary vocabulary, Options options) {
+			Vocabulary vocabulary, boolean matchesAction, Options options) {
 		this.store = store;
 		this.registry = registry;
 		this.vocabulary = vocabulary;
+		this.matchesAction = matchesAction;
 		this.options = options;
 		// the carriers' bean gate is access-policy.enabled, which stays off here; they read the same bindings as the API
 		this.governed = List.of(
@@ -223,6 +229,7 @@ class MigrateAccessPoliciesCommand {
 				? "moved to accessPolicy, authorizationPolicy characteristic removed"
 				: "moved to accessPolicy"));
 		report.add(new Entry(type, id, Outcome.GOVERNS_ORDERS, PolicyValues.ACCESS_POLICY, GOVERNS_ORDERS));
+		flagRefusedAtUse(type, id, PolicyValues.ACCESS_POLICY, (Map<?, ?>) body.value(), report);
 	}
 
 	// an earlier run without --remove-legacy migrated it; with the flag, only the characteristic goes now
@@ -288,6 +295,17 @@ class MigrateAccessPoliciesCommand {
 			}
 		} catch (RuntimeException e) {
 			report.add(new Entry(type, id, Outcome.NOT_ANALYSED, policy.location(), message(e)));
+		}
+		flagRefusedAtUse(type, id, policy.location(), body, report);
+	}
+
+	// the same check ContractPolicyCheck runs, so the flag follows the deployed pdp.matches-action
+	@SuppressWarnings("unchecked")
+	private void flagRefusedAtUse(String type, String id, String location, Map<?, ?> body,
+			MigrateAccessPoliciesReport report) {
+		if (ResourceConstraintDetector.refusedAtUse((Map<String, Object>) body, matchesAction, vocabulary)) {
+			report.add(new Entry(type, id, Outcome.REFUSED_AT_USE, location,
+					REFUSED_AT_USE.formatted(matchesAction ? USE_RULE : ANY_RULE)));
 		}
 	}
 

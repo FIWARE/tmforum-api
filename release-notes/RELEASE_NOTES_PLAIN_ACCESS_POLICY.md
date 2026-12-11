@@ -32,6 +32,11 @@ Design: [DECISIONS.md AP-11](../doc/access-policies/DECISIONS.md#ap-11--one-plai
   list summary and the logging sink's structured fields.
 * A body without a `read`-applicable permission hides its entity under the PDP's default deny, legacy bindings
   included; a body the previous release refused as unreadable is now forwarded and may permit.
+* With the default `access-policy.pdp.matches-action: false`, an order or quote is refused, without asking the
+  PDP, for a policy any of whose rules may constrain the resource, `read` rules included. A UC-7 owner clause or
+  an `odrl:target` (e.g. a `dspace:scope` refinement) on the `read` rule therefore makes the offering
+  unorderable. Set the switch to `true` only for a PDP that matches on action. `migrate-access-policies` flags
+  such bodies as `refused-at-use`.
 * The `403` texts of an order or quote say "may not be ordered" and name the access policy's label instead of
   "may not be contracted" and the contract policy's uid.
 * Every deployment must serve `tmf-access-policy.json` (or a schema that `allOf`s it) at a URL the API reaches;

@@ -20,6 +20,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Fails the startup on a removed access-policy key, on a refill bound below 1, on a value that does not convert, since
@@ -51,6 +52,9 @@ public class AccessPolicyConfigurationGuard {
 			+ "storage's unfiltered total and links to its last page, which tells any caller how many entities it "
 			+ "may not see. Use exact or omit unless that count is not confidential.";
 	private static final String LEGACY_BINDINGS_KEY = AccessPolicyProperties.PREFIX + ".legacy-bindings";
+	private static final String REQUEST_SCOPES_KEY = AccessPolicyProperties.PREFIX + ".pdp.request-scopes";
+	private static final Set<String> ACTION_VALUES = Arrays.stream(PolicyAction.values()).map(PolicyAction::value)
+			.collect(Collectors.toUnmodifiableSet());
 	private static final String LEGACY_BINDINGS_LOG = LEGACY_BINDINGS_KEY + " is on (deprecated): a term's "
 			+ "accessPolicy and an authorizationPolicy characteristic are still read as visibility policies. Move them "
 			+ "into the entity's top-level accessPolicy and set it to false.";
@@ -135,6 +139,7 @@ public class AccessPolicyConfigurationGuard {
 		TYPED_KEYS.forEach((key, type) -> environment.getProperty(key, String.class)
 				.ifPresent(raw -> check(environment, key, raw, type)));
 		checkResourceConstraints(environment);
+		checkRequestScopes(environment);
 		if (enabled.filter(TRUE::equals).isPresent()) {
 			checkJwt(environment);
 			checkPdpEndpoint(environment);
@@ -153,6 +158,16 @@ public class AccessPolicyConfigurationGuard {
 				.ifPresent(prefixes -> prefixes.forEach((prefix, iri) -> checkIri(PREFIXES_KEY + "." + prefix, iri)));
 		IRI_LIST_KEYS.forEach(key -> environment.getProperty(key, Argument.listOf(String.class))
 				.ifPresent(iris -> iris.forEach(iri -> checkIri(key, iri))));
+	}
+
+	// a misspelt action is never looked up, so that action would silently go to the PDP without its scope
+	private static void checkRequestScopes(Environment environment) {
+		environment.getProperty(REQUEST_SCOPES_KEY, Argument.mapOf(String.class, String.class))
+				.ifPresent(scopes -> scopes.keySet().stream().filter(action -> !ACTION_VALUES.contains(action))
+						.findFirst().ifPresent(action -> {
+							throw invalid(REQUEST_SCOPES_KEY + "." + action, action,
+									"is not an action, must be one of " + ACTION_VALUES);
+						}));
 	}
 
 	private static void checkIri(String key, String iri) {
