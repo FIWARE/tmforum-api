@@ -27,8 +27,8 @@
 **Goals**
 
 * A policy carried by a TMForum entity governs every access to that entity, whoever is calling.
-* Two separable layers: **visibility** (may the subject see it at all) and **contractability** (may
-  the subject order it).
+* Two separable layers: **visibility** (may the subject see it at all, action `read`) and
+  **contractability** (may the subject order it, action `use`).
 * Constraints may reference the calling subject's verified credential claims — which is what makes
   "participants established in DE, AT or CH" expressible.
 * Pagination stays TMF630-correct: `X-Result-Count`, `X-Total-Count`, the `Link` relations and the
@@ -122,86 +122,108 @@ is injected directly as it is today.
 
 | Entity | Module | Governed by |
 |---|---|---|
-| `ProductOffering` | `product-catalog` | its own `productOfferingTerm` policies, plus those of its `ProductSpecification` and that spec's `ServiceSpecification`s |
-| `ProductSpecification`, `ServiceSpecification` | `product-catalog`, `service-catalog` | their own `authorizationPolicy` characteristics |
-| `Catalog`, `Category` | `product-catalog` (carriers in `product-shared-models`) | their own top-level `accessPolicy` extension; a category also inherits from its parent categories and every catalog listing it |
+| `ProductOffering` | `product-catalog` | its own top-level `accessPolicy`, plus those of its `ProductSpecification` and that spec's `ServiceSpecification`s; at `read` also those of its categories and catalogs |
+| `ProductSpecification`, `ServiceSpecification` | `product-catalog`, `service-catalog` | their own top-level `accessPolicy` |
+| `Catalog`, `Category` | `product-catalog` (carriers in `product-shared-models`) | their own top-level `accessPolicy`; at `read` a category also inherits from its parent categories and every catalog listing it |
 | `ProductOrder`, `Quote`, `Agreement`, `Product` | ordering, quote, agreement, inventory | party scoping, not offering policies — see [Open questions](#open-questions) |
 
 Every other entity type is ungoverned: the decorator short-circuits on type before anything else, so
 `party-catalog`, `usage-management` and the rest cost nothing.
 
-**Actions.** `read`, `create`, `update`, `delete`, `order`. The first four map from the HTTP method;
-`order` is a `ProductOrder` or `Quote` referencing an offering.
-For now `update` and `delete` are enforced as the `read` decision at scope `catalog`: the controller
-reads the entity through the decorated port before writing it, and a denial answers `404`
-([AP-8](./DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it)).
+**Actions.** A decision is asked for one `PolicyAction`, sent to the PDP as the ODRL action:
 
-**Scopes.** The evaluation point, passed to the PDP so one policy can carry rules for several:
-
-| Scope | Asked when | Denial means |
+| Action | Asked when | Denial means |
 |---|---|---|
-| `catalog` | reading a governed entity | omitted from the list; a direct `GET /{id}` answers `404` |
-| `contract.negotiation` | creating or patching a `ProductOrder` or `Quote` | `403`, naming the offering |
+| `read` | reading a governed entity | omitted from the list; a direct `GET /{id}` answers `404` |
+| `use` | creating or patching a `ProductOrder` or `Quote` that references an offering | `403`, naming the offering |
 
-These are the scope names the Dataspace Protocol side already uses, deliberately: a policy written
-once is evaluated the same way on both paths, and nothing here re-implements evaluation.
-The PDP additionally receives `protocol: "tmf"`, so a policy that genuinely needs to differentiate
-can, while one that does not — almost all of them — does not have to.
+`update` and `delete` are enforced as the `read` decision: the controller reads the entity through
+the decorated port before writing it, and a denial answers `404`
+([AP-8](./DECISIONS.md#ap-8--a-write-is-gated-by-the-read-before-it)).
+The PDP also receives `protocol: "tmf"`. The policy body is never interpreted here: the action, not
+anything in the body, tells the PDP which evaluation point it answers
+([AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension)).
 
 **Derived visibility**, so a provider does not restate a policy on every related entity, runs
-downwards only: an offering inherits the policies of its categories and of every catalog listing one
-of them, and a category those of its parents and catalogs. A restricted catalog hides its contents
-with no policy on the contents. There is no upward rule: a catalog is visible unless its own policy
-(or, without one, `default-decision`) prevents it, so an empty catalog stays visible
-([AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carry)).
+downwards only and applies at `read`: an offering inherits the policies of its categories and of
+every catalog listing one of them, and a category those of its parents and catalogs. A restricted
+catalog hides its contents with no policy on the contents. There is no upward rule: a catalog is
+visible unless its own policy (or, without one, `default-decision`) prevents it, so an empty catalog
+stays visible ([AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carry)). At `use`
+no container is asked ([Writes: ordering and quoting](#writes-ordering-and-quoting)).
 
 ## Where a provider writes a policy
 
-**1 — on the offering**, in `productOfferingTerm`. This already exists and is already honoured by
-the Dataspace Protocol side. The term needs a `@schemaLocation` that admits both keys, or the API
-rejects it with `400` ([policy round-trip finding](./AP-01_FINDINGS.md#what-a-provider-must-write)):
+**1 — on the entity itself, as a top-level `accessPolicy`.** Every governed type (`ProductOffering`,
+`ProductSpecification`, `ServiceSpecification`, `Catalog`, `Category`) carries at most one, as a
+schema extension: the entity names a `@schemaLocation` that admits `accessPolicy`, and the policy is
+stored in `Entity.additionalProperties`. The schema is
+[`extension-schemas/tmf-access-policy.json`](../../extension-schemas/tmf-access-policy.json)
+(`$id` `https://raw.githubusercontent.com/FIWARE/tmforum-api/main/extension-schemas/tmf-access-policy.json`,
+`accessPolicy` an object, nothing required); an entity that needs another extension too names a
+schema that `allOf`s it. No TMF change is needed, and nothing is registered at the PDP: the carriers
+read it from the entity (`PolicyValues.ownAccessPolicies`, binding `PolicyBinding.ACCESS_POLICY`).
 
 ```json
-"productOfferingTerm": [ { "name": "edc:contractDefinition",
-  "@schemaLocation": "https://raw.githubusercontent.com/wistefan/edc-dsc/ef67c0f64b47e8097f3cb4dc806df5aba95ec089/schemas/contract-definition.json",
-  "accessPolicy":   { … },
-  "contractPolicy": { … } } ]
+{ "id": "urn:ngsi-ld:product-offering:42",
+  "@schemaLocation": "https://raw.githubusercontent.com/FIWARE/tmforum-api/main/extension-schemas/tmf-access-policy.json",
+  "accessPolicy": { "@context": …, "permission": [ { "action": "read", … }, { "action": "use", … } ] } }
 ```
 
-**2 — on a specification**, as an `authorizationPolicy` characteristic whose permission declares
-`dspace:scope: "catalog"`. The scope is the discriminator: a permission *without* one keeps its
-existing meaning elsewhere in the ecosystem (a data-plane policy applied after an order completes)
-and is ignored here. That is what makes the feature additive rather than a migration.
+The body is **opaque**: it is forwarded to the PDP untouched, at `read` and at `use`, and nothing in
+it decides which policies apply. Only `ResourceConstraintDetector` looks inside, to tell whether a
+verdict may depend on the resource ([The PDP contract](#the-pdp-contract),
+[Writes](#writes-ordering-and-quoting)). A `dspace:scope` inside it, as a rule key, a `leftOperand` or in a
+target refinement, is passed on like any other key. One body serves both actions through its rules'
+`action`s ([POLICY_EXAMPLES.md § Actions](./POLICY_EXAMPLES.md#actions-which-permission-is-evaluated-where)). A `contractPolicy`, on a
+term or anywhere else, is not read. On a catalog or category the policy governs the container
+itself and, at `read`, everything inheriting from it (see the composition below and
+[POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#a-catalog-restricted-to-a-named-partner)).
 
-**3 — on a catalog or category**, as a top-level `accessPolicy` extension. TMF620 gives neither a
-characteristic array, so the entity names a `@schemaLocation` that admits `accessPolicy` and the
-policy is stored in `Entity.additionalProperties`. No TMF620 change is needed, and nothing is
-registered at the PDP: `CatalogPolicyCarrier` and `CategoryPolicyCarrier` read it from the entity
-like every other carried policy. A `contractPolicy` there is not read. The policy governs the
-catalog or category itself and everything inheriting from it (see the composition below). See
-[POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#a-catalog-restricted-to-a-named-partner).
+**2 — legacy bindings (deprecated, `read` only).** Two pre-AP-24 places are still read as
+visibility policies, binding `PolicyBinding.LEGACY_VISIBILITY`: an `accessPolicy` on any
+`productOfferingTerm` of an offering (the term needs a `@schemaLocation` admitting it,
+[policy round-trip finding](./AP-01_FINDINGS.md#what-a-provider-must-write)), and the values of an
+`authorizationPolicy` characteristic on a product or service specification. They are consulted at
+`read` only, never at `use`, and not at all with `access-policy.legacy-bindings: false`. The whole
+body counts, so a legacy body without a rule applying to `read` hides its entity under the PDP's
+default deny. `migrate-access-policies` in `data-migrator` moves them to the top level
+([AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension)).
 
-**4 — a deployment default**, for entities no policy resolves for. See
+**3 — a deployment default**, for entities no policy resolves for. See
 [Defaults](#defaults-and-failure-modes).
 
-Policies **union, never override**: the effective policy set of an offering is the union over the
-offering, its specification and that specification's services, its categories, their parent
-categories and every catalog listing one of them, keyed by `odrl:uid`. A category's set is its own,
-its parents' and its catalogs'; a catalog's is its own. Two different policies claiming one uid is
-an error, not a silent pick.
+Policies **union, never override**: at `read` the effective policy set of an offering is the union
+over the offering, its specification and that specification's services, its categories, their
+parent categories and every catalog listing one of them. A category's set is its own, its parents'
+and its catalogs'; a catalog's is its own. At `use` it is the offering's and its non-container
+composition's only (specification and services). Each policy is keyed by its canonical digest
+(`CanonicalJson.policyDigest`): equal bodies collapse into one PDP request, different bodies are
+all kept, and every one of them must permit.
 
 How `PolicyResolver` builds it: each carrier lists the entities its type is composed of through
 `PolicyCarrier#composedOf` (`ComposedReference(id, type)`, direct references only, no storage read):
 an offering its `productSpecification` and its `category` entries, a category its `parentId`.
 The walk reads each governed reference through the `@StorageAdapter` delegate, breadth-first and
 skipping ids it already visited, so cycles and diamonds end, and an entity is first reached at its
-shortest distance: a longer path to it cannot push it, or what lies above it, past the depth limit. It then runs **one**
-`ScopedPolicyResolution.resolve` over the carried policies of every level. That pass collapses equal
-uids (compared as canonical JSON) and turns different bodies under one uid into a `CONFLICTING_UID`
-unreadable, logged at `ERROR`. A composed entity's locations are prefixed `<entity id>#<location>`,
-so the collision names both sources. The root's locations stay unprefixed. A reference deeper than
+shortest distance: a longer path to it cannot push it, or what lies above it, past the depth limit.
+At `use` it skips every reference of a container type (`PolicyCarriers.isContainerType`: `Catalog`,
+`Category`), however it is linked, before reading it or checking its depth, and never asks the
+container index. It then runs **one** `PolicyResolution.resolve` over the carried policies of every
+level, in two passes: first it drops the bindings the action does not consult (`LEGACY_VISIBILITY`
+at `use`, and at every action with `legacy-bindings: false`), then it collapses equal digests. When
+an `ACCESS_POLICY` and a `LEGACY_VISIBILITY` entry share a digest, the `ACCESS_POLICY` entry's
+location and label are kept. The only body-level unreadables are a null entry (`NULL_CARRIED_POLICY`)
+and one that is not a JSON object (`NOT_AN_OBJECT`); the others come from the walk (a carrier or a
+composed read that fails, the container index, the depth limit). A composed entity's locations are prefixed
+`<entity id>#<location>`; the root's stay unprefixed. A reference deeper than
 `MAX_COMPOSITION_DEPTH` (8 along the shortest path; each category parent hop and each container hop
 counts) is not read and becomes an unreadable. Bundles (`bundledProductSpecification`, `bundledProductOffering`) are not walked.
+
+Each kept policy is a `ResolvedPolicy(label, location, body)`. The **label** is the string value of a
+top-level `odrl:uid`, `uid`, `@id` or `http://www.w3.org/ns/odrl/2/uid` key, read literally, else the
+digest. It names the policy in `AccessDecision.policyUid`, the logs, the audit and the `403`, and
+nothing else: neither the cache key nor the collapse looks at it.
 
 See [How inherited policies are found](#how-inherited-policies-are-found).
 
@@ -214,11 +236,12 @@ parent's `Category.subCategory`, and `Catalog.category`. A container carrier dec
 lists (`PolicyCarrier#containedTypes`, static: a category lists offerings and categories, a catalog
 categories) and reports the links its entity holds (`PolicyCarrier#containedLinks`, from the entity
 only). `PolicyCarriers` derives `containerTypes()`, `isContained(type)` and `isContainerId(id)` from
-them. For every visited governed node whose type is contained, the root included, the walk looks its
+them. At `read`, for every visited governed node whose type is contained, the root included, the walk looks its
 id up in the **container index** and visits each container found like a composed node: prefixed
 locations, cached under its own id, one depth level deeper, its own containers looked up in turn.
 The `visited` set dedups a container reached both forwards and through the index. A type no carrier
-contains (e.g. `ProductSpecification`) never loads the index, and one walk fetches it at most once.
+contains (e.g. `ProductSpecification`) never loads the index, one walk fetches it at most once, and a
+walk at `use` never fetches it.
 
 The index (`ContainerIndex(stamp, containersByChild)`, contained id → containers listing it) is
 built by scanning every container type **without a filter**. The obvious reverse query
@@ -271,22 +294,22 @@ names: `ReferenceValidationService` only checks that the target exists, and the 
 ownership check. Who may write a catalog or category, and so list another party's entities, is not
 decided by this project: the access-policy layer only decides reads, and the PDP is never asked about
 a write. Restrict catalog and category writes in front of the API (gateway, identity layer). What such a write can do
-follows from the evaluation: through its `accessPolicy` a container decides over every offering and
-category it lists. A denying policy hides them. A reused `odrl:uid` with another body
-(`CONFLICTING_UID`) makes them unreadable, which hides them. A container can narrow the default
+follows from the evaluation: through its `accessPolicy` a container decides over the visibility of
+every offering and category it lists. A denying policy hides them, and a hidden offering cannot be
+ordered either, since the order path reads it through the `read` gate first. A container can narrow the default
 decision but never widen it: when every policy that applies to an entity came over a link a
-container holds (`ResolvedPolicies.containerHeldOnly`), `default-decision: deny` still denies it
+container holds (`ResolvedPolicies.containerHeldOnly`, computed at `read` only), `default-decision: deny` still denies it
 without asking the PDP, so a permitting container policy cannot expose an offering that carries no
 policy of its own. A link the entity holds itself (an offering's `category`, a category's
 `parentId`, any `composedOf` link of its own) counts as its consent, and the policies reached
-through it replace the default as before. Every catalog or category
+through it replace the default. Every catalog or category
 write also makes every process rebuild the index, and more than `max-container-scan` containers, or
 container writes faster than a scan, make the index unreadable, which denies every contained entity.
 A failed or timed-out index load increments the counter
 `tmforum.access-policy.container-index.failures` (tag `cause`: `failed` or `timeout`) when a
 Micrometer registry is present, so an operator can alert on it.
 Because container writers can cause them, these unreadables are fail-closed: a failed or over-limit
-index, a uid collision that involves an inherited copy, and a depth overrun through a container deny
+index and a depth overrun through a container deny
 even under `fail-open: true` (`UnreadablePolicy.failClosed`), so `fail-open` never lets a container
 write lift a restriction. Every deployment should therefore restrict catalog and category writes at
 the gateway.
@@ -311,18 +334,29 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
   PolicyCarrier.java                   SPI: carriedType(), entityTypes() (the NGSI-LD type segments of its ids;
                                               eviction ignores any other id), id(entity), hasOwnType(entity, id),
                                               carriedPolicies(entity); default composedOf(entity), containedTypes(),
-                                              containedLinks(entity), resolve(entity, scope)
+                                              containedLinks(entity), resolve(entity, action, legacyBindings)
   PolicyCarriers.java                  registry of the carrier beans; isGoverned(type) short-circuits ungoverned
-                                              types, resolve(entity, scope) never throws
-  PolicyScope.java                     enum CATALOG | CONTRACT_NEGOTIATION, the dspace:scope values evaluated here
-  CarriedPolicy.java                   record CarriedPolicy(String location, Object value): one raw policy
-  ResolvedPolicies.java                record ResolvedPolicies(Map<uid, policy> policies, List<UnreadablePolicy>
-                                              unreadable, boolean containerHeldOnly); NONE; isEmpty() only when both are
-                                              empty; containerHeldOnly: no policy came over a link the entity holds
+                                              types, isContainerType(type), resolve(entity, action, legacyBindings)
+                                              never throws
+  PolicyAction.java                    enum READ("read") | USE("use"), the ODRL action a decision is asked for
+  PolicyBinding.java                   enum ACCESS_POLICY (top-level accessPolicy, every action) | LEGACY_VISIBILITY
+                                              (term accessPolicy, authorizationPolicy characteristic; read only)
+  CarriedPolicy.java                   record CarriedPolicy(String location, Object value, PolicyBinding binding):
+                                              one raw policy; binding never null
+  ResolvedPolicy.java                  record ResolvedPolicy(String label, String location, Map body): one policy as
+                                              forwarded; label = top-level odrl:uid/uid/@id/ODRL uid IRI, else digest
+  ResolvedPolicies.java                record ResolvedPolicies(Map<digest, ResolvedPolicy> policies,
+                                              List<UnreadablePolicy> unreadable, boolean containerHeldOnly); NONE;
+                                              isEmpty() only when both are empty; containerHeldOnly: no policy came
+                                              over a link the entity holds
   UnreadablePolicy.java                record UnreadablePolicy(String location, String policyUid, String reason,
                                               boolean failClosed); decision(failOpen), which failClosed
-                                              (container-derived unreadables) ignores
-  ScopedPolicyResolution.java          validation, uid de-duplication and narrowing to the rules at one scope
+                                              (container-derived unreadables, refused use policies) ignores
+  PolicyResolution.java                binding/action filter, then collapse by CanonicalJson.policyDigest; the body
+                                              stays opaque
+  ResourceConstraintDetector.java      whether a policy may depend on the resource: constrainsResource (decision
+                                              key), constrainsResourceFor(policy, action) and applicableRules (contract
+                                              check, data-migrator); nested Vocabulary from resource-constraints.*
   PolicyResolver.java                  composition walk, container index scan, resolveListed, over the *delegate* port
   ComposedReference.java               record ComposedReference(String id, Class<?> type): one composedOf entry
   ContainerIndex.java                  record ContainerIndex(String stamp, Map<contained id, containers>)
@@ -333,7 +367,10 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
   PolicyResourceViews.java             registry of the view beans, same subclass lookup as PolicyCarriers
   PolicyResourceRenderer.java          view + the HTTP codec's JsonMapper -> Map, outside the request's `fields`
   PolicyDecisionPoint.java             @Client-backed, reactive, @Cacheable
+  DecisionCache.java                   one PDP decision per DecisionKey; adds pdp.request-scopes' scope per action
+  DecisionKey.java                     hex SHA-256 over policy digest, action, subject, sent scope (+ resource)
   ValidationRequest.java               the PDP wire model
+  ContractPolicyCheck.java             the use decision of an order or quote write; refuses resource-side use rules
   AccessDecision.java                  record AccessDecision(boolean permitted, String reason, String policyUid,
                                               Source source); Source POLICY | PDP_FAILURE | UNREADABLE_POLICY |
                                               ENTITY_UNRENDERABLE | DEFAULT
@@ -357,6 +394,8 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
                                               DEFAULT_DECISION, 1:1 from AccessDecision.Source
   AccessAuditSink.java                 SPI: write(record), called on the publisher's worker
   LoggingAccessAuditSink.java          default sink: INFO on org.fiware.tmforum.accesspolicy.audit, audit.* key-values
+  AccessPolicyConfigurationGuard.java  fails the boot on removed keys, bad values and non-absolute resource-constraints
+                                              IRIs; WARNs while legacy-bindings is on
   ListAudit.java                       one list's summary counters and its list-detail records; DISABLED is a no-op
   AccessAuditRequestId.java            X-Request-ID, else traceparent trace id, else UUID; once per request
 ```
@@ -443,15 +482,14 @@ is the honest answer — the gap is measured rather than pretended away.
 
 ## The PDP contract
 
-A single reactive call, modelled on the request the Dataspace Protocol side already sends so that
-one policy means one thing:
+A single reactive call per distinct policy:
 
 ```
 POST {access-policy.pdp.url}/validate
 {
-  "policy":    { "…the policy the entity carries, expanded JSON-LD…" },
+  "policy":    { "…the policy body exactly as the entity carries it…" },
   "jsonInput": {
-    "payload": { "scope": "catalog", "protocol": "tmf", "action": "read",
+    "payload": { "protocol": "tmf", "action": "read",
                  "resource": { "type": "product-offering", "id": "urn:ngsi-ld:product-offering:42",
                                "entity": { "…the TMF resource, exactly as GET returns it…" } } },
     "subject": { "identity": "did:web:consumer.example",
@@ -461,6 +499,18 @@ POST {access-policy.pdp.url}/validate
 }
 → 200 { "permitted": true | false, "reason": "…" }
 ```
+
+`action` is `read` or `use`. The payload carries no `scope` unless
+`access-policy.pdp.request-scopes` maps the action to one, for a PAP whose rules are keyed on a
+scope; the map is empty by default and read per call.
+
+**Action matching.** The PDP must answer a request with action `a` only from rules whose action is
+`a` or broader than `a`, never from a narrower one. Exact action matching and ODRL's `includedIn`
+hierarchy (`read` is included in `use`) both satisfy it. The whole body reaches the PDP at `use`,
+`read` rules included, and a `read` rule may constrain the resource, which at `use` is the
+caller-written order or quote; the contract check skips such rules only because of this
+requirement ([Writes: ordering and quoting](#writes-ordering-and-quoting),
+[AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension)).
 
 The project depends on this shape, not on the implementation behind it. The reference PDP is the
 [ODRL-PAP](https://github.com/SEAMWARE/odrl-pap); any service answering the same contract works.
@@ -486,7 +536,7 @@ the token and forwards two things, extracting nothing from either:
   ([Defaults and failure modes](#defaults-and-failure-modes)). The entity is rendered once per `get`,
   and only when it carries a policy.
   `resource.type` is the NGSI-LD type segment of the id (`product-offering`, `catalog`, …).
-  At `contract.negotiation` the resource is not the offering but the order or quote being written
+  At `use` the resource is not the offering but the order or quote being written
   ([Writes: ordering and quoting](#writes-ordering-and-quoting)).
 * **`subject.token`** is the bearer token as presented, and only once it passed validation
   (signature, issuer, audience, expiry against the JWKS). A request without a token, or with a
@@ -509,12 +559,25 @@ If it needs a party of the composed entity, such as admitting a specification's 
 offerings, the PAP resolves it.
 
 **Deduplication is what makes this affordable.** A catalog of N offerings typically carries K
-distinct policy uids with K far below N — a provider writes a handful of policies and reuses them.
-For a policy constraining only on the subject, the answer depends on `(policy uid, subject)` alone,
-so the decorator issues at most one `/validate` per distinct uid per subject, cached across
-requests. A policy that *does* constrain on resource facts opts out of the sharing: when the
-decorator cannot prove a policy subject-only (it is fail-safe, whatever it cannot prove counts), the
-key also covers `type`, `id` and a digest of the canonical entity.
+distinct policy bodies with K far below N — a provider writes a handful of policies and reuses them.
+For a policy constraining only on the subject, the answer depends on `(policy digest, action,
+subject)` alone, so the decorator issues at most one `/validate` per distinct body, action and
+subject, cached across requests. A policy that *does* constrain on resource facts opts out of the
+sharing: when `ResourceConstraintDetector.constrainsResource` cannot prove a policy subject-only
+(it is fail-safe, whatever it cannot prove counts), the key also covers `type`, `id` and a digest of
+the canonical entity.
+
+**The detector's vocabulary is configuration.** Which left operands are subject-side, and how a
+body's compact IRIs expand, comes from `access-policy.resource-constraints.*`
+(`subject-side-operands`, `subject-side-namespaces`, `prefixes`, `trusted-remote-contexts`), read
+once at startup into `ResourceConstraintDetector.Vocabulary`. The defaults are the `DEFAULT_*`
+constants of `AccessPolicyProperties`: the operands `dspace:membershipType`, `dspace:scope` and
+`odrl:spatial` (as full IRIs), the namespace `https://w3id.org/fiware/dsc/vc#`, the prefixes `vc`,
+`dspace`, `odrl`, and the ODRL and DSP remote contexts. A configured value replaces its default
+whole. A remote context outside the trusted set, or an `@vocab`, makes a body opaque, so it counts
+as resource-side. `AccessPolicyConfigurationGuard` fails the boot on an entry that is not an
+absolute http(s) IRI. `data-migrator`'s `migrate-access-policies` reads the same keys
+(`--access-policy-config`), so it expands a body as the running detector does.
 
 ## Pagination
 
@@ -573,7 +636,7 @@ No entry is ever stored for F = 0, since offset 0 always scans from 0.
 **Key.** A hex SHA-256 (`CanonicalJson.digest`) over the subject's identity and credential fingerprint
 (as in the decision key, so anonymous callers share one key), the list kind (`findEntities` or
 `findEntitiesPolymorphic`), the resource types, `ids`, `types`, the `EntityQuery` (filter **and** sort,
-encoded injectively by `QueryKeyEncoding`), the `catalog` scope and the `read` action; the cache key is
+encoded injectively by `QueryKeyEncoding`) and the `read` action; the cache key is
 the digest of that and F. No identity or filter reaches the cache's key space. `STAMP_KEY` holds the
 shared stamp.
 
@@ -740,15 +803,26 @@ The read path needs no controller change. The write path does, and that asymmetr
 `POST` and `PATCH` of `/productOrder` and `/quote` reference an offering by id. The check belongs
 where the reference is already resolved — the create and patch paths of `product-ordering-management`
 and `quote`, which run referential integrity through `ReferenceValidationService`. The module loads
-the referenced offering through the `catalog` gate, evaluates its contract policy at
-`contract.negotiation`, and fails the write with `403` before anything is written. No order in an
-intermediate state is left behind. Reference validation runs first and drops an offering the caller
-may not read ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)), so a
-catalog-hidden offering answers `400` before the contract check, under any href, and catalog is
-evaluated once per (policy, subject) on the way. The check skips an offering its gated read does not
-return, like an unknown one, but a `catalog` decision that gets no verdict answers `503`: skipping it
-would write the order unchecked while the PDP is down. More than `max-contract-offerings` distinct
-offerings in the body answer `400` when the handler is entered, before any reference is read.
+the referenced offering through the `read` gate, decides its policies at action `use`, and fails the
+write with `403` before anything is written. No order in an intermediate state is left behind.
+Reference validation runs first and drops an offering the caller may not read
+([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)), so a hidden offering answers
+`400` before the contract check, under any href, and `read` is decided once per (policy, subject)
+on the way. The check skips an offering its gated read does not return, like an unknown one, but a
+`read` decision that gets no verdict answers `503`: skipping it would write the order unchecked
+while the PDP is down. More than `max-contract-offerings` distinct offerings in the body answer
+`400` when the handler is entered, before any reference is read.
+
+**Which policies count at `use`.** `PolicyResolver.resolve(offering, id, USE)` collects the
+offering's own top-level `accessPolicy` and those of the non-container entities it is composed of
+(its `ProductSpecification` and that spec's `ServiceSpecification`s). Legacy bindings are dropped.
+Containers are left out by type, however they are linked (catalog index, `offering.category`,
+`parentId`), together with their failures, and the container index is never asked. They still act
+on orders through the `read` gate above: a container whose policy hides the offering, an unreadable
+or too-deep category, or a failed index makes the offering unreadable to the caller, so the order
+answers `400` as for an unknown offering, fail-closed cases included. A missing category restricts
+nothing at either action. An offering without a policy at `use` falls back to `default-decision`;
+one with policies is orderable only when every one of them grants `use` at the PDP.
 
 Only `product-ordering-management` and `quote` run the check; no other API module is involved. The
 decision loop is `ContractPolicyCheck` in `access-policy`, which both controllers call after
@@ -756,23 +830,29 @@ decision loop is `ContractPolicyCheck` in `access-policy`, which both controller
 turns a denial into the `403`. The check reads the subject on the request thread; should it ever run
 without a request, it decides as the anonymous subject, so a lost request context never permits more.
 
-* **What the PDP receives.** The policy comes from the offering, the resource does not. At
-  `contract.negotiation` with action `use`, `resource` is the order or quote being written:
+* **What the PDP receives.** The policy comes from the offering, the resource does not. At action
+  `use`, `resource` is the order or quote being written:
   `type` `product-order` or `quote`, `id` the id the create assigned or the patched id, and `entity`
   that order or quote in its TMF format. On `POST` it is the order as `POST` answers it; on `PATCH`
-  it is the patch body, not the merged result. At `catalog`, `resource` is the governed entity itself
+  it is the patch body, not the merged result. At `read`, `resource` is the governed entity itself
   ([The PDP contract](#the-pdp-contract)). An order referencing several offerings sends each
   offering's policies with the same whole order, and nothing tells the policy which item it came
   from.
 * **The resource is caller-supplied.** Every field of that `entity` comes from the request body:
   `relatedParty`, the items, the prices. Reference validation only checks that a referenced entity
-  exists, not that the caller may name it. A `contract.negotiation` policy must therefore decide on
-  the subject alone (`vc:*`, `dspace:membershipType`): a caller can name itself `provider` on its
-  own order, so the owner exemption of `catalog` policies does not carry over. The check enforces
-  this. A contract policy that is not provably subject-only (one with `odrl:target`, a `tmf:*` or
-  other resource operand, an unknown operand or an untrusted remote context, the same test that
-  decides whether a verdict is cached per subject) is denied without a PDP call, also under
-  `fail-open: true`, as `UNREADABLE_POLICY`; a `WARN` names its uid and offering.
+  exists, not that the caller may name it. A `use` rule must therefore constrain subject attributes
+  only: a caller can name itself `provider` on its own order, so the owner exemption of a `read`
+  rule does not carry over. The check enforces this in `ContractPolicyCheck.subjectSideOnly`
+  through `ResourceConstraintDetector.constrainsResourceFor(policy, USE)`. It looks at the
+  policy-level keys (a policy-level `target`, `inheritFrom`, …) and at the `permission`,
+  `prohibition` and `obligation` rules that can apply to `use` (`applicableRules`): those whose
+  `action` is absent, is not a plain string, or names `use` in compact, prefixed or expanded form.
+  A `read` rule with an owner clause or a target refinement therefore does not make the policy
+  unorderable; that relies on the PDP never answering a `use` request from a `read` rule
+  ([Action matching](#the-pdp-contract)). A policy whose applicable part is not provably
+  subject-only (an `odrl:target`, a `tmf:*` or other resource operand, an unknown operand, an
+  untrusted remote context or an `@vocab`) is refused without a PDP call, also under
+  `fail-open: true`, as a fail-closed `UNREADABLE_POLICY`; a `WARN` names its label and offering.
 * **Both offering paths count.** An item references its offering either directly
   (`productOrderItem[].productOffering`, `quoteItem[].productOffering`) or inline on the product
   (`…[].product.productOffering`). Nested `productOrderItem`s and `quoteItem`s are walked. With the
@@ -791,21 +871,22 @@ without a request, it decides as the anonymous subject, so a lost request contex
   `quoteItem`, `productOfferingQualificationItem`, `product.productSpecification`, an existing
   `product.id`) and names no `productOffering` is not checked.
 * **Status mapping.** A policy denial, a fail-closed unreadable policy, the default deny of an
-  offering without contract policies (only under `default-decision: deny`) and an order or quote
+  offering without a policy at `use` (only under `default-decision: deny`) and an order or quote
   that cannot be rendered answer `403`. The message names the offering and tells the consumer what
-  to do next:
+  to do next (`<uid>` is the policy's label):
   * a denying policy: `<offering> may not be contracted: contract policy <uid> denies it. Present a
     credential that this policy accepts, or ask the offering's provider which one it requires.`
-  * a policy the server refuses to evaluate (not subject-only, or unreadable):
+  * a policy the server refuses to evaluate (not subject-only at `use`, or unreadable):
     `<offering> may not be contracted: its contract policy <uid> cannot be evaluated. Contact the
-    offering's provider.` No credential satisfies it; only the provider can fix the policy. A policy
-    without a readable uid: `<offering> may not be contracted: one of its policies cannot be
-    evaluated. Contact the offering's provider.`
+    offering's provider.` No credential satisfies it; only the provider can fix the policy. An
+    unreadable entry without a label (a null or non-object body, a composed entity that cannot be
+    read): `<offering> may not be contracted: one of its policies cannot be evaluated. Contact the
+    offering's provider.`
   * an order or quote that cannot be rendered, a code defect logged at WARN: `<offering> may not be
     contracted: the order or quote could not be checked against its contract policy. Contact the
     operator of this API.`
   * the default deny: `<offering> may not be contracted: no contract policy permits it. Contact the
-    offering's provider.` No caller can contract it until its provider adds a contract policy.
+    offering's provider.` No caller can contract it until its provider adds a policy granting `use`.
 
   The message never carries claims, the token, the PDP reason or the rendered order. A PDP without
   verdict in `enforce`, unless `fail-open`, is `503`.
@@ -823,7 +904,7 @@ without a request, it decides as the anonymous subject, so a lost request contex
   the feature was off is not decided by a later patch, unless that patch changes `relatedParty`.
   The other way round, a provider's patch that changes `relatedParty` (for example adding itself as
   `seller`) or adds an item naming an offering is decided for the provider, and a provider its own
-  contract policy does not permit gets `403`.
+  policy does not grant `use` gets `403`.
 * **The decision is for the caller, not for the named customer.** The PDP decides for the bearer
   token's subject, as on the DSP path, where the consumer negotiates for itself. The `relatedParty`
   of the order or quote is caller-written and is not compared with the subject, so a permitted
@@ -831,16 +912,16 @@ without a request, it decides as the anonymous subject, so a lost request contex
   requiring the customer party to resolve to `subject.identity()`) needs a party-to-identity
   mapping this project does not have; until then, a provider whose fulfilment acts on the customer
   party must not treat that party as contract-checked.
-* **No existence oracle.** The `403` names the offering and the uid of its contract policy, but it is
-  only reachable for an offering the caller can see at `catalog`: reference validation and the check's
+* **No existence oracle.** The `403` names the offering and the label of its policy, but it is
+  only reachable for an offering the caller can see at `read`: reference validation and the check's
   own read both hide any other ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)).
 * **No bypass under an external href.** In `enforce`, a reference whose id names a governed type is
   validated as local under any href, a `references.external-hosts` one included, so an offering the
-  caller cannot see at `catalog` answers the same `400` as an unknown id, and a visible one is
+  caller cannot see at `read` answers the same `400` as an unknown id, and a visible one is
   contract-checked ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)). The cost:
   another deployment's offering, named by its NGSI-LD id under that deployment's href, must exist
   locally and be readable.
-* **No bypass during a PDP outage.** The check's own `catalog` decision does not hide an offering when
+* **No bypass during a PDP outage.** The check's own `read` decision does not hide an offering when
   it fails: the write answers `503` and nothing is written. Reference validation has usually answered
   `400` already; the `503` covers a decision that expires in between.
 
@@ -885,7 +966,7 @@ of fixing it through the API.
 list logs only the drops on the page it returns, so a `WARN` about undecided items means its log is
 incomplete. Nothing is
 dropped, and every would-be drop is logged once at `INFO` (resource type and id, subject identity or
-`anonymous`, decision source, policy uid, reason; never claims, token or entity body). Read the lines
+`anonymous`, decision source, policy label, reason; never claims, token or entity body). Read the lines
 for the infrastructure callers, give them tokens and write the policies that permit them, then switch
 to `enforce`. Each step is independently verifiable.
 
@@ -893,8 +974,8 @@ to `enforce`. Each step is independently verifiable.
 
 | Cache | Key | Invalidation |
 |---|---|---|
-| decision | policy uid + subject identity + credential fingerprint (+ `type`, `id` and an entity digest, only for resource-constrained policies) | `min(token exp, decision-ttl)` |
-| composition walk | composed entity id (one node per entry), plus `CONTAINER_INDEX_KEY` and `CONTAINER_INDEX_STAMP_KEY` | TTL `decision-ttl`; a catalog or category write drops its own node, the container index and its stamp; any other governed write drops its own id only. Evicted at once after a create, update or delete commits, by the API write path (both `EntityEventPublisher`s notify every `EntityChangeListener`, and `CompositionCache` is one) and by a direct `EntityRepository` write through the decorator. That reaches only this process's cache, so it is immediate in `all-in-one` or with one Redis shared by the modules; in the split deployment a `ServiceSpecification` written through `service-catalog` stays stale in product-catalog for up to the TTL. A load overlapping a write this process commits is marked stale and not stored (see "Stale stores"); a load overlapping a write committed in another process (shared Redis, split deployment) can still store the old node after that process's eviction, and that node lives until the TTL |
+| decision (`DecisionKey`) | policy digest + action + subject identity + credential fingerprint (+ the sent `scope`, only when `pdp.request-scopes` maps the action; + `type`, `id` and an entity digest, only for resource-constrained policies); the label is not part of it | `min(token exp, decision-ttl)` |
+| composition walk | composed entity id (one node per entry), plus `CONTAINER_INDEX_KEY` and `CONTAINER_INDEX_STAMP_KEY`, all prefixed `#<KEY_VERSION>#` (`v2`, so a node an older release stored is never bound) | TTL `decision-ttl`; a catalog or category write drops its own node, the container index and its stamp; any other governed write drops its own id only. Evicted at once after a create, update or delete commits, by the API write path (both `EntityEventPublisher`s notify every `EntityChangeListener`, and `CompositionCache` is one) and by a direct `EntityRepository` write through the decorator. That reaches only this process's cache, so it is immediate in `all-in-one` or with one Redis shared by the modules; in the split deployment a `ServiceSpecification` written through `service-catalog` stays stale in product-catalog for up to the TTL. A load overlapping a write this process commits is marked stale and not stored (see "Stale stores"); a load overlapping a write committed in another process (shared Redis, split deployment) can still store the old node after that process's eviction, and that node lives until the TTL |
 | cursor memo (`cursor-memo`) | subject identity + credential fingerprint + query digest (list kind, types, `ids`, filter and sort) + filtered offset; one `STAMP_KEY` | `validUntil` = `min(cursor-memo.ttl, decision-ttl)` after the walk origin `prefixSince`, capped at token `exp`; the recording instance's local generation for its own entries; the shared stamp, renewed by any governed write; the boundary check on resume. In-memory `maximumSize: 10000`; `expire-after-write: cursor-memo.ttl` in both profiles. See *Cursor memo* under [Pagination](#pagination) |
 | JWKS | issuer | standard refresh |
 
@@ -905,6 +986,10 @@ one's decision.
 
 **`CompositionCache`** keeps the nodes and the index in `policy-compositions`:
 
+* A node holds its entity's carried policies with their `PolicyBinding`, for every action, and its
+  forward links. The action and `legacy-bindings` are applied when a walk resolves, per call, so a
+  node serves `read` and `use` alike and does not depend on the setting. A changed node shape bumps
+  `KEY_VERSION`.
 * The index sits under one key, `CONTAINER_INDEX_KEY`, next to a tiny `CONTAINER_INDEX_STAMP_KEY`
   holding its `stamp` (a UUID drawn per load). A process keeps a local copy of the index and reads
   only the stamp per decision; a matching stamp serves the local copy, anything else (no copy, other
@@ -964,7 +1049,7 @@ stop constant rebuilds: past the limit every contained offering and category is 
 |---|---|---|
 | `enabled` | `false` | the feature is opt-in and its beans do not exist when off |
 | `default-decision` | `allow` | an entity no policy governs behaves as it does today; a deployment with no policies makes zero PDP calls |
-| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. A `POST` or `PATCH` of `/productOrder` or `/quote` whose contract check gets no verdict answers `503` the same way, and writes nothing. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, a PDP call without a verdict and an unreadable policy permit, on reads, lists and order or quote writes alike, with two exceptions. The unreadables a catalog or category write can cause still deny (see the failure-mode table). A contract policy that is not subject-only always refuses the order or quote ([Writes: ordering and quoting](#writes-ordering-and-quoting)) |
+| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. A `POST` or `PATCH` of `/productOrder` or `/quote` whose contract check gets no verdict answers `503` the same way, and writes nothing. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, a PDP call without a verdict and an unreadable policy permit, on reads, lists and order or quote writes alike, with two exceptions. The unreadables a catalog or category write can cause still deny (see the failure-mode table). A policy whose `use` rules are not provably subject-only always refuses the order or quote ([Writes: ordering and quoting](#writes-ordering-and-quoting)) |
 | `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls, including the count `total-count: exact` computes on every page, and on an NGSI-LD broker the uncached stored-node reads (one `get` each) of a list. A page that cannot be filled within it answers `400` instead of a short page. Sequential paging resumes through the cursor memo with a fresh `max-scan` past its boundary, but a random deep `offset`, the first deep page after any governed write in the cluster, and a deep page after the entry lifetime are bounded by it, so raise it if clients page deep into large governed collections |
 | `max-concurrent-lists` | `32` | bounds the decided lists in flight across all requests, so list work is at most about this × `max-scan`. One more answers `503` instead of queueing in `enforce`; `observe` returns its page undecided |
 | `max-concurrent-lists-per-subject` | `4` | bounds the decided lists in flight per identity, anonymous callers per client address, so one caller cannot take every slot of `max-concurrent-lists` |
@@ -979,6 +1064,9 @@ stop constant rebuilds: past the limit every contained offering and category is 
 | `total-count` | `exact` | What an enforced list of a governed type reports as its total. `exact`: the permitted count, so `X-Total-Count`, `last` and `206` are correct. To get it, **every page reads and decides the whole match set, up to `max-scan` entities**, so list latency grows with the collection, not with `limit`, and a PDP outage while counting fails the request with `503` (unless `fail-open` is set) even when the page was already full. It reports no total, as `omit` does, when the storage reports none, reports more than `max-scan`, or the collection grows past `max-scan` while it is counted. `omit`: no `X-Total-Count`, no `last`, always `200`, and each page reads only what it needs. Choose it when list latency matters more than a total. `upstream`: the storage's unfiltered total, which leaks the size of the hidden set, so an enabled deployment logs a `WARN` at startup. A page at or past the total answers `206` under `exact` and `upstream`, and `200` under `omit`. See *`X-Total-Count`* above. |
 | `cursor-memo.enabled` | `true` | an enforced, paged list records where the next filtered page begins in storage and resumes there on the next sequential page (see *Cursor memo* under [Pagination](#pagination)). Read per call. `false` rescans every page from storage offset 0, bounded by `max-scan` |
 | `cursor-memo.ttl` | `60s` | the longest age of a memoised prefix, measured from the walk origin `prefixSince` (the last scan from offset 0 the entry rests on), **not** the gap between two pages; capped at `decision-ttl`, so a larger value has no effect. Also the `expire-after-write` of the `cursor-memo` cache, so the shared stamp outlives every entry. Must be positive |
+| `legacy-bindings` | `true` | deprecated. While `true`, a term's `accessPolicy` and an `authorizationPolicy` characteristic are read as visibility policies, at `read` only; `false` ignores them at every action. Read per call. An enabled deployment logs a deprecation `WARN` at startup while it is on. Move the bodies to the top-level `accessPolicy` (`migrate-access-policies`), then set it to `false` |
+| `pdp.request-scopes` | empty | a `scope` string per action (`read`, `use`) sent in the PDP payload, for a PAP whose rules are keyed on it; an action without an entry is sent without `scope`. Read per call; part of the decision key when sent |
+| `resource-constraints.*` | the `DEFAULT_*` constants of `AccessPolicyProperties` | the vocabulary `ResourceConstraintDetector` reads a body with (`subject-side-operands`, `subject-side-namespaces`, `prefixes`, `trusted-remote-contexts`). Read at startup; a configured value replaces its default whole. An entry that is not an absolute http(s) IRI fails the boot. Too broad a subject-side entry shares one resource's verdict with another and lets a `use` rule depend on the caller-written order |
 
 With `enabled: true` on an NGSI-LD broker, `general.countHeader` must be set, and the broker must
 send that header: the container index checks every scan against the reported `totalCount`, and
@@ -990,7 +1078,7 @@ PostgreSQL adapter always reports a total and needs nothing.
 
 A denied read answers **`404`**, never `403`: the existence of a restricted entity is itself
 information, so a denied read of a known id must be indistinguishable from an unknown one. A denied **order** or
-**quote** answers `403` and names the offering and, when one denied, the contract policy uid, so the
+**quote** answers `403` and names the offering and, when one denied, the policy's label, so the
 caller can tell which credential it lacks. Reference validation hides an offering the caller cannot
 see, so the `403` is only answered for a visible one and confirms nothing a `GET` would not
 ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)).
@@ -1003,16 +1091,15 @@ Failure modes that are not settings:
 
 | Case | Decision | Source |
 |---|---|---|
-| the PDP is unreachable, times out or answers garbage | deny, or permit with `fail-open: true`; an enforced list, or an order or quote write, ends at the first such deny with `503` and `Retry-After`, the `WARN` log names the policy and the failure; reference validation reads such a deny as a missing reference (`400`), never `503`, which would tell an existing governed id from an unknown one. With `fail-open: false` every write referencing a governed entity therefore fails while the PDP is down. In the contract check a failing `catalog` decision answers `503` like a failing contract decision, so an offering is never written unchecked ([Writes: ordering and quoting](#writes-ordering-and-quoting)) | `PDP_FAILURE` |
-| a carried policy cannot be read | deny, or permit with `fail-open: true` | `UNREADABLE_POLICY` |
-| a `contract.negotiation` policy that is not provably subject-only (it reads `odrl:target`, a `tmf:*` operand, an item field, an unknown operand, or names an untrusted remote context), checked on an order or quote write | **deny**, whatever `fail-open` is; the PDP is not called; a `WARN` names the policy uid and the offering | `UNREADABLE_POLICY` |
+| the PDP is unreachable, times out or answers garbage | deny, or permit with `fail-open: true`; an enforced list, or an order or quote write, ends at the first such deny with `503` and `Retry-After`, the `WARN` log names the policy and the failure; reference validation reads such a deny as a missing reference (`400`), never `503`, which would tell an existing governed id from an unknown one. With `fail-open: false` every write referencing a governed entity therefore fails while the PDP is down. In the contract check a failing `read` decision answers `503` like a failing `use` decision, so an offering is never written unchecked ([Writes: ordering and quoting](#writes-ordering-and-quoting)) | `PDP_FAILURE` |
+| a carried policy is null or not a JSON object, a carrier fails, or a composed entity cannot be read | deny, or permit with `fail-open: true` | `UNREADABLE_POLICY` |
+| a policy whose `use`-applicable rules or policy-level keys are not provably subject-only (`odrl:target`, a `tmf:*` operand, an item field, an unknown operand, an untrusted remote context or `@vocab`), checked on an order or quote write | **deny**, whatever `fail-open` is; the PDP is not called; a `WARN` names the policy label and the offering | `UNREADABLE_POLICY` |
 | a governed entity cannot be rendered for the PDP (no `PolicyResourceView` for its type, or the view or mapper throws) | **deny**, whatever `fail-open` is; the PDP is not called | `ENTITY_UNRENDERABLE` |
 | a reference names a governed type whose carrier is not on this module's classpath | the reference is dropped in `enforce`, even when the caller may read the entity, and validation answers `400` as for an unknown id; `observe` admits it and logs it at `INFO`. No module is affected today: every module whose refs may name a governed type depends on that type's shared-models module (document-management, service-catalog, service-inventory and service-order-management on `product-shared-models`, for `entitySpecRelationship`). The branch is a safety net for a type added without that dependency | `ENTITY_UNRENDERABLE` |
 | a list page cannot be filled within `max-scan` storage entities (read past the memoised boundary on a resumed page) and the match set continues | `400`, `ErrorDetails` asks the caller to narrow the filter or use a smaller offset or limit and does not name the budget; `WARN` log names path, offset, limit, budget | — |
 | more than `max-concurrent-lists`, or `max-concurrent-lists-per-subject` for one identity (or one anonymous client address), decided lists in flight | `503` with `Retry-After`; `WARN` log names the cap to raise | — |
 | the catalog/category container index cannot be loaded: more than `max-container-scan` catalogs and categories, a scan whose pages disagree with the broker's total count (also caused by a catalog or category created or deleted during the scan), or a storage error | every offering and category that a catalog or category could list is **denied**, whatever `fail-open` is; catalogs themselves are unaffected. The `ERROR` log starts with *The container index cannot be loaded*, names the cause and what to change. A load running longer than `index-load-timeout` fails too, with an `ERROR` of the same start that names that property. The load is retried after 5 s, doubling with each further failure up to 60 s, or at once after a catalog or category write | `UNREADABLE_POLICY` |
-| an offering or category sits more than `MAX_COMPOSITION_DEPTH` (8) hops below a catalog along its shortest path: an offering may sit at most 7 category levels below its catalog (8 links, counting the one to the catalog) | the levels past the limit add an unreadable policy, so the entity is **denied**, whatever `fail-open` is | `UNREADABLE_POLICY` |
-| different policies share an `odrl:uid`, and at least one of them is inherited | the entity is **denied**, whatever `fail-open` is. A collision among the entity's own policies is denied, or permitted with `fail-open: true` | `UNREADABLE_POLICY` |
+| an offering or category sits more than `MAX_COMPOSITION_DEPTH` (8) hops below a catalog along its shortest path: an offering may sit at most 7 category levels below its catalog (8 links, counting the one to the catalog) | at `read`, the levels past the limit add an unreadable policy, so the entity is **denied**, whatever `fail-open` is; at `use` no container is walked | `UNREADABLE_POLICY` |
 
 An unrenderable entity is a code defect, and the container-derived unreadables above are open to
 anyone who can write a catalog or category, not an operator's policy, so `fail-open` does not apply to
@@ -1051,20 +1138,20 @@ leaves its record.
 | Field | `Decision` | `ListSummary` |
 |---|---|---|
 | `timestamp` | when the record was built | when the list ended |
-| `permitted`, `reason`, `detail`, `policyUid` | the decision | – |
-| `scope` | `catalog` or `contract.negotiation` | `catalog` |
+| `permitted`, `reason`, `detail`, `policyUid` | the decision; `policyUid` is the policy's label | – |
+| `action` | `read` or `use` | `read` |
 | `resourceType`, `resourceId` | the entity whose policy was evaluated | `resourceTypes` of the list |
 | `subject` | the identity, or `anonymous` | same |
 | `method`, `path`, `requestId` | the request | same |
 | `writtenType`, `writtenId` | the order or quote being written, contract records only | – |
 | `decided`, `permitted`, `denied`, `undecided` | – | counts |
-| `deniedByReason`, `deniedByPolicy`, `policiesTruncated` | – | denials per reason, per policy uid (at most 10 uids) |
+| `deniedByReason`, `deniedByPolicy`, `policiesTruncated` | – | denials per reason, per policy label (at most 10 labels) |
 | `outcome` | – | `COMPLETED`, `FAILED` or `CANCELLED` |
 
 `undecided` counts returned items no decision was made for, which only `observe` leaves.
 
-On a contract record, `resourceType`/`resourceId` name the offering whose `contract.negotiation`
-rule was evaluated, and `writtenType`/`writtenId` the order or quote. There, `ENTITY_UNRENDERABLE`
+On a contract record (action `use`), `resourceType`/`resourceId` name the offering whose policies
+were evaluated, and `writtenType`/`writtenId` the order or quote. There, `ENTITY_UNRENDERABLE`
 means the *written* resource could not be rendered for the PDP, and `detail` says so.
 
 **Reasons.** `AccessAuditReason` maps 1:1 from `AccessDecision.Source`. There is no "bypassed",
@@ -1102,7 +1189,7 @@ would it duplicate the record. The get gate, the reference gate and the contract
 publish one, so with the audit on their line is dropped. A list under `summary` keeps the line of
 each would-be denial.
 
-**`observe` and `enforce`.** The record of a decision on the same entity, scope and subject is the
+**`observe` and `enforce`.** The record of a decision on the same entity, action and subject is the
 same in both modes, except for `timestamp` (and a generated request id). The *set* of decisions a
 request makes can differ, so compare an `observe` log with a later `enforce` log per entity, not per
 request:
@@ -1126,10 +1213,11 @@ never resolved, and a list uses a no-op `ListAudit` that keeps no counters.
 
 **Log format.** `LoggingAccessAuditSink`, the default sink, logs each record at `INFO` on the logger
 `org.fiware.tmforum.accesspolicy.audit`. It uses the SLF4J 2 fluent API: every field is a key-value
-pair `audit.<field>`, plus `audit.kind` (`decision` or `list-summary`). The two maps of a
+pair `audit.<field>` (so the action is `audit.action`, `read` or `use`), plus `audit.kind`
+(`decision` or `list-summary`). The two maps of a
 `ListSummary` are the exceptions: `deniedByReason` becomes one key per reason,
 `audit.deniedByReason.<REASON>`, and `deniedByPolicy` is one string under `audit.deniedByPolicy`
-of space-separated `<uid>=<count>` entries, absent when no policy denied, so policy uids never
+of space-separated `<label>=<count>` entries, absent when no policy denied, so policy labels never
 become attribute names. It also writes a readable message for the plain console pattern. The OTEL
 Java agent exports the key-value pairs as OTLP log attributes when it runs with
 `-Dotel.instrumentation.logback-appender.experimental.capture-key-value-pair-attributes=true`. Route
@@ -1163,10 +1251,12 @@ access-policy:
     enabled: true               # read per call; resume sequential pages from a memoised storage offset
     ttl: 60s                    # age bound of a memoised prefix from its last scan from offset 0, capped at decision-ttl
   fail-open: false
+  legacy-bindings: true         # deprecated; term accessPolicy and authorizationPolicy read at read only; WARN while on
   pdp:
     url: http://odrl-pap:8080
     path: /validate
     timeout: 2s
+    request-scopes: {}          # action (read, use) -> scope string sent in the PDP payload; none by default
     # instead of url, a micronaut.http.services.pdp.url(s) service may be set (path is then relative to it); exactly one
     # such a service url carries no path; a base path goes into micronaut.http.services.pdp.path
   jwt:
@@ -1178,6 +1268,20 @@ access-policy:
     enabled: false              # read per call; while false no record is built
     list-detail: summary        # summary | denied | all: per-entity records a list writes besides its one summary
     queue-capacity: 10000       # records waiting for the sink; one more is dropped and counted, read at startup
+  resource-constraints:         # ResourceConstraintDetector's vocabulary, read at startup; a set value replaces the default whole
+    subject-side-operands:      # left operands that constrain only the caller
+      - https://w3id.org/dspace/2024/1/membershipType
+      - https://w3id.org/dspace/2024/1/scope
+      - http://www.w3.org/ns/odrl/2/spatial
+    subject-side-namespaces:    # every IRI below these is a subject-side operand
+      - https://w3id.org/fiware/dsc/vc#
+    prefixes:                   # compact IRIs a body does not bind itself; keep odrl and vc
+      vc: https://w3id.org/fiware/dsc/vc#
+      dspace: https://w3id.org/dspace/2024/1/
+      odrl: http://www.w3.org/ns/odrl/2/
+    trusted-remote-contexts:    # never fetched; any other remote context makes a body resource-side
+      - http://www.w3.org/ns/odrl.jsonld
+      - https://w3id.org/dspace/2024/1/context.json
 ```
 
 Governed types are intentionally not configurable: which entity carries which policy is a property
@@ -1187,18 +1291,28 @@ of the TMForum model, not of a deployment.
 
 Following the project's conventions ([AGENTS.md](../../AGENTS.md)):
 
-* **Unit tests** (`*Test.java`, JUnit 5 + Mockito) for `PolicyResolver` (composition, uid collisions,
-  depth limits, the container index) and for the page-refill arithmetic, which is where the bugs will
-  be. Parameterized where the cases differ only in data — most of them do.
+* **Unit tests** (`*Test.java`, JUnit 5 + Mockito) for `PolicyResolver` (composition, depth limits,
+  the container index, containers left out at `use`), `PolicyResolution` (opaque bodies forwarded
+  canonically equal, `dspace:scope` included; digest collapse; labels; the binding filter before the
+  collapse), `ResourceConstraintDetector` (`constrainsResourceFor`, `applicableRules` under compact,
+  prefixed, expanded and remote-context forms, configured vocabulary), `ContractPolicyCheck` (only
+  `use`-applicable rules are refused) and the page-refill arithmetic, which is where the bugs will
+  be. Parameterized where the cases differ only in data — most of them do. `DspVocabularyGuardTest`
+  keeps the DSP vocabulary out of `access-policy/src/main` except the `DEFAULT_*` constants, the
+  `pdp/` fixtures of `ValidationRequestSerializationTest` pin the wire shape (no `scope` unless
+  configured), and `AccessPolicySchemaTest` in `common` keeps `tmf-access-policy.json` and the
+  `schema-provider` ConfigMap entry equal.
 * **Contract tests** for the decorator against the existing
   `AbstractEntityRepositoryContractTest` fixtures, asserting that with the feature off it is
   transparent and with it on it still satisfies every rule the port's contract states — in
   particular "always emits a page".
 * **Integration tests** (`*IT.java` extending `AbstractApiIT`) per use case in
-  [USE_CASES.md](./USE_CASES.md), with a stub PDP. [UC-12](./USE_CASES.md#uc-12--paging-a-filtered-collection)
+  [USE_CASES.md](./USE_CASES.md), with `StubPolicyDecisionPoint` (rules per policy uid, identity and
+  action, a request counter). The ITs write policies under `http://localhost:3000/schemas/tmf-access-policy.json`. [UC-12](./USE_CASES.md#uc-12--paging-a-filtered-collection)
   is the one that must not be skipped: it is the property the whole design exists to preserve, and
   it asserts the `Link` relations and the `206`/`200` status, not only the body.
-* Both broker profiles, since `totalCount` availability differs between them.
+* Both broker profiles and PostgreSQL, since `totalCount` availability and the stored shape of
+  `additionalProperties` differ between them.
 
 ## Open questions
 
@@ -1211,11 +1325,12 @@ Following the project's conventions ([AGENTS.md](../../AGENTS.md)):
    `product-shared-models`) lets them see both the SPI and the domain classes, so nothing is dragged
    the wrong way:
    - `common`: `PolicyValues`, the domain-free conversion of a stored value to a JSON map through the
-     app's `ObjectMapper`;
+     app's `ObjectMapper`, and `ownAccessPolicies`/`legacy`, which tag the binding;
    - `service-shared-models`: `CharacteristicPolicyValues` (the shared `authorizationPolicy`
      characteristic walk) and `ServiceSpecificationPolicyCarrier`;
-   - `product-shared-models`: `ProductOfferingPolicyCarrier` (the `productOfferingTerm`
-     `accessPolicy`/`contractPolicy` pair) and `ProductSpecificationPolicyCarrier`.
+   - `product-shared-models`: `OwnAccessPolicyCarrier` (the top-level `accessPolicy`, base of the
+     product-side carriers), `ProductOfferingPolicyCarrier` (plus the legacy term `accessPolicy`) and
+     `ProductSpecificationPolicyCarrier`.
 
    The carriers are the first beans in the shared-models modules. With the feature on,
    `PolicyCarriers` loads every carried type in every consumer, so each consumer needs the carried
@@ -1228,9 +1343,11 @@ Following the project's conventions ([AGENTS.md](../../AGENTS.md)):
    `CategoryPolicyCarrier` live in `product-shared-models` too, and `Catalog` moved there (keeping
    its package `productcatalog.domain`), so every module deciding offerings decides their catalogs.
 3. ~~**Catalog and category policies.**~~ Resolved: the policy rides on the entity as a
-   top-level `accessPolicy` extension (`@schemaLocation`), no TMF620 change and no PDP registration
-   ([§ 3 — on a catalog or category](#where-a-provider-writes-a-policy),
-   [AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carry)).
+   top-level `accessPolicy` extension (`@schemaLocation`), no TMF620 change and no PDP registration,
+   and since AP-24 every governed type carries its policy that way
+   ([§ 1 — on the entity itself](#where-a-provider-writes-a-policy),
+   [AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carry),
+   [AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension)).
 4. **Orders, quotes, agreements and inventory** are listed as "party scoping, not offering policies".
    That rule — a consumer sees their own orders, a provider sees orders against their offerings —
    needs stating precisely enough to implement, and it is not obvious it belongs in this feature.

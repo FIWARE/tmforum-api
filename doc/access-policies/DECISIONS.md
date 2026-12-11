@@ -5,7 +5,7 @@ Short records of the decisions behind the design: context, decision, consequence
 | # | Decision | Status |
 |---|---|---|
 | [AP-1](#ap-1--delegate-evaluation-never-implement-a-policy-engine-here) | Delegate evaluation; never implement a policy engine here | Accepted |
-| [AP-2](#ap-2--read-the-policies-the-entities-already-carry) | Read the policies the entities already carry | Accepted |
+| [AP-2](#ap-2--read-the-policies-the-entities-already-carry) | Read the policies the entities already carry | Partly superseded by AP-11 |
 | [AP-3](#ap-3--enforce-at-the-storage-port) | Enforce at the storage port | Accepted (write cost amended by AP-8) |
 | [AP-3a](#ap-3a--rejected-enforce-in-a-gateway-plugin) | *Enforce in a gateway plugin* | **Rejected** |
 | [AP-4](#ap-4--validate-the-token-here-and-require-callers-to-forward-it) | Validate the token here; require callers to forward it | Accepted |
@@ -14,7 +14,8 @@ Short records of the decisions behind the design: context, decision, consequence
 | [AP-7](#ap-7--validate-tokens-with-nimbus-jose-jwt-not-micronaut-security) | Validate tokens with `nimbus-jose-jwt`, not `micronaut-security` | Accepted |
 | [AP-8](#ap-8--a-write-is-gated-by-the-read-before-it) | A write is gated by the read before it | Accepted |
 | [AP-9](#ap-9--hide-references-the-subject-may-not-read) | Hide references the subject may not read | Accepted |
-| [AP-10](#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules) | Carriers and resource views live in the shared-models modules | Accepted |
+| [AP-10](#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules) | Carriers and resource views live in the shared-models modules | Accepted (bindings amended by AP-11) |
+| [AP-11](#ap-11--one-plain-access-policy-as-a-schema-extension) | One plain access policy as a schema extension | Accepted |
 
 ---
 
@@ -37,7 +38,7 @@ constraint, never interprets an operator, and never learns a credential format.
   not a release here.
 * One evaluation engine sees this path and the Dataspace Protocol path, so the same policy cannot
   mean two things depending on which door a consumer used.
-* Cost: a network call on the read path. Mitigated by deduplicating per `(policy uid, subject)` and
+* Cost: a network call on the read path. Mitigated by deduplicating per `(policy, subject)` and
   caching — see [ARCHITECTURE.md § Pagination](./ARCHITECTURE.md#pagination).
 * Cost: the feature is unavailable without a PDP. Correct: without one there is nothing to enforce.
 
@@ -50,6 +51,12 @@ constraint, never interprets an operator, and never learns a credential format.
 ---
 
 ## AP-2 — Read the policies the entities already carry
+
+> **Partly superseded by [AP-11](#ap-11--one-plain-access-policy-as-a-schema-extension).** The scope names,
+> `dspace:scope` as the discriminator, the contract policy and "add no new schema" no longer hold: each entity
+> carries one opaque top-level `accessPolicy` asked with action `read` or `use`, the term `accessPolicy` and the
+> `authorizationPolicy` characteristic are legacy visibility bindings, and `contractPolicy` is not read. The
+> container inheritance below still holds at `read`. The record is kept as written.
 
 **Context.** `ProductOffering.productOfferingTerm` already holds an access policy and a contract
 policy, written by providers and already honoured by the Dataspace Protocol side of the surrounding
@@ -224,9 +231,9 @@ user's token.
 not confirm a restricted product exists by probing ids. But a caller refused an order needs to know
 why.
 
-**Decision.** A read denied at scope `catalog` answers `404` with the standard error body. An order
-or quote denied at `contract.negotiation` answers `403`, naming the offering and the failing policy
-uid.
+**Decision.** A read denied at action `read` answers `404` with the standard error body. An order
+or quote denied at action `use` answers `403`, naming the offering and the failing policy's label
+(its `odrl:uid`, else its digest, [AP-11](#ap-11--one-plain-access-policy-as-a-schema-extension)).
 
 **Consequences.**
 * Probing ids yields nothing, and the answer matches the Dataspace Protocol side, where a filtered
@@ -238,7 +245,7 @@ uid.
 * The `403` is `TmForumExceptionReason.FORBIDDEN`, added for this check; before it the handler
   rendered `500`. In the check
   ([`ContractPolicyCheck`](../../access-policy/src/main/java/org/fiware/tmforum/accesspolicy/ContractPolicyCheck.java)),
-  a contract policy must decide on the subject alone, and a PDP without a verdict answers `503` under
+  a `use` rule must decide on the subject alone, and a PDP without a verdict answers `503` under
   `mode: enforce` unless `fail-open` is set (`observe` only logs,
   [Defaults and failure modes](./ARCHITECTURE.md#defaults-and-failure-modes)).
 * Cost: an operator debugging a `404` needs the audit log, because the response deliberately does not
@@ -357,8 +364,8 @@ neither backend. `AbstractApiController#patch` already read through the port bef
 **Decision.** The controller reads the target through the injected, policy-decorated `EntityRepository`
 before every `update` and `delete`, and an empty read answers `404` before anything is written.
 `delete(String id)` is replaced by `delete(String id, Class<?> entityClass)`, each controller passing the
-class its `retrieve`/`patch` uses. The gate *is* that read, so the PDP sees action `read` at scope
-`catalog`; there is no separate `update` or `delete` request.
+class its `retrieve`/`patch` uses. The gate *is* that read, so the PDP sees action `read`; there is no
+separate `update` or `delete` request.
 
 **Consequences.**
 * "Cannot read ⇒ cannot write" holds by construction, and the `404` is the standard not-found body,
@@ -453,7 +460,7 @@ notifications) it passes through.
   reference to another deployment's entity of a governed type, named by its NGSI-LD id under that
   deployment's href, is no longer accepted unvalidated. `observe` keeps the external classification and
   logs `Observe mode skips the external reference …` at `INFO`.
-* A `catalog` decision that fails in `ContractPolicyCheck` answers `503`, as a failing contract
+* A `read` decision that fails in `ContractPolicyCheck` answers `503`, as a failing contract
   decision does, instead of hiding the offering (decided by the product owner). Reference validation
   has usually answered `400` for that offering already; the `503` covers a decision that expired
   between the two.
@@ -473,12 +480,17 @@ notifications) it passes through.
   that answer differs from an unknown external id's and is itself an oracle.
 * *Reject every governed-type reference under an external href, behind a flag.* Not taken: validating
   it as local closes the bypass as well and still accepts a visible one; a flag would reopen it.
-* *Skip the offering when the contract check's `catalog` decision fails, like a denial.* Rejected: it
+* *Skip the offering when the contract check's `read` decision fails, like a denial.* Rejected: it
   writes an order or quote without its contract check whenever the PDP is down.
 
 ---
 
 ## AP-10 — Carriers and resource views live in the shared-models modules
+
+> **Amended by [AP-11](#ap-11--one-plain-access-policy-as-a-schema-extension).** The placement stands. What
+> the carriers read changed: every carrier reads the top-level `accessPolicy` (`PolicyBinding.ACCESS_POLICY`),
+> the offering and specification carriers also tag a term's `accessPolicy` and the `authorizationPolicy`
+> characteristic `LEGACY_VISIBILITY`, and none reads `contractPolicy`.
 
 **Context.** A [`PolicyCarrier`](../../access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyCarrier.java)
 reads the policies off a domain class, and a
@@ -518,3 +530,147 @@ asserts. The views moved there from the API modules once reference validation ne
   could not decide it, and the reference port would be an oracle again or deny every such reference.
 * *Carriers in `access-policy`.* Rejected: it would depend on the domain classes and drag `common` and
   the mapping library below `common`.
+
+---
+
+## AP-11 — One plain access policy as a schema extension
+
+**Context.** AP-2 read the policies where the Dataspace Protocol side keeps them: an access policy and a
+contract policy on an offering term, an `authorizationPolicy` characteristic on a specification, and
+`dspace:scope` on each rule to tell this project which rules to evaluate where. That model diverged from
+`fdsc-edc`: the connector binds a policy by where it is attached (a term's `accessPolicy` is its EDC access
+policy, its `contractPolicy` the EDC contract policy), while this project selected rules by `dspace:scope`, DSP
+vocabulary the TMF specs do not define. The DSC's `contract-definition.json` also requires both term keys, so a
+provider could not write only one
+([AP-01 finding](./AP-01_FINDINGS.md#what-a-provider-must-write)). Reading the rules out of a body meant this
+project half-parsed ODRL (scope narrowing, uid keying, context and keyword checks), against AP-1. And the
+`contractPolicy` belongs to the connector: it governs a DSP negotiation, not a TMF order.
+
+**Decision.** Every governed entity (`ProductOffering`, `ProductSpecification`, `ServiceSpecification`,
+`Catalog`, `Category`) carries at most one plain ODRL policy, as a top-level `accessPolicy` schema extension
+under a `@schemaLocation` whose schema is, or `allOf`s,
+[`tmf-access-policy.json`](../../extension-schemas/tmf-access-policy.json)
+(`$id` `https://raw.githubusercontent.com/FIWARE/tmforum-api/main/extension-schemas/tmf-access-policy.json`;
+draft 2020-12, `accessPolicy` an object, nothing required). The body is opaque: it is forwarded to the PDP
+untouched, with the ODRL `action` of the request (`read` = visible, `use` = orderable or quotable) as the
+only discriminator.
+
+| Binding | Before (AP-2) | After (AP-11) |
+|---|---|---|
+| top-level `accessPolicy` on `ProductOffering`, `ProductSpecification`, `ServiceSpecification` | not read | `PolicyBinding.ACCESS_POLICY`: asked at `read` and `use` |
+| top-level `accessPolicy` on `Catalog`, `Category` | read, `catalog`-scoped rules | `ACCESS_POLICY`: asked at `read`; not at `use` (containers, below) |
+| `productOfferingTerm[].accessPolicy` | read, `catalog`-scoped rules | `LEGACY_VISIBILITY`: asked at `read` only, while `legacy-bindings` is on |
+| `productOfferingTerm[].contractPolicy` | read, `contract.negotiation`-scoped rules | not read |
+| `authorizationPolicy` characteristic | read, rules scoped `catalog` or `contract.negotiation` | `LEGACY_VISIBILITY`: asked at `read` only, while `legacy-bindings` is on |
+
+The individual choices:
+
+1. **`scope` leaves the PDP request.** `protocol: "tmf"` and `action` carry the purpose. A PAP whose rules
+   are keyed on a scope configures `access-policy.pdp.request-scopes` (action -> scope string, empty by
+   default); `scope` is sent only for an action that has an entry. *The product owner's choice; for wistefan
+   to confirm before merge.*
+2. **The binding decides the purpose, never the body.** `CarriedPolicy` carries a `PolicyBinding`. A legacy
+   binding is a visibility policy: asked at `read`, skipped at `use`. `access-policy.legacy-bindings` (default
+   `true`, deprecated, a `WARN` at startup while it is on) switches legacy bindings off for every action. It is
+   applied at resolution, per call, so a cached `CompositionNode` does not depend on it.
+3. **`use` asks the entity's own policy and the policies it is composed of, never a container.** At `use` the
+   resolution walks the offering's top-level policy and its non-container composition (its
+   `ProductSpecification` and that spec's `ServiceSpecification`s), without legacy bindings. Catalogs and
+   categories are left out by type, however they are linked (the container index, `offering.category`,
+   `Category.parentId`), and the container index is not asked. An unreadable or too-deep category reached over
+   `offering.category` is therefore not recorded at `use` either. This removes only the containers' `use`
+   evaluation, not their effect on orders: the order and quote paths read the offering through the `read`
+   gate first (reference validation, then `ContractPolicyCheck`), and that gate resolves at `read`,
+   containers and their failures included. A container whose `read` policy hides the offering, and an
+   unreadable or too-deep category (fail-closed, a too-deep one even under `fail-open`), still make the order
+   or quote `400` as before. A missing category is a confirmed absence and restricts nothing at either action.
+   `ContractPolicyCheck` keeps its resource-side refusal, but looks only at the rules that can apply to a
+   `use` request: `permission`, `prohibition` and `obligation` entries whose `action` is absent, not a plain
+   string, or `use` (`odrl:use`, `http://www.w3.org/ns/odrl/2/use`), plus the policy-level keys
+   (`target`, `inheritFrom`). A `read` rule with a UC-7 owner clause no longer makes a policy unorderable.
+4. **Filter, then collapse.** Both bindings are collected; the binding/action filter runs first, then
+   bodies collapse by canonical digest, and different bodies must all permit. A body present under both
+   bindings therefore survives at `use` through its `ACCESS_POLICY` entry, whose location and label are kept.
+   No precedence is needed: a legacy binding can only narrow access.
+5. **Digest keying instead of uid.** A policy is keyed by `CanonicalJson.policyDigest`. `odrl:uid` (or `uid`,
+   `@id`) is only a label for the audit and `AccessDecision.policyUid`, else the digest. Two different bodies
+   with one uid are two policies, no longer a `CONFLICTING_UID` failure; `DecisionKey` has no uid part. The
+   only body-level unreadable reasons left are a null entry and a non-object.
+6. **Audit.** `AccessAuditRecord.scope` became `action`, in the list summary and in the logging sink's
+   structured fields too: the logged key `scope` with `catalog`/`contract.negotiation` is now the key `action`
+   with `read`/`use`.
+7. **Schema location.** The project ships `extension-schemas/tmf-access-policy.json`. An entity that needs
+   another extension too names its own schema, which must `allOf` this one; the migrator never overwrites a
+   foreign `@schemaLocation`.
+8. **Visibility follows the whole body.** The old resolver sent a body at `read` only if it had a
+   `catalog`-scoped rule, else the default decision applied. Now every body is sent whole at `read`, legacy ones
+   included, and the engine does not soften this.
+9. **The detector's vocabulary is configuration.** The prefixes, trusted remote `@context`s and subject-side
+   operands that `ResourceConstraintDetector` expands with (`access-policy.resource-constraints.*`) default to
+   the former constants; the DSP vocabulary appears under `access-policy/src/main` only in those defaults,
+   which `DspVocabularyGuardTest` asserts.
+
+`migrate-access-policies` ([data-migrator](../../data-migrator/README.md#migrate-access-policies)) moves a
+single legacy body to the top level. `--remove-legacy` removes only the `authorizationPolicy` characteristic,
+never a term's `accessPolicy`: `fdsc-edc` still reads that one as the EDC access policy, so the duplication is
+deliberate. The characteristic is not free to remove either: the deployment applies it to the purchased service
+at order activation, so `--remove-legacy` must not be passed while order activation still reads it. Its
+data-plane rules are not access rules, and a plain `--apply`, which copies the body whole, turns them into
+access rules of the top-level policy (`previously-ignored-rules` flags such bodies). A body holding data-plane
+rules is therefore split by hand before migrating: the provider writes the top-level policy with the access
+rules only, and the migrator reports `conflict` and leaves the entity alone. The same hand-written top-level
+policy, with a `use` permission, is the way to keep a `governs-orders` entity orderable without editing a body
+another component reads ([README § Upgrading](./README.md#upgrading-to-one-plain-access-policy)).
+
+**Consequences.**
+* A provider writes one policy per entity, in plain ODRL, and it means the same on every storage. The
+  connector keeps its own term policies; this project no longer pretends that one body is evaluated the same
+  way on both paths.
+* **An orderable offering's own and composed policies must grant `use`.** Under ODRL's default deny, an
+  offering whose top-level (or composed spec's) policy has no `use`-applicable permission cannot be ordered or
+  quoted. A container's `use` rules no longer gate orders; a container that hides the offering at `read`, and
+  an unreadable or too-deep category, still refuse it through the `read` gate.
+* **No `contractPolicy` bridge.** From the deploy until the provider writes a top-level policy, an offering
+  whose orders were gated only by a term's `contractPolicy` falls back to the default decision at `use`
+  (default allow, AP-6). The same holds for `contract.negotiation` rules in an `authorizationPolicy`
+  characteristic: it is a legacy binding, skipped at `use`, so it stops gating orders at the deploy. The
+  migrator reports such terms as `contract-policy-dropped` and such specifications as `governs-orders`. The
+  window is avoidable: the previous release does not read a top-level `accessPolicy` on an offering or
+  specification, so the provider writes it, with the `use` permission, before deploying
+  ([upgrade procedure](./README.md#upgrading-to-one-plain-access-policy)).
+* **Visibility changes on deploy (choice 8).** A body without a `read`-applicable permission (an EDC-style term
+  `accessPolicy` with only `odrl:use`, an `authorizationPolicy` with only `contract.negotiation` rules, a
+  top-level policy with only `use` rules) hides its entity under ODRL default deny from the deploy on, before
+  any migration. That is certain under exact action matching at the PDP; under ODRL's `includedIn` hierarchy a
+  `use` permission also grants `read`, so a `use`-only body stays visible. Conversely, a body the previous
+  release failed closed on (an unknown or misplaced `dspace:scope`, a uid collision, an untrusted context) is
+  now forwarded whole and may permit, and rules the previous release dropped at `read` (unscoped, or scoped
+  other than `catalog`) now reach the PDP. The dry run flags all of these (`hidden-on-deploy`,
+  `previously-unreadable`, `previously-ignored-rules`, `previously-not-read`) before the deploy
+  ([upgrade procedure](./README.md#upgrading-to-one-plain-access-policy)).
+* **PDP requirement.** Every body reaches the PDP whole at `use`, `read` rules included, and a `read` rule may
+  constrain the resource (the UC-7 owner clause), which at `use` is the caller-written order or quote. Skipping
+  such rules in the subject-side check is sound only if the PDP answers a request with action `a` from rules
+  whose action is `a` or broader, never from a narrower one. Exact action matching and ODRL's `includedIn`
+  hierarchy (`read` is included in `use`, so a `read` rule never answers a `use` request) both qualify. A PDP
+  that ignores `action`, or lets a narrower rule answer a broader request, cannot express UC-2 and would let a
+  caller shape the resource a `read` rule checks. This holds for every PDP behind this API, the connector's
+  included.
+* Every deployment must serve `tmf-access-policy.json` (or a schema that `allOf`s it) at a URL the API
+  reaches; an unreachable `@schemaLocation` answers `400`.
+* Log consumers must follow the audit rename: queries, dashboards and alerts on `scope` move to `action`.
+* Cost: a container can no longer restrict who orders what it lists without also hiding it. That restriction
+  belongs on the offering's own policy.
+
+**Alternatives.**
+* *A typed `accessPolicy` field in the OpenAPI specs under `api/tm-forum/`.* Rejected: it diverges from TMF,
+  and touches the codegen of 21 modules plus all-in-one's 24 executions, for a field the schema extension
+  already carries.
+* *Keep `dspace:scope` as the discriminator.* Rejected: DSP vocabulary in a TMF API, and it requires reading the
+  rules out of the body.
+* *A bridge reading `contractPolicy` as a `use` policy.* Rejected: it belongs to the connector's negotiation and
+  would keep the two-policy model alive.
+* *Soften choice 8 in the engine (send a body at `read` only if it has a `read` rule).* Rejected: that is a
+  body-reading switch again. The dry run makes the change visible instead.
+* *Ask containers at `use` too.* Rejected: the ticket asks the entity's plain policy at `use`; a container's
+  `read` rules would deny every order under default deny.

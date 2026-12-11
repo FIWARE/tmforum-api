@@ -128,9 +128,12 @@ It works on one store, so a PostgreSQL-only deployment needs no broker:
 - `--remove-legacy` also removes the `authorizationPolicy` characteristic in the same write. A term's
   `accessPolicy` always stays, because `fdsc-edc` still reads it as the EDC access policy. The characteristic list is
   written whole, so freeze writes on specifications while an `--apply --remove-legacy` run is going; a plain
-  `--apply` writes only the attributes it adds and needs no freeze.
+  `--apply` writes only the attributes it adds and needs no freeze. Order activation applies the characteristic to
+  the purchased service, so do not pass `--remove-legacy` while it still reads it
+  ([upgrade procedure](../doc/access-policies/README.md#upgrading-to-one-plain-access-policy)).
 - Flags, never written: `governs-orders` (a migrated policy now also governs `use`: add a `use` permission if the
-  entity should stay orderable), `unorderable` (an existing top-level policy without a `use`-applicable permission),
+  entity should stay orderable, in a top-level policy written by hand before the deploy, see the
+  [upgrade procedure](../doc/access-policies/README.md#upgrading-to-one-plain-access-policy)), `unorderable` (an existing top-level policy without a `use`-applicable permission),
   `hidden-on-deploy` (a body without a `read`-applicable permission, on any binding of any governed type, catalogs
   and categories included: add a `read` permission where the entity should stay visible; for a `use`-only body this
   holds only under exact action matching at the PDP), `previously-unreadable` (a body the previous release failed
