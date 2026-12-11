@@ -57,6 +57,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class HubEventDeliveryIT extends AbstractApiIT {
 
 	private static final String EVENT_TYPE_KEY = "eventType";
+	private static final String EVENT_KEY = "event";
+	private static final String CATALOG_KEY = "catalog";
+	private static final String ID_KEY = "id";
 	private static final String EVENT_TYPE_QUERY = "eventType=";
 	private static final Duration DELIVERY_TIMEOUT = Duration.ofSeconds(20);
 	private static final Duration QUIET_PERIOD = Duration.ofSeconds(5);
@@ -153,22 +156,36 @@ public class HubEventDeliveryIT extends AbstractApiIT {
 		String id = created.body().getId();
 		assertEquals(HttpStatus.NO_CONTENT, callAndCatch(() -> catalogApiTestClient.deleteCatalog(null, id)).getStatus());
 
-		await().atMost(DELIVERY_TIMEOUT).until(() -> !events(matching, matching.eventType).isEmpty());
+		await().atMost(DELIVERY_TIMEOUT).until(() -> !events(matching, matching.eventType, id).isEmpty());
 		// later deliveries would be duplicates or misrouted; give them the time to show up
 		Thread.sleep(QUIET_PERIOD.toMillis());
 
 		for (Hub hub : Hub.values()) {
 			int expected = hub == matching ? 1 : 0;
-			assertEquals(expected, events(hub, matching.eventType).size(),
+			assertEquals(expected, events(hub, matching.eventType, id).size(),
 					String.format("Hub %s should get %d %s.", hub, expected, matching.eventType));
 		}
-		assertTrue(hubs.received(Hub.OTHER_ENTITY.path()).isEmpty(), "No catalog event should reach a category hub.");
+		assertTrue(hubs.received(Hub.OTHER_ENTITY.path()).stream().noneMatch(event -> id.equals(catalogId(event))),
+				"No catalog event should reach a category hub.");
 	}
 
-	private List<Map<String, Object>> events(Hub hub, String eventType) {
+	/**
+	 * The events of one hub about this test's own catalog. A row an earlier IT class left behind is claimed before
+	 * {@link #clearOutbox()} can delete it, and the dispatcher then looks its hubs up once this test has registered
+	 * them, so counting every event of the type would count that stray delivery as a duplicate.
+	 */
+	private List<Map<String, Object>> events(Hub hub, String eventType, String catalogId) {
 		return hubs.received(hub.path()).stream()
 				.filter(event -> eventType.equals(event.get(EVENT_TYPE_KEY)))
+				.filter(event -> catalogId.equals(catalogId(event)))
 				.toList();
+	}
+
+	/** The id of the catalog an event carries, or {@code null} when it is about anything else. */
+	private static String catalogId(Map<String, Object> event) {
+		return event.get(EVENT_KEY) instanceof Map<?, ?> payload && payload.get(CATALOG_KEY) instanceof Map<?, ?> catalog
+				? (String) catalog.get(ID_KEY)
+				: null;
 	}
 
 	private String registerHub(Hub hub) throws Exception {
