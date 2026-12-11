@@ -160,6 +160,7 @@ data:
       },
       "additionalProperties": false
     }
+  # legacy term bindings: the legacy-binding and contractPolicy-ignored ITs need a term admitting both keys
   product-offering-term-policy-schema.json: |-
     {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
