@@ -18,8 +18,11 @@ contract it). Today those policies are read by exactly one component, the EDC-ba
 serves the **Dataspace Protocol** catalog. A consumer that instead calls these TMForum APIs, or uses
 a marketplace UI built on them, sees and can order everything.
 
-The policies are already in the entities this project serves: `ProductOffering.productOfferingTerm`
-carries them. Nothing reads them here. That is the gap.
+Those policies sit in the entities this project serves (`ProductOffering.productOfferingTerm`), but in the
+connector's shape: two bodies, bound by where they are attached. This project reads one plain ODRL policy
+per entity instead, a top-level `accessPolicy` schema extension, and asks the PDP with the ODRL action
+`read` (visible) or `use` (orderable)
+([DECISIONS.md AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension)).
 
 A worked example of what a provider wants and cannot currently express: *"this offering is visible
 and orderable only to participants established in DE, AT or CH."*
@@ -31,7 +34,7 @@ The short version — the long one is [DECISIONS.md AP-3](./DECISIONS.md#ap-3--e
 * **The policy is carried by the entity.** The component that just loaded the offering already holds
   its policy. Anything outside has to fetch it again, over HTTP, with privileged credentials. It is
   not a typed field: it survives in `Entity.additionalProperties` and needs a `@schemaLocation`
-  ([policy round-trip finding](./AP-01_FINDINGS.md)).
+  ([policy round-trip finding](./AP-01_FINDINGS.md), [hosting the schema](#hosting-the-schema)).
 * **Paging.** This project implements TMF630 pagination properly — `X-Result-Count`,
   `X-Total-Count`, `Link` with `self`/`first`/`prev`/`next`/`last`, and `206 Partial Content`, all
   derived from `PagedResult` in [`AbstractApiController#list`](../../common/src/main/java/org/fiware/tmforum/common/rest/AbstractApiController.java)
@@ -67,7 +70,7 @@ APIs behave exactly as they did before. With the feature on, a `GET` of a restri
 list omits it and still returns a full page, with `X-Total-Count`, the `Link` relations and the `206` status
 describing only what the caller may see (see `access-policy.total-count` in
 [ARCHITECTURE.md § Configuration](./ARCHITECTURE.md#configuration)), and a `ProductOrder` or `Quote` referencing an
-offering whose contract policy does not permit the caller is refused with `403` before anything is written. A
+offering whose policy does not permit the caller `use` is refused with `403` before anything is written. A
 product offering, product specification, catalog, category or service specification the caller may not see is
 treated as unknown wherever it is referenced, under any `href`: a `POST` or `PATCH` that references it answers
 the same `400` as an unknown id. While the PDP is unreachable (and `fail-open` is `false`), every such reference
@@ -78,6 +81,10 @@ answers that `400` too, so writes referencing governed entities fail until the P
 * A **Policy Decision Point** that evaluates ODRL. The reference implementation is the
   [ODRL-PAP](https://github.com/SEAMWARE/odrl-pap) and its `/validate` endpoint; the project depends
   on the endpoint contract, not on that implementation.
+* **A PDP that matches the request's action.** A request with action `use` must be answered only by rules
+  whose action is `use` or broader, never by a `read` rule (exact matching and ODRL's `includedIn` hierarchy
+  both qualify). See [DECISIONS.md AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension).
+* **The policy schema, hosted.** See [Hosting the schema](#hosting-the-schema).
 * **Callers must forward the end user's token.** A caller acting on a user's behalf that sends no
   token is, to this filter, anonymous. See
   [ARCHITECTURE.md § Identity](./ARCHITECTURE.md#identity-who-is-calling).
@@ -100,3 +107,63 @@ answers that `400` too, so writes referencing governed entities fail until the P
   or `/category`. Restrict those operations to trusted providers at the gateway or identity layer in
   front of the API. See
   [ARCHITECTURE.md § How inherited policies are found](./ARCHITECTURE.md#how-inherited-policies-are-found).
+
+## Hosting the schema
+
+A policy is a schema extension: an entity carrying `accessPolicy` must name a `@schemaLocation` whose schema
+admits it, or the write answers `400`. The project ships
+[`extension-schemas/tmf-access-policy.json`](../../extension-schemas/tmf-access-policy.json); its `$id`, and the
+default the migrator writes, is
+`https://raw.githubusercontent.com/FIWARE/tmforum-api/main/extension-schemas/tmf-access-policy.json`.
+
+Every deployment must serve that file, or a schema that `allOf`s it, at a URL the API can reach, and its
+entities must point there. The API loads the schema to validate a write, so an unreachable
+`@schemaLocation` answers `400`; a deployment without outbound access to GitHub hosts its own copy (the ITs
+serve it from the `schema-provider` ConfigMap in [`k3s/schema-provider`](../../k3s/schema-provider/static-fileserver.yaml)).
+An entity that needs another extension as well names its own schema, which must `allOf`
+`tmf-access-policy.json`.
+
+## Upgrading to one plain access policy
+
+The release that brings [AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension) changes
+what a stored policy means from the deploy on, before any data is migrated: every body is sent to the PDP whole,
+a term's `contractPolicy` is no longer read, and a top-level `accessPolicy` on an offering or specification
+governs `read` and `use`. The migrator's dry run names every entity affected. The procedure, with
+[`migrate-access-policies`](../../data-migrator/README.md#migrate-access-policies):
+
+1. **Before deploying**, run the dry run against the current storage, with the API's configuration so prefixes
+   and `@context`s expand as the deployed API will:
+   `migrate-access-policies --storage <broker|postgresql> --dry-run --access-policy-config <the API's file>`.
+2. Act on its flags:
+   * `unorderable`, `governs-orders`: add a `use` permission to every top-level offering or specification
+     `accessPolicy` (existing or about to be migrated) that should stay orderable. An offering whose orders were
+     gated only by a term's `contractPolicy` (`contract-policy-dropped`) falls back to the default decision at
+     `use` until it has a top-level policy with a `use` permission.
+   * `hidden-on-deploy`: add a `read` permission wherever the body should keep its entity visible, on any binding,
+     catalogs and categories included. For a `use`-only body this holds only under exact action matching at the
+     PDP.
+   * `previously-unreadable`: review the body. The previous release failed closed on it; it is now sent whole
+     and may permit.
+   * `previously-ignored-rules`: review the body. Rules the previous release dropped at `read` (unscoped, or
+     scoped other than `catalog`) now reach the PDP and may narrow or widen visibility.
+   * `previously-not-read`: review the top-level policy on that offering or specification. It was ignored
+     before, and governs `read` and `use` from the deploy on.
+   * A flagged term `accessPolicy` is also the connector's EDC access policy. If adding a `read` rule there is
+     unwanted for `fdsc-edc`, migrate it to the top level, add the `read` rule to the top-level copy, and deploy
+     with `access-policy.legacy-bindings: false` instead; while it is on, the term body still applies at `read`.
+3. **Update the audit consumers.** Every log query, dashboard or alert that matches the audit field `scope` must
+   match `action` from the deploy on, with the values `catalog` and `contract.negotiation` becoming `read` and
+   `use`.
+4. Deploy with `access-policy.legacy-bindings: true` (the default; it logs a deprecation `WARN` at startup).
+   The legacy bindings keep deciding visibility, at `read` only.
+5. Author the `use` permissions, and run `migrate-access-policies --dry-run` again.
+6. Run `migrate-access-policies --apply`. It copies a single legacy body verbatim to the top level and never
+   merges, overwrites a different top-level policy or a foreign `@schemaLocation`; it reports those for manual
+   work. `--apply --remove-legacy` also removes the `authorizationPolicy` characteristic and needs a write freeze
+   on product and service specifications while it runs; a plain `--apply` needs none. A term's `accessPolicy` is
+   never removed, because `fdsc-edc` still reads it.
+7. Set `access-policy.legacy-bindings: false`.
+
+The runbook ([RUNBOOK_POSTGRESQL.md](../../data-migrator/RUNBOOK_POSTGRESQL.md)) carries the same steps for a
+PostgreSQL migration.
+
