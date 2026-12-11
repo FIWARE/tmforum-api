@@ -59,11 +59,13 @@ public class ContractPolicyCheck {
 	private final PolicyResourceRenderer renderer;
 	private final AccessPolicyProperties properties;
 	private final AccessAuditPublisher auditPublisher;
+	private final ResourceConstraintDetector detector;
 
 	public ContractPolicyCheck(@StorageAdapter EntityRepository delegate,
 			PolicyEnforcingEntityRepository entityDecorator, PolicyCarriers policyCarriers,
 			PolicyResolver policyResolver, PolicyDecider decider, PolicyResourceRenderer renderer,
-			AccessPolicyProperties properties, AccessAuditPublisher auditPublisher) {
+			AccessPolicyProperties properties, AccessAuditPublisher auditPublisher,
+			ResourceConstraintDetector detector) {
 		this.delegate = delegate;
 		this.entityDecorator = entityDecorator;
 		this.policyCarriers = policyCarriers;
@@ -72,6 +74,7 @@ public class ContractPolicyCheck {
 		this.renderer = renderer;
 		this.properties = properties;
 		this.auditPublisher = auditPublisher;
+		this.detector = detector;
 	}
 
 	/**
@@ -144,11 +147,11 @@ public class ContractPolicyCheck {
 	 * own order or quote, so such a policy (an owner clause, an item constraint, an odrl:target) is one the caller can
 	 * satisfy.
 	 */
-	private static ResolvedPolicies subjectSideOnly(ResolvedPolicies resolved, URI id) {
+	private ResolvedPolicies subjectSideOnly(ResolvedPolicies resolved, URI id) {
 		Map<String, ResolvedPolicy> subjectSide = new LinkedHashMap<>();
 		List<UnreadablePolicy> refused = new ArrayList<>();
 		resolved.policies().forEach((digest, policy) -> {
-			if (ResourceConstraintDetector.constrainsResourceFor(policy.body(), PolicyAction.USE)) {
+			if (detector.constrainsResourceFor(policy.body(), PolicyAction.USE)) {
 				log.warn(RESOURCE_SIDE_POLICY, policy.label(), id);
 				refused.add(new UnreadablePolicy(id.toString(), policy.label(), RESOURCE_SIDE_REASON, true));
 			} else {

@@ -388,7 +388,7 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 		when(pdp.decide(eq(SHARED_UID), any())).thenReturn(Mono.just(AccessDecision.policy(true, "verdict",
 				SHARED_UID)));
 		build(new DecisionCache(properties, pdp, TestCaches.mapBacked(DecisionCache.CACHE_NAME, new ConcurrentHashMap<>()),
-				TestTokens.CLOCK));
+				new ResourceConstraintDetector(ResourceConstraintDetector.Vocabulary.DEFAULTS), TestTokens.CLOCK));
 		List<StoredReference> shared = Stream.of("first", "second", "third")
 				.map(PolicyEnforcingReferenceReadRepositoryTest::governed).toList();
 		shared.forEach(ref -> carries(ref.id(), SHARED_UID));

@@ -42,6 +42,25 @@ public class AccessPolicyProperties {
 	public static final int DEFAULT_AUDIT_QUEUE_CAPACITY = 10_000;
 	public static final boolean DEFAULT_LEGACY_BINDINGS = true;
 	public static final Map<String, String> DEFAULT_REQUEST_SCOPES = Map.of();
+	// The only place the detector's DSP vocabulary is named (POLICY_EXAMPLES.md § Vocabulary): DspVocabularyGuardTest
+	public static final String DEFAULT_VC_NAMESPACE = "https://w3id.org/fiware/dsc/vc#";
+	public static final String DEFAULT_DSPACE_NAMESPACE = "https://w3id.org/dspace/2024/1/";
+	public static final String DEFAULT_ODRL_CONTEXT = "http://www.w3.org/ns/odrl.jsonld";
+	public static final String DEFAULT_DSPACE_CONTEXT = DEFAULT_DSPACE_NAMESPACE + "context.json";
+	public static final Set<String> DEFAULT_SUBJECT_SIDE_OPERANDS = Set.of(
+			DEFAULT_DSPACE_NAMESPACE + "membershipType",
+			DEFAULT_DSPACE_NAMESPACE + "scope",
+			ResourceConstraintDetector.ODRL_NAMESPACE + "spatial");
+	public static final Set<String> DEFAULT_SUBJECT_SIDE_NAMESPACES = Set.of(DEFAULT_VC_NAMESPACE);
+	public static final Map<String, String> DEFAULT_PREFIXES = Map.of(
+			"vc", DEFAULT_VC_NAMESPACE,
+			"dspace", DEFAULT_DSPACE_NAMESPACE,
+			"odrl", ResourceConstraintDetector.ODRL_NAMESPACE);
+	// Checked by hand: both bind their prefixes to the namespaces of DEFAULT_PREFIXES, set no @vocab and alias none of
+	// the detector's resource keys. The ODRL context also binds bare ODRL terms, which the detector reads by their local
+	// name. A new entry must be checked against the detector.
+	public static final Set<String> DEFAULT_TRUSTED_REMOTE_CONTEXTS = Set.of(DEFAULT_ODRL_CONTEXT,
+			DEFAULT_DSPACE_CONTEXT);
 
 	/**
 	 * Switches the whole feature. Off by default; while off, none of its beans exist.
@@ -149,6 +168,8 @@ public class AccessPolicyProperties {
 	private Audit audit = new Audit();
 
 	private CursorMemoSettings cursorMemo = new CursorMemoSettings();
+
+	private ResourceConstraints resourceConstraints = new ResourceConstraints();
 
 	/** {@link GovernedEntityTypes#ALL} plus {@code additional-governed-types}. */
 	public Set<String> governedTypes() {
@@ -283,5 +304,35 @@ public class AccessPolicyProperties {
 		 * {@code decision-ttl}. A unit is mandatory.
 		 */
 		private Duration ttl = DEFAULT_CURSOR_MEMO_TTL;
+	}
+
+	/**
+	 * The vocabulary {@link ResourceConstraintDetector} reads policies with, to tell whether a decision may be shared
+	 * across resources. Read at startup; a configured value replaces its default whole.
+	 */
+	@ConfigurationProperties("resource-constraints")
+	@Data
+	public static class ResourceConstraints {
+
+		/**
+		 * Left-operand IRIs that constrain only the caller. Too broad an entry shares one resource's verdict with another.
+		 */
+		private Set<String> subjectSideOperands = DEFAULT_SUBJECT_SIDE_OPERANDS;
+
+		/**
+		 * Namespaces whose every IRI, the namespace itself excluded, is a subject-side left operand.
+		 */
+		private Set<String> subjectSideNamespaces = DEFAULT_SUBJECT_SIDE_NAMESPACES;
+
+		/**
+		 * Prefixes a compact IRI expands with unless the policy's own context binds them.
+		 */
+		private Map<String, String> prefixes = DEFAULT_PREFIXES;
+
+		/**
+		 * Remote contexts read as harmless, never fetched. Any other remote context makes a policy opaque. An entry must
+		 * set no {@code @vocab} and alias no ODRL resource key ({@code target}, {@code inheritFrom}, ...).
+		 */
+		private Set<String> trustedRemoteContexts = DEFAULT_TRUSTED_REMOTE_CONTEXTS;
 	}
 }

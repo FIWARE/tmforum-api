@@ -64,7 +64,8 @@ class PolicyEnforcingEntityRepositoryContextTest {
 	/** Configuration-properties definitions, which Micronaut registers ungated; they carry no behaviour. */
 	private static final Set<String> PROPERTIES_BEANS = Set.of(AccessPolicyProperties.class.getName(),
 			AccessPolicyProperties.Jwt.class.getName(), AccessPolicyProperties.Pdp.class.getName(),
-			AccessPolicyProperties.Audit.class.getName(), AccessPolicyProperties.CursorMemoSettings.class.getName());
+			AccessPolicyProperties.Audit.class.getName(), AccessPolicyProperties.CursorMemoSettings.class.getName(),
+			AccessPolicyProperties.ResourceConstraints.class.getName());
 	/** Joins once {@code access-policy.*} is configured at all, so it can reject a non-canonical {@code enabled}. */
 	private static final Set<String> CONFIGURED_BEANS = Stream.concat(PROPERTIES_BEANS.stream(),
 			Stream.of(AccessPolicyConfigurationGuard.class.getName())).collect(Collectors.toSet());

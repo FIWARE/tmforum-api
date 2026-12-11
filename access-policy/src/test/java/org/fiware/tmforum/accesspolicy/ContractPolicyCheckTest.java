@@ -57,6 +57,9 @@ import static org.mockito.Mockito.when;
  */
 class ContractPolicyCheckTest {
 
+	private static final ResourceConstraintDetector DETECTOR =
+			new ResourceConstraintDetector(ResourceConstraintDetector.Vocabulary.DEFAULTS);
+
 	private static final URI OFFERING_ID = URI.create("urn:ngsi-ld:product-offering:offering-1");
 	private static final URI OTHER_OFFERING_ID = URI.create("urn:ngsi-ld:product-offering:offering-2");
 	private static final URI ORDER_ID = URI.create("urn:ngsi-ld:product-order:order-1");
@@ -148,7 +151,7 @@ class ContractPolicyCheckTest {
 
 	private ContractPolicyCheck newCheck(DecisionCache cache) {
 		return new ContractPolicyCheck(delegate, entityDecorator, policyCarriers, policyResolver,
-				new PolicyDecider(cache, properties), renderer, properties, auditPublisher);
+				new PolicyDecider(cache, properties), renderer, properties, auditPublisher, DETECTOR);
 	}
 
 	private static Map<String, Object> order(URI id) {
@@ -567,7 +570,7 @@ class ContractPolicyCheckTest {
 		when(pdp.decide(eq(CONTRACT_UID), any())).thenReturn(Mono.just(AccessDecision.policy(true, PDP_REASON,
 				CONTRACT_UID)));
 		check = newCheck(new DecisionCache(properties, pdp,
-				TestCaches.mapBacked(DecisionCache.CACHE_NAME, new HashMap<>()), TestTokens.CLOCK));
+				TestCaches.mapBacked(DecisionCache.CACHE_NAME, new HashMap<>()), DETECTOR, TestTokens.CLOCK));
 		carries(OFFERING, OFFERING_ID, CONTRACT_UID, subjectOnlyPolicy());
 
 		StepVerifier.create(checkAsConsumer(List.of(OFFERING_ID), ORDER_ID, ORDER)).verifyComplete();
@@ -610,7 +613,7 @@ class ContractPolicyCheckTest {
 		properties.setFailOpen(failOpen);
 		PolicyDecisionPoint pdp = mock(PolicyDecisionPoint.class);
 		check = newCheck(new DecisionCache(properties, pdp,
-				TestCaches.mapBacked(DecisionCache.CACHE_NAME, new HashMap<>()), TestTokens.CLOCK));
+				TestCaches.mapBacked(DecisionCache.CACHE_NAME, new HashMap<>()), DETECTOR, TestTokens.CLOCK));
 		carries(OFFERING, OFFERING_ID, CONTRACT_UID, policy);
 
 		// the order names the caller as provider: whatever its body says, the policy is not asked
@@ -650,7 +653,7 @@ class ContractPolicyCheckTest {
 		when(pdp.decide(eq(CONTRACT_UID), any())).thenReturn(Mono.just(AccessDecision.policy(true, PDP_REASON,
 				CONTRACT_UID)));
 		check = newCheck(new DecisionCache(properties, pdp,
-				TestCaches.mapBacked(DecisionCache.CACHE_NAME, new HashMap<>()), TestTokens.CLOCK));
+				TestCaches.mapBacked(DecisionCache.CACHE_NAME, new HashMap<>()), DETECTOR, TestTokens.CLOCK));
 		carries(OFFERING, OFFERING_ID, CONTRACT_UID, policy);
 
 		StepVerifier.create(checkAsConsumer(List.of(OFFERING_ID), ORDER_ID, ORDER)).verifyComplete();
