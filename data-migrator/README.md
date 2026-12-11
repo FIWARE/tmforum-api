@@ -79,6 +79,7 @@ come out exactly as the application writes them. The step-by-step procedure is i
 | `replay`                | Sends captured API requests to the broker-backed and the PostgreSQL-backed deployment and diffs the responses. |
 | `export`                | The rollback: copies PostgreSQL back into an empty broker and registers a new NGSI-LD subscription per hub, notifying `--notification-endpoint`. |
 | `cleanup-subscriptions` | After the rollback window: deletes the broker subscriptions of the hubs and drops the hubs' `subscription` attribute in PostgreSQL. Needs `--confirm-cutover-final`. |
+| `migrate-access-policies` | Moves each offering's and specification's legacy access policy (a term's `accessPolicy`, the `authorizationPolicy` characteristic) to its top-level `accessPolicy` (AP-24), on `--storage broker` or `--storage postgresql`, and flags bodies whose visibility or orderability changes. See [below](#migrate-access-policies). |
 
 Every command takes `--dry-run`, prints a report per type and exits non-zero on any failure. `--help` on a command
 lists all of its options.
@@ -101,6 +102,56 @@ lists all of its options.
 
 `micronaut.environments` and `MICRONAUT_ENVIRONMENTS` must not be set: the migrator sets the environments of its
 broker and PostgreSQL contexts itself.
+
+### `migrate-access-policies`
+
+AP-24 replaced the scoped policies with one plain `accessPolicy` per entity, a top-level schema extension
+([tmf-access-policy.json](../extension-schemas/tmf-access-policy.json)). This command moves the legacy bindings there.
+It works on one store, so a PostgreSQL-only deployment needs no broker:
+
+```shell
+    java -jar postgresql-migrator.jar migrate-access-policies --storage postgresql \
+        --access-policy-config /path/to/the/api/application.yaml            # dry run, the default
+    java -jar postgresql-migrator.jar migrate-access-policies --storage broker --broker-url http://orion-ld:1026 \
+        --access-policy-config /path/to/the/api/application.yaml --apply [--remove-legacy]
+```
+
+- Run the dry run against the live storage **before** deploying the new API version: it only reads, and its flags
+  name the entities whose visibility or orderability changes with the deploy.
+- For every `ProductOffering`, `ProductSpecification` and `ServiceSpecification` it collects the legacy bodies and
+  writes the single distinct one, verbatim, as top-level `accessPolicy`, setting `@schemaLocation` to
+  `--schema-location` (default the hosted `tmf-access-policy.json`) where it is absent. It skips, and reports,
+  an entity with more than one distinct body (`skipped-manual-merge`: it never merges ODRL), one whose top-level
+  `accessPolicy` differs (`conflict`; an equal one is `skipped-equal`) and one with a foreign `@schemaLocation`
+  (`skipped-custom-schema`: that schema must `allOf` `tmf-access-policy.json`). A term's `contractPolicy` is never
+  moved; it is reported as `contract-policy-dropped`, as its rules no longer apply.
+- `--remove-legacy` also removes the `authorizationPolicy` characteristic in the same write. A term's
+  `accessPolicy` always stays, because `fdsc-edc` still reads it as the EDC access policy. The characteristic list is
+  written whole, so freeze writes on specifications while an `--apply --remove-legacy` run is going; a plain
+  `--apply` writes only the attributes it adds and needs no freeze.
+- Flags, never written: `governs-orders` (a migrated policy now also governs `use`: add a `use` permission if the
+  entity should stay orderable), `unorderable` (an existing top-level policy without a `use`-applicable permission),
+  `hidden-on-deploy` (a body without a `read`-applicable permission, on any binding of any governed type, catalogs
+  and categories included: add a `read` permission where the entity should stay visible; for a `use`-only body this
+  holds only under exact action matching at the PDP), `previously-unreadable` (a body the previous release failed
+  closed on, which is now sent to the PDP whole and may permit), `previously-ignored-rules` (a body the previous
+  release could read, with rules it dropped at `read`, unscoped or scoped other than `catalog`; they now reach the
+  PDP at `read` and may narrow or widen visibility) and `previously-not-read` (a top-level `accessPolicy` on an
+  offering or specification, a binding the previous release did not read there; it now governs `read` and `use`;
+  not raised for a copy of a legacy body the entity still carries, as after an earlier `--apply`).
+  The two `previously-*` checks of a body replay the previous release's policy reader with its fixed vocabulary:
+  a missing or ambiguous `odrl:uid`/`@id`, an untrusted remote `@context`, `@vocab`, an uninterpreted or disallowed
+  key, `odrl:inheritFrom`, a malformed rule and every `dspace:scope` error. The one reason they cannot replay is an
+  `odrl:uid` shared by different bodies along the entity's composition, which the previous release also failed
+  closed on.
+- A PostgreSQL page that fails to map is read again row by row: an unmappable row is reported as an error by its
+  offset, and the rest of the type is still covered.
+- `--access-policy-config` is the API's configuration file (YAML or properties); only its
+  `access-policy.resource-constraints.*` keys are read, so the flags expand prefixes and `@context`s exactly as the
+  deployed API does. Without it the default vocabulary applies, and the report's header says so.
+- Writes go through the storage adapter, so they fire no TMForum event and write no outbox row. On the broker, its
+  own NGSI-LD subscriptions are still notified of every write. The command is idempotent: a second `--apply` run
+  changes nothing.
 
 ### Build and run
 
