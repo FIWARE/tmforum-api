@@ -30,6 +30,7 @@ class MigrateAccessPoliciesReport {
 		HIDDEN_ON_DEPLOY("hidden-on-deploy"),
 		PREVIOUSLY_UNREADABLE("previously-unreadable"),
 		PREVIOUSLY_IGNORED_RULES("previously-ignored-rules"),
+		PREVIOUSLY_NOT_READ("previously-not-read"),
 		NOT_ANALYSED("not-analysed");
 
 		private final String label;

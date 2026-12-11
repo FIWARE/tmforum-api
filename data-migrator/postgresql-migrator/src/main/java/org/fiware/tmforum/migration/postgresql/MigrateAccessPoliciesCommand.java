@@ -59,6 +59,8 @@ class MigrateAccessPoliciesCommand {
 			"was unreadable and failed closed; it is now sent to the PDP whole and may permit: %s";
 	static final String PREVIOUSLY_IGNORED_RULES =
 			"these rules had no effect on visibility before and now reach the PDP at `read`: %s";
+	static final String PREVIOUSLY_NOT_READ =
+			"was not read before AP-24; from the deploy on it governs `read` and `use`";
 	static final String MANUAL_MERGE = "%d different legacy bodies: manual merge needed";
 	static final String CONFLICT = "the top-level accessPolicy differs from the legacy body";
 	static final String CUSTOM_SCHEMA = "custom schema %s: must allOf tmf-access-policy.json";
@@ -159,7 +161,7 @@ class MigrateAccessPoliciesCommand {
 	private void migrateEntity(String type, Governed governedType, Object entity, MigrateAccessPoliciesReport report) {
 		String id = String.valueOf(((EntityWithId) entity).getId());
 		List<CarriedPolicy> carried = carriedPolicies(governedType.carrier(), entity);
-		carried.forEach(policy -> flagVisibility(type, id, policy, report));
+		carried.forEach(policy -> flagVisibility(type, id, governedType.migrated(), policy, report));
 		if (!governedType.migrated()) {
 			return;
 		}
@@ -240,16 +242,23 @@ class MigrateAccessPoliciesCommand {
 		}
 	}
 
-	private void flagVisibility(String type, String id, CarriedPolicy policy, MigrateAccessPoliciesReport report) {
+	private void flagVisibility(String type, String id, boolean migrated, CarriedPolicy policy,
+			MigrateAccessPoliciesReport report) {
 		if (!(policy.value() instanceof Map<?, ?> body)) {
 			return;
 		}
-		Optional<String> unreadable = LegacyScopeClassifier.unreadableScope(body);
-		unreadable.ifPresent(reason -> report.add(new Entry(type, id, Outcome.PREVIOUSLY_UNREADABLE,
-				policy.location(), PREVIOUSLY_UNREADABLE.formatted(reason))));
-		if (unreadable.isEmpty()) {
-			LegacyScopeClassifier.ignoredRules(body).ifPresent(reason -> report.add(new Entry(type, id,
-					Outcome.PREVIOUSLY_IGNORED_RULES, policy.location(), PREVIOUSLY_IGNORED_RULES.formatted(reason))));
+		if (migrated && policy.binding() == PolicyBinding.ACCESS_POLICY) {
+			// the previous release read the top-level binding on catalogs and categories only
+			report.add(new Entry(type, id, Outcome.PREVIOUSLY_NOT_READ, policy.location(), PREVIOUSLY_NOT_READ));
+		} else {
+			Optional<String> unreadable = LegacyPolicyReader.unreadable(body);
+			unreadable.ifPresent(reason -> report.add(new Entry(type, id, Outcome.PREVIOUSLY_UNREADABLE,
+					policy.location(), PREVIOUSLY_UNREADABLE.formatted(reason))));
+			if (unreadable.isEmpty()) {
+				LegacyPolicyReader.ignoredRules(body).ifPresent(reason -> report.add(new Entry(type, id,
+						Outcome.PREVIOUSLY_IGNORED_RULES, policy.location(),
+						PREVIOUSLY_IGNORED_RULES.formatted(reason))));
+			}
 		}
 		try {
 			if (!hasPermission(body, PolicyAction.READ)) {

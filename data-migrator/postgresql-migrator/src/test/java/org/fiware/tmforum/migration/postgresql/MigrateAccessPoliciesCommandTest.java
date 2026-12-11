@@ -62,6 +62,9 @@ class MigrateAccessPoliciesCommandTest {
 	private static final String OFFERING_ID = "urn:ngsi-ld:product-offering:one";
 	private static final String PRODUCT_SPEC_ID = "urn:ngsi-ld:product-specification:one";
 	private static final String SERVICE_SPEC_ID = "urn:ngsi-ld:service-specification:one";
+	private static final String CATALOG_ID = "urn:ngsi-ld:catalog:one";
+	private static final String ODRL_CONTEXT = "http://www.w3.org/ns/odrl.jsonld";
+	private static final String POLICY_UID = "urn:policy:one";
 	private static final String OTHER_CHARACTERISTIC = "colour";
 	private static final int PAGE_SIZE = 2;
 	// the tests start the target without a database
@@ -298,26 +301,51 @@ class MigrateAccessPoliciesCommandTest {
 				messages, printed(report));
 	}
 
-	static Stream<Arguments> scopeCases() {
+	static Stream<Arguments> legacyReaderCases() {
+		Map<String, Object> use = Map.of("action", "use");
 		return Stream.of(
-				Arguments.of(Map.of("action", "use", "dspace:scope", List.of("catalog", "contract.negotiation")), true),
-				Arguments.of(Map.of("action", "use", "dspace:scope", "unknown"), true),
-				Arguments.of(Map.of("action", "use", "dspace:scope", "catalog",
-						"https://w3id.org/dspace/2024/1/scope", "catalog"), true),
-				Arguments.of(Map.of("action", "use", "constraint",
-						List.of(Map.of("leftOperand", "dspace:scope", "rightOperand", "catalog"))), true),
-				Arguments.of(Map.of("action", "use", "dspace:scope", "contract.negotiation"), false),
-				Arguments.of(Map.of("action", "use"), false));
+				Arguments.of("two scopes", legacyBody(Map.of("action", "use",
+						"dspace:scope", List.of("catalog", "contract.negotiation"))), LegacyPolicyReader.UNREADABLE_SCOPE),
+				Arguments.of("unknown scope", legacyBody(Map.of("action", "use", "dspace:scope", "unknown")),
+						LegacyPolicyReader.UNKNOWN_SCOPE.formatted("unknown")),
+				Arguments.of("scope given twice", legacyBody(Map.of("action", "use", "dspace:scope", "catalog",
+						"https://w3id.org/dspace/2024/1/scope", "catalog")), LegacyPolicyReader.SCOPE_GIVEN_TWICE),
+				Arguments.of("scope as a leftOperand", legacyBody(Map.of("action", "use", "constraint",
+								List.of(Map.of("leftOperand", "dspace:scope", "rightOperand", "catalog")))),
+						LegacyPolicyReader.SCOPE_LEFT_OPERAND),
+				Arguments.of("no uid", Map.of("@context", ODRL_CONTEXT, "permission", List.of(use)),
+						LegacyPolicyReader.NO_UID),
+				Arguments.of("uids that disagree", Map.of("@context", ODRL_CONTEXT, "odrl:uid", "urn:policy:one",
+						"http://www.w3.org/ns/odrl/2/uid", "urn:policy:two", "permission", List.of(use)),
+						LegacyPolicyReader.UNREADABLE_UID),
+				Arguments.of("inherited rules", Map.of("@context", ODRL_CONTEXT, "uid", POLICY_UID,
+						"inheritFrom", "urn:policy:parent", "permission", List.of(use)),
+						LegacyPolicyReader.INHERITED_RULES),
+				Arguments.of("untrusted remote context", Map.of("@context", "https://example.org/context.json",
+						"odrl:uid", POLICY_UID, "odrl:permission", List.of(Map.of("odrl:action", "odrl:use"))),
+						LegacyPolicyReader.UNTRUSTED_CONTEXT),
+				Arguments.of("bare key without the ODRL context", Map.of("odrl:uid", POLICY_UID,
+						"permission", List.of(Map.of("odrl:action", "odrl:use"))),
+						LegacyPolicyReader.UNINTERPRETED_KEY.formatted("permission")),
+				Arguments.of("keyword-only rule", legacyBody(Map.of("@id", "urn:rule:one")),
+						LegacyPolicyReader.KEYWORD_ONLY_RULE),
+				Arguments.of("contract.negotiation", legacyBody(Map.of("action", "use",
+						"dspace:scope", "contract.negotiation")), null),
+				Arguments.of("prefixed keys without a context", Map.of("odrl:uid", POLICY_UID,
+						"odrl:permission", List.of(Map.of("odrl:action", "odrl:use"))), null));
 	}
 
-	@ParameterizedTest
-	@MethodSource("scopeCases")
-	void flagsBodiesThePreviousReleaseCouldNotRead(Map<String, Object> rule, boolean unreadable) {
-		store.add(withTop(new ProductOffering(OFFERING_ID), Map.of("permission", List.of(rule))));
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("legacyReaderCases")
+	void flagsBodiesThePreviousReleaseCouldNotRead(String name, Map<String, Object> body, String reason) {
+		store.add(offering(term(body)));
 
 		MigrateAccessPoliciesReport report = run(false, false);
 
-		assertEquals(unreadable ? 1 : 0, report.entries(Outcome.PREVIOUSLY_UNREADABLE).size(), printed(report));
+		List<String> messages = report.entries(Outcome.PREVIOUSLY_UNREADABLE).stream().map(Entry::message).toList();
+		assertEquals(reason == null ? List.of()
+						: List.of(MigrateAccessPoliciesCommand.PREVIOUSLY_UNREADABLE.formatted(reason)),
+				messages, printed(report));
 	}
 
 	static Stream<Arguments> ignoredRuleCases() {
@@ -328,11 +356,11 @@ class MigrateAccessPoliciesCommandTest {
 								Map.of("action", "use", "dspace:scope", "transfer.process")),
 						"1 of 2 rules not scoped catalog (transfer.process)"),
 				Arguments.of("no scope at all", List.of(Map.of("action", "read"), Map.of("action", "use")),
-						"2 of 2 rules not scoped catalog (unscoped)" + LegacyScopeClassifier.WHOLE_BODY_IGNORED),
+						"2 of 2 rules not scoped catalog (unscoped)" + LegacyPolicyReader.WHOLE_BODY_IGNORED),
 				Arguments.of("contract.negotiation only, expanded key",
 						List.of(Map.of("action", "use", "https://w3id.org/dspace/2024/1/scope", "contract.negotiation")),
 						"1 of 1 rules not scoped catalog (contract.negotiation)"
-								+ LegacyScopeClassifier.WHOLE_BODY_IGNORED),
+								+ LegacyPolicyReader.WHOLE_BODY_IGNORED),
 				Arguments.of("catalog only, also as @value", List.of(Map.of("action", "read", "dspace:scope", "catalog"),
 						Map.of("action", "read", "dspace:scope", Map.of("@value", "catalog"))), catalogOnly));
 	}
@@ -340,7 +368,8 @@ class MigrateAccessPoliciesCommandTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("ignoredRuleCases")
 	void flagsRulesThePreviousReleaseIgnoredAtRead(String name, List<Map<String, Object>> rules, String reason) {
-		store.add(withTop(new ProductOffering(OFFERING_ID), Map.of("permission", rules)));
+		store.add(withTop(new Catalog(CATALOG_ID), Map.of("@context", ODRL_CONTEXT, "uid", POLICY_UID,
+				"permission", rules)));
 
 		MigrateAccessPoliciesReport report = run(false, false);
 
@@ -350,15 +379,42 @@ class MigrateAccessPoliciesCommandTest {
 				messages, printed(report));
 	}
 
+	// an EDC-style term body without a uid was hidden fail-closed, not ignored
 	@Test
 	void doesNotFlagIgnoredRulesOfAnUnreadableBody() {
-		store.add(withTop(new ProductOffering(OFFERING_ID),
-				Map.of("permission", List.of(Map.of("action", "use", "dspace:scope", "unknown")))));
+		store.add(offering(term(Map.of("@context", ODRL_CONTEXT, "permission", List.of(Map.of("action", "use"))))));
 
 		MigrateAccessPoliciesReport report = run(false, false);
 
-		assertEquals(1, report.entries(Outcome.PREVIOUSLY_UNREADABLE).size(), printed(report));
+		assertEquals(List.of(MigrateAccessPoliciesCommand.PREVIOUSLY_UNREADABLE.formatted(LegacyPolicyReader.NO_UID)),
+				report.entries(Outcome.PREVIOUSLY_UNREADABLE).stream().map(Entry::message).toList(), printed(report));
 		assertTrue(report.entries(Outcome.PREVIOUSLY_IGNORED_RULES).isEmpty(), printed(report));
+	}
+
+	static Stream<Arguments> topLevelCases() {
+		// uid-less, so the previous reader would have rejected it had it read the binding
+		Map<String, Object> body = Map.of("permission", List.of(Map.of("action", "use")));
+		return Stream.of(
+				Arguments.of(withTop(new ProductOffering(OFFERING_ID), body), true),
+				Arguments.of(withTop(new ProductSpecification(PRODUCT_SPEC_ID), body), true),
+				Arguments.of(withTop(new ServiceSpecification(SERVICE_SPEC_ID), body), true),
+				Arguments.of(withTop(new Catalog(CATALOG_ID), body), false),
+				Arguments.of(withTop(new Category("urn:ngsi-ld:category:one"), body), false));
+	}
+
+	@ParameterizedTest
+	@MethodSource("topLevelCases")
+	void flagsTopLevelBodiesThePreviousReleaseDidNotRead(Entity entity, boolean notReadBefore) {
+		store.add(entity);
+
+		MigrateAccessPoliciesReport report = run(false, false);
+
+		assertEquals(notReadBefore ? 1 : 0, report.entries(Outcome.PREVIOUSLY_NOT_READ).size(), printed(report));
+		assertEquals(notReadBefore ? 0 : 1, report.entries(Outcome.PREVIOUSLY_UNREADABLE).size(), printed(report));
+	}
+
+	private static Map<String, Object> legacyBody(Map<String, Object> rule) {
+		return Map.of("@context", ODRL_CONTEXT, "uid", POLICY_UID, "permission", List.of(rule));
 	}
 
 	@Test
