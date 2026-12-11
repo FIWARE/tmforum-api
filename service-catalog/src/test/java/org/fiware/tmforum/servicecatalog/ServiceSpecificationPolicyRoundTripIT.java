@@ -65,7 +65,9 @@ public class ServiceSpecificationPolicyRoundTripIT extends AbstractApiIT {
 	// postgresql does not read through the entities cache, so it gets no redis run
 	private static final List<String> NGSI_LD_RUNS = List.of(ORION_LD, SCORPIO, ORION_LD + REDIS_SUFFIX,
 			SCORPIO + REDIS_SUFFIX);
-	private static final List<String> ALL_RUNS = Stream.concat(NGSI_LD_RUNS.stream(), Stream.of(POSTGRESQL))
+	// redis caches the decisions, not the entities, so a postgresql run keeps its outcomes with either cache
+	private static final List<String> POSTGRESQL_RUNS = List.of(POSTGRESQL, POSTGRESQL + REDIS_SUFFIX);
+	private static final List<String> ALL_RUNS = Stream.concat(NGSI_LD_RUNS.stream(), POSTGRESQL_RUNS.stream())
 			.toList();
 
 	private static final String SERVICE_SPECIFICATION_PATH = "/serviceSpecification";

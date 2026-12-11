@@ -25,6 +25,7 @@ import org.fiware.tmforum.accesspolicy.StubPolicyDecisionPoint;
 import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
+import org.fiware.tmforum.common.test.StorageTags;
 import org.fiware.tmforum.common.test.TestEntityCleaner;
 import org.fiware.tmforum.product.Category;
 import org.fiware.tmforum.product.CategoryRef;
@@ -38,6 +39,7 @@ import org.fiware.tmforum.storage.EntityRepository;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -478,7 +480,13 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 				"A legacy binding is read at read only while legacy-bindings is on.");
 	}
 
-	/** {@code dspace:scope} is plain ODRL content now: forwarded verbatim at both actions, never unreadable. */
+	/**
+	 * {@code dspace:scope} is plain ODRL content now: forwarded verbatim at both actions, never unreadable. Not on
+	 * Scorpio, which compacts a single-element array - here the target's {@code refinement} - to an object while
+	 * storing, so the body read back differs from the request before the policy layer ever sees it. The same
+	 * compaction is pinned as a lossy outcome in {@code ProductOfferingPolicyRoundTripIT}.
+	 */
+	@Tag(StorageTags.NOT_ON_SCORPIO)
 	@Test
 	public void aDspaceScopeReachesThePdpUnchanged() throws Exception {
 		pdp().permit(DSPACE_POLICY_UID, IDENTITY);
