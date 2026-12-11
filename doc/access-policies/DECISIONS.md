@@ -632,7 +632,12 @@ another component reads ([README § Upgrading](./README.md#upgrading-to-one-plai
   an unreadable or too-deep category, still refuse it through the `read` gate.
 * **No `contractPolicy` bridge.** From the deploy until the provider writes a top-level policy, an offering
   whose orders were gated only by a term's `contractPolicy` falls back to the default decision at `use`
-  (default allow, AP-6). The migrator reports such terms as `contract-policy-dropped`.
+  (default allow, AP-6). The same holds for `contract.negotiation` rules in an `authorizationPolicy`
+  characteristic: it is a legacy binding, skipped at `use`, so it stops gating orders at the deploy. The
+  migrator reports such terms as `contract-policy-dropped` and such specifications as `governs-orders`. The
+  window is avoidable: the previous release does not read a top-level `accessPolicy` on an offering or
+  specification, so the provider writes it, with the `use` permission, before deploying
+  ([upgrade procedure](./README.md#upgrading-to-one-plain-access-policy)).
 * **Visibility changes on deploy (choice 8).** A body without a `read`-applicable permission (an EDC-style term
   `accessPolicy` with only `odrl:use`, an `authorizationPolicy` with only `contract.negotiation` rules, a
   top-level policy with only `use` rules) hides its entity under ODRL default deny from the deploy on, before

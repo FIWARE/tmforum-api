@@ -194,7 +194,10 @@ $MIGRATOR migrate-access-policies --storage <postgresql|broker> [$BROKER] \
 - For an entity that must stay orderable but has no top-level policy yet (`governs-orders`), and for a legacy body
   holding data-plane rules, write the top-level `accessPolicy` by hand instead (access rules plus `use`); the
   migrator then reports `conflict` and leaves it alone. Do not add `use` to the legacy body, which `fdsc-edc` or
-  order activation also reads.
+  order activation also reads. Write it before deploying: the previous release does not read a top-level
+  `accessPolicy` on offerings and specifications, while the new one no longer reads a term's `contractPolicy` or
+  an `authorizationPolicy`'s `contract.negotiation` rules at `use`, so written later the offering's orders fall
+  back to `default-decision` until then. The same goes for `contract-policy-dropped` offerings.
 - Then `--apply`. Do not pass `--remove-legacy` while order activation still reads the `authorizationPolicy`
   characteristic. Once it does not, `--apply --remove-legacy` needs a write freeze on product and service
   specifications, because it rewrites their characteristic list whole.
