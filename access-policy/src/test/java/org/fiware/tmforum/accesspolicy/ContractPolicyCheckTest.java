@@ -648,7 +648,8 @@ class ContractPolicyCheckTest {
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("readSidePolicies")
-	void aResourceSideRuleForAnotherActionDoesNotBlockTheOrder(Map<String, Object> policy) {
+	void aResourceSideRuleForAnotherActionDoesNotBlockTheOrderUnderAnActionMatchingPdp(Map<String, Object> policy) {
+		properties.getPdp().setMatchesAction(true);
 		PolicyDecisionPoint pdp = mock(PolicyDecisionPoint.class);
 		when(pdp.decide(eq(CONTRACT_UID), any())).thenReturn(Mono.just(AccessDecision.policy(true, PDP_REASON,
 				CONTRACT_UID)));
@@ -659,6 +660,26 @@ class ContractPolicyCheckTest {
 		StepVerifier.create(checkAsConsumer(List.of(OFFERING_ID), ORDER_ID, ORDER)).verifyComplete();
 
 		verify(pdp, times(1)).decide(eq(CONTRACT_UID), any());
+	}
+
+	static Stream<Arguments> resourceSideReadPolicies() {
+		// the read-only policy constrains nothing, so it is asked whatever the PDP does with action
+		return readSidePolicies().skip(1);
+	}
+
+	/** Without pdp.matches-action, a read rule's resource constraint could be met by the caller-written order. */
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("resourceSideReadPolicies")
+	void aResourceSideRuleForAnotherActionBlocksTheOrderUnlessThePdpMatchesAction(Map<String, Object> policy) {
+		PolicyDecisionPoint pdp = mock(PolicyDecisionPoint.class);
+		check = newCheck(new DecisionCache(properties, pdp,
+				TestCaches.mapBacked(DecisionCache.CACHE_NAME, new HashMap<>()), DETECTOR, TestTokens.CLOCK));
+		carries(OFFERING, OFFERING_ID, CONTRACT_UID, policy);
+
+		StepVerifier.create(checkAsConsumer(List.of(OFFERING_ID), ORDER_ID, ORDER))
+				.verifyErrorSatisfies(error -> assertEquals(Source.UNREADABLE_POLICY,
+						assertInstanceOf(ContractPolicyDeniedException.class, error).source()));
+		verifyNoInteractions(pdp);
 	}
 
 	@Test

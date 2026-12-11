@@ -33,6 +33,7 @@ import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -61,6 +62,19 @@ class CompositionCacheTest {
 	private final AtomicInteger loads = new AtomicInteger();
 	private Logger logger;
 	private ListAppender<ILoggingEvent> appender;
+
+	/** An entity id equal to an index key's tail never maps to that key. */
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("indexKeys")
+	void noNodeKeyCollidesWithAnIndexKey(String indexKey) {
+		String tail = indexKey.substring(indexKey.lastIndexOf('#') + 1);
+		assertNotEquals(indexKey, CompositionCache.nodeKey(tail));
+		assertNotEquals(indexKey, CompositionCache.nodeKey(indexKey));
+	}
+
+	static Stream<String> indexKeys() {
+		return Stream.of(CompositionCache.CONTAINER_INDEX_KEY, CompositionCache.CONTAINER_INDEX_STAMP_KEY);
+	}
 
 	@BeforeAll
 	static void startContext() {

@@ -12,7 +12,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * A frozen port of the pre-AP-24 reader of one carried policy ({@code ScopedPolicyResolution.read} and its
+ * A frozen port of the previous release's reader of one carried policy ({@code ScopedPolicyResolution.read} and its
  * {@code JsonLdKeys}), so the dry run can say how the previous release treated a body that is now forwarded whole.
  * Uses that release's fixed vocabulary, never the configured one, and never feeds an access decision. Not reproduced:
  * {@code CONFLICTING_UID}, which depends on the other policies of the entity's composition.

@@ -1,5 +1,8 @@
 # Release Notes: contract policies on ordering and quoting
 
+> Superseded by [one plain access policy](./RELEASE_NOTES_PLAIN_ACCESS_POLICY.md): orders and quotes are now
+> decided at action `use` against the offering's top-level `accessPolicy`; `contractPolicy` is not read.
+
 ## Overview
 
 With `access-policy.enabled: true`, `POST` of `/productOrder` and `/quote` asks the PDP, at scope

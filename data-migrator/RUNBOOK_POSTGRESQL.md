@@ -173,18 +173,23 @@ This breaks hub DeleteEvent notifications on the broker path, so a rollback afte
 registers new subscriptions. `--include-orphans` also deletes subscriptions that notify a given callback endpoint
 but that no hub references. Then decommission the broker deployment.
 
-## 10. Access policies (AP-24), any deployment
+## 10. Access policies: one plain accessPolicy per entity, any deployment
 
 Independent of the cutover: before deploying the API version with the plain top-level `accessPolicy`, run the dry
 run on the store the deployment uses, with the API's configuration file:
 
 ```shell
 $MIGRATOR migrate-access-policies --storage <postgresql|broker> [$BROKER] \
+    --schema-location <this deployment's tmf-access-policy.json URL> \
     --access-policy-config <api application.yaml>
 ```
 
-- Add a `read` permission to every body flagged `hidden-on-deploy` whose entity should stay visible, and a `use`
-  permission to every `governs-orders`/`unorderable` entity that should stay orderable. Review `previously-unreadable`
+A successful dry run exits `3` when it reports `contract-policy-dropped`, `governs-orders` or `unorderable`, so a
+rollout pipeline can stop on it; `0` means no order finding is left.
+
+- Add a `read` permission to every body flagged `hidden-on-deploy` whose entity should stay visible, and add a
+  `use` permission to the top-level `accessPolicy` of every `unorderable` entity that should stay orderable (for
+  `governs-orders`, see the next bullet). Review `previously-unreadable`
   bodies: they failed closed before and may permit now. Review `previously-ignored-rules` bodies too: their unscoped
   rules, and those scoped other than `catalog`, had no effect on visibility before and now reach the PDP at `read`,
   which can narrow access (a constraint or prohibition) or widen it (a `use` permission under ODRL's `includedIn`).
@@ -197,8 +202,11 @@ $MIGRATOR migrate-access-policies --storage <postgresql|broker> [$BROKER] \
   order activation also reads. Write it before deploying: the previous release does not read a top-level
   `accessPolicy` on offerings and specifications, while the new one no longer reads a term's `contractPolicy` or
   an `authorizationPolicy`'s `contract.negotiation` rules at `use`, so written later the offering's orders fall
-  back to `default-decision` until then. The same goes for `contract-policy-dropped` offerings.
-- Then `--apply`. Do not pass `--remove-legacy` while order activation still reads the `authorizationPolicy`
+  back to `default-decision` until then. The same goes for `contract-policy-dropped` offerings. To fail safe
+  instead, deploy with `access-policy.default-decision-use: deny` until every such offering has its top-level
+  policy.
+- Deploy the new API version (`legacy-bindings: true`, the default), run the dry run again, then `--apply`, then set
+  `access-policy.legacy-bindings: false`. Do not pass `--remove-legacy` while order activation still reads the `authorizationPolicy`
   characteristic. Once it does not, `--apply --remove-legacy` needs a write freeze on product and service
   specifications, because it rewrites their characteristic list whole.
 - On the broker, the update reaches the broker's own NGSI-LD subscribers; TMForum hubs are not notified.

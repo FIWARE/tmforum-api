@@ -567,8 +567,8 @@ The individual choices:
 
 1. **`scope` leaves the PDP request.** `protocol: "tmf"` and `action` carry the purpose. A PAP whose rules
    are keyed on a scope configures `access-policy.pdp.request-scopes` (action -> scope string, empty by
-   default); `scope` is sent only for an action that has an entry. *The product owner's choice; for wistefan
-   to confirm before merge.*
+   default); `scope` is sent only for an action that has an entry. Confirmed by the product owner: a PAP
+   shared with the connector that keys rules on `scope` must set `request-scopes`.
 2. **The binding decides the purpose, never the body.** `CarriedPolicy` carries a `PolicyBinding`. A legacy
    binding is a visibility policy: asked at `read`, skipped at `use`. `access-policy.legacy-bindings` (default
    `true`, deprecated, a `WARN` at startup while it is on) switches legacy bindings off for every action. It is
@@ -584,10 +584,14 @@ The individual choices:
    containers and their failures included. A container whose `read` policy hides the offering, and an
    unreadable or too-deep category (fail-closed, a too-deep one even under `fail-open`), still make the order
    or quote `400` as before. A missing category is a confirmed absence and restricts nothing at either action.
-   `ContractPolicyCheck` keeps its resource-side refusal, but looks only at the rules that can apply to a
-   `use` request: `permission`, `prohibition` and `obligation` entries whose `action` is absent, not a plain
-   string, or `use` (`odrl:use`, `http://www.w3.org/ns/odrl/2/use`), plus the policy-level keys
-   (`target`, `inheritFrom`). A `read` rule with a UC-7 owner clause no longer makes a policy unorderable.
+   `ContractPolicyCheck` keeps its resource-side refusal over the whole body by default. Only when the operator
+   asserts the PDP requirement below with `access-policy.pdp.matches-action: true` does it look at just the
+   rules that can apply to a `use` request: `permission`, `prohibition` and `obligation` entries whose `action`
+   is absent, not a plain string, or `use` (`odrl:use`, `http://www.w3.org/ns/odrl/2/use`), plus the
+   policy-level keys (`target`, `inheritFrom`). Then a `read` rule with a UC-7 owner clause no longer makes a
+   policy unorderable. The switch defaults to `false` because nothing in this project can verify how the PDP
+   matches actions, and a PDP that ignores `action` would let a caller satisfy a `read` rule's owner clause by
+   naming itself in its own order.
 4. **Filter, then collapse.** Both bindings are collected; the binding/action filter runs first, then
    bodies collapse by canonical digest, and different bodies must all permit. A body present under both
    bindings therefore survives at `use` through its `ACCESS_POLICY` entry, whose location and label are kept.
@@ -637,7 +641,12 @@ another component reads ([README § Upgrading](./README.md#upgrading-to-one-plai
   migrator reports such terms as `contract-policy-dropped` and such specifications as `governs-orders`. The
   window is avoidable: the previous release does not read a top-level `accessPolicy` on an offering or
   specification, so the provider writes it, with the `use` permission, before deploying
-  ([upgrade procedure](./README.md#upgrading-to-one-plain-access-policy)).
+  ([upgrade procedure](./README.md#upgrading-to-one-plain-access-policy)). Accepted risk: under the default
+  `default-decision: allow`, preventing the window rests on the operator. Two safety nets support it: the dry
+  run exits with code `3` when it reports `contract-policy-dropped`, `governs-orders` or `unorderable`, so a
+  rollout pipeline can stop on it, and `access-policy.default-decision-use: deny` makes an offering without a
+  policy unorderable at `use` while leaving `read` at `default-decision`, so the window fails safe instead of
+  open.
 * **Visibility changes on deploy (choice 8).** A body without a `read`-applicable permission (an EDC-style term
   `accessPolicy` with only `odrl:use`, an `authorizationPolicy` with only `contract.negotiation` rules, a
   top-level policy with only `use` rules) hides its entity under ODRL default deny from the deploy on, before
@@ -655,7 +664,8 @@ another component reads ([README § Upgrading](./README.md#upgrading-to-one-plai
   hierarchy (`read` is included in `use`, so a `read` rule never answers a `use` request) both qualify. A PDP
   that ignores `action`, or lets a narrower rule answer a broader request, cannot express UC-2 and would let a
   caller shape the resource a `read` rule checks. This holds for every PDP behind this API, the connector's
-  included.
+  included. The narrower check is therefore opt-in (`pdp.matches-action`, choice 3); without it a `read` rule
+  that constrains the resource makes its policy unorderable, as before.
 * Every deployment must serve `tmf-access-policy.json` (or a schema that `allOf`s it) at a URL the API
   reaches; an unreachable `@schemaLocation` answers `400`.
 * Log consumers must follow the audit rename: queries, dashboards and alerts on `scope` move to `action`.
@@ -672,5 +682,6 @@ another component reads ([README § Upgrading](./README.md#upgrading-to-one-plai
   would keep the two-policy model alive.
 * *Soften choice 8 in the engine (send a body at `read` only if it has a `read` rule).* Rejected: that is a
   body-reading switch again. The dry run makes the change visible instead.
-* *Ask containers at `use` too.* Rejected: the ticket asks the entity's plain policy at `use`; a container's
-  `read` rules would deny every order under default deny.
+* *Ask containers at `use` too.* Rejected: `use` asks only the policies the offering itself agreed to, its own
+  and those of what it is composed of. A container's policy usually has only `read` rules, so under the PDP's
+  default deny it would refuse every order of every offering it lists.

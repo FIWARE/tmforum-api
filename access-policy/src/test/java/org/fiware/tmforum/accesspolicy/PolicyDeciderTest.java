@@ -1,5 +1,6 @@
 package org.fiware.tmforum.accesspolicy;
 
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Decision;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -34,7 +35,30 @@ class PolicyDeciderTest {
 	private static final String REASON = "test";
 
 	private final DecisionCache decisionCache = mock(DecisionCache.class);
-	private final PolicyDecider decider = new PolicyDecider(decisionCache, new AccessPolicyProperties());
+	private final AccessPolicyProperties properties = new AccessPolicyProperties();
+	private final PolicyDecider decider = new PolicyDecider(decisionCache, properties);
+
+	private static Stream<Arguments> defaultDecisions() {
+		return Stream.of(
+				Arguments.of(Decision.ALLOW, null, PolicyAction.READ, true),
+				Arguments.of(Decision.ALLOW, null, PolicyAction.USE, true),
+				Arguments.of(Decision.ALLOW, Decision.DENY, PolicyAction.READ, true),
+				Arguments.of(Decision.ALLOW, Decision.DENY, PolicyAction.USE, false),
+				Arguments.of(Decision.DENY, Decision.ALLOW, PolicyAction.READ, false),
+				Arguments.of(Decision.DENY, Decision.ALLOW, PolicyAction.USE, true));
+	}
+
+	@ParameterizedTest(name = "default {0}, use default {1}, at {2} -> permitted {3}")
+	@MethodSource("defaultDecisions")
+	void anUngovernedEntityGetsTheDefaultOfItsAction(Decision defaultDecision, Decision useDefault,
+			PolicyAction action, boolean expected) {
+		properties.setDefaultDecision(defaultDecision);
+		properties.setDefaultDecisionUse(useDefault);
+
+		StepVerifier.create(decider.decide(new ResolvedPolicies(Map.of(), List.of()), action, () -> RESOURCE, SUBJECT))
+				.assertNext(decision -> assertEquals(expected, decision.permitted()))
+				.verifyComplete();
+	}
 
 	private static Stream<Arguments> twoBodies() {
 		return Stream.of(

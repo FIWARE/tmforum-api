@@ -43,8 +43,8 @@ public class Application implements Runnable {
 	static final String CONFIRM_CUTOVER_FINAL = "--confirm-cutover-final";
 	static final String CONFIRMATION_MISSING = "cleanup-subscriptions breaks hub notifications on the broker, which a "
 			+ "rollback relies on. Run it after the rollback window with " + CONFIRM_CUTOVER_FINAL + ", or use --dry-run.";
-	static final String DEFAULT_ACCESS_POLICY_SCHEMA =
-			"https://raw.githubusercontent.com/FIWARE/tmforum-api/main/extension-schemas/tmf-access-policy.json";
+	// a dry run whose findings change who may order: a rollout pipeline gates on it before deploying
+	static final int ORDER_FINDINGS_EXIT_CODE = 3;
 	private static final String DEFAULT_REPLAY_TIMEOUT_SECONDS = "30";
 	private static final String DEFAULT_REPLAY_REPORT = "replay-report.json";
 	static final String BACKFILL_SKIPPED_FAILED_IMPORT = "Reference backfill skipped: the import failed.";
@@ -257,7 +257,7 @@ public class Application implements Runnable {
 
 	@Command(name = "migrate-access-policies", description = "Move each offering's and specification's legacy access "
 			+ "policy (term accessPolicy, authorizationPolicy characteristic) to its top-level accessPolicy, and flag "
-			+ "bodies whose visibility or orderability changes with AP-24. A dry run unless --apply is given.")
+			+ "bodies whose visibility or orderability changes with the plain access-policy release. A dry run unless --apply is given.")
 	int migrateAccessPolicies(@Mixin MigrationContexts contexts,
 			@Option(names = "--storage", required = true,
 					description = "Store to migrate: " + TARGET_POSTGRESQL + " or " + TARGET_BROKER + ".") String storage,
@@ -267,8 +267,9 @@ public class Application implements Runnable {
 			@Option(names = "--remove-legacy", description = "Also remove the authorizationPolicy characteristic in the "
 					+ "same write; a term's accessPolicy always stays. Freeze writes on specifications while it runs.")
 			boolean removeLegacy,
-			@Option(names = "--schema-location", defaultValue = DEFAULT_ACCESS_POLICY_SCHEMA,
-					description = "@schemaLocation set where it is absent.") URI schemaLocation,
+			@Option(names = "--schema-location", required = true, description = "@schemaLocation set where it is "
+					+ "absent: the deployment's own copy of tmf-access-policy.json, or a schema that allOfs it.")
+			URI schemaLocation,
 			@Option(names = "--access-policy-config", description = "The API's configuration file (YAML or "
 					+ "properties); only its access-policy.resource-constraints keys are read. Without it the flags use "
 					+ "the default vocabulary.") Path accessPolicyConfig,
@@ -318,8 +319,14 @@ public class Application implements Runnable {
 				recordEscaperDrift(contexts, report::error);
 			}
 			report.print(spec.commandLine().getOut());
-			return exitCode(report.succeeded());
+			return accessPolicyExitCode(report, apply);
 		}
+	}
+
+	/** {@link #ORDER_FINDINGS_EXIT_CODE} for a successful dry run reporting order findings, else the usual code. */
+	static int accessPolicyExitCode(MigrateAccessPoliciesReport report, boolean apply) {
+		return report.succeeded() && !apply && report.hasOrderFindings() ? ORDER_FINDINGS_EXIT_CODE
+				: exitCode(report.succeeded());
 	}
 
 	/** The detector vocabulary the started context binds, from {@code --access-policy-config} or the defaults. */

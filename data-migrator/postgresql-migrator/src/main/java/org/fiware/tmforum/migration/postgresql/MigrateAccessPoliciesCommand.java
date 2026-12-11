@@ -42,15 +42,15 @@ import java.util.stream.Collectors;
 /**
  * Moves each offering's and specification's single legacy policy (term {@code accessPolicy}, {@code authorizationPolicy}
  * characteristic) to its top-level {@code accessPolicy}, and flags bodies whose visibility or orderability changes
- * with AP-24 on every governed type. Never merges bodies and never removes a term's {@code accessPolicy}, which the
+ * with the plain access-policy release on every governed type. Never merges bodies and never removes a term's {@code accessPolicy}, which the
  * connector still reads. Writes partial objects only, so a concurrent change of another attribute survives.
  */
 @Slf4j
 class MigrateAccessPoliciesCommand {
 
 	static final String CONTRACT_POLICY = "contractPolicy";
-	static final String GOVERNS_ORDERS =
-			"now governs orders: add a `use` permission if it should stay orderable";
+	static final String GOVERNS_ORDERS = "now governs orders: if it should stay orderable, write its top-level "
+			+ "accessPolicy by hand before deploying (its access rules plus a `use` permission); do not edit the legacy body";
 	static final String UNORDERABLE = "no `use`-applicable permission: the entity becomes unorderable once deployed";
 	static final String HIDDEN_ON_DEPLOY =
 			"no `read`-applicable permission: add a `read` permission where the body should keep the entity visible";
@@ -61,7 +61,7 @@ class MigrateAccessPoliciesCommand {
 	static final String PREVIOUSLY_IGNORED_RULES =
 			"these rules had no effect on visibility before and now reach the PDP at `read`: %s";
 	static final String PREVIOUSLY_NOT_READ =
-			"was not read before AP-24; from the deploy on it governs `read` and `use`";
+			"was not read by the previous release; from the deploy on it governs `read` and `use`";
 	static final String MANUAL_MERGE = "%d different legacy bodies: manual merge needed";
 	static final String CONFLICT = "the top-level accessPolicy differs from the legacy body";
 	static final String CUSTOM_SCHEMA = "custom schema %s: must allOf tmf-access-policy.json";

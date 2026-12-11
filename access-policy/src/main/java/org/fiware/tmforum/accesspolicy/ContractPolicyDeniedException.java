@@ -3,23 +3,24 @@ package org.fiware.tmforum.accesspolicy;
 import java.net.URI;
 
 /**
- * A write referencing an entity whose contract policy does not permit it. The message names the entity and the policy
- * uid only, never claims, token, PDP reason or rendered resource; {@code common} maps it to {@code 403}.
+ * A write referencing an entity whose access policies do not grant it {@code use}. The message names the entity and the
+ * policy label only, never claims, token, PDP reason or rendered resource; {@code common} maps it to {@code 403}.
  */
 public class ContractPolicyDeniedException extends RuntimeException {
 
-	private static final String POLICY_MESSAGE = "%s may not be contracted: contract policy %s denies it. "
-			+ "Present a credential that this policy accepts, or ask the offering's provider which one it requires.";
+	private static final String POLICY_MESSAGE = "%s may not be ordered: its access policy %s does not grant use to "
+			+ "this caller. Present a credential that this policy accepts, or ask the offering's provider which one it "
+			+ "requires.";
 	// a policy the server refuses to evaluate: no credential satisfies it, only its provider can fix it
 	private static final String UNREADABLE_POLICY_MESSAGE =
-			"%s may not be contracted: its contract policy %s cannot be evaluated. Contact the offering's provider.";
-	// e.g. a policy without odrl:uid: still the provider's to fix, never "no policy"
-	private static final String UNREADABLE_NO_UID_MESSAGE =
-			"%s may not be contracted: one of its policies cannot be evaluated. Contact the offering's provider.";
+			"%s may not be ordered: its access policy %s cannot be evaluated for use. Contact the offering's provider.";
+	// no label to name: still the provider's to fix, never "no policy"
+	private static final String UNREADABLE_NO_UID_MESSAGE = "%s may not be ordered: one of its access policies cannot "
+			+ "be evaluated for use. Contact the offering's provider.";
 	// a server defect, not the caller's
-	private static final String UNRENDERABLE_MESSAGE = "%s may not be contracted: the order or quote could not be "
-			+ "checked against its contract policy. Contact the operator of this API.";
-	private static final String NO_POLICY_MESSAGE = "%s may not be contracted: no contract policy permits it. "
+	private static final String UNRENDERABLE_MESSAGE = "%s may not be ordered: the order or quote could not be "
+			+ "checked against its access policy. Contact the operator of this API.";
+	private static final String NO_POLICY_MESSAGE = "%s may not be ordered: no access policy grants use. "
 			+ "Contact the offering's provider.";
 
 	private final URI entityId;
@@ -51,7 +52,7 @@ public class ContractPolicyDeniedException extends RuntimeException {
 		return entityId;
 	}
 
-	/** The denying policy's uid; null for the default decision or an unrenderable resource. */
+	/** The denying policy's label (uid, else digest); null for the default decision or an unrenderable resource. */
 	public String policyUid() {
 		return policyUid;
 	}

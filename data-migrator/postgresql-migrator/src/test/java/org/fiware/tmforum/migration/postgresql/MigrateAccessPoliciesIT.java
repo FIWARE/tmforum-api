@@ -58,7 +58,8 @@ class MigrateAccessPoliciesIT {
 	private static final String COUNT_OUTBOX = "SELECT count(*) FROM tmforum.event_outbox";
 	private static final List<String> SEEDED_TYPES = List.of(ProductOffering.TYPE_PRODUCT_OFFERING,
 			ProductSpecification.TYPE_PRODUCT_SPECIFICATION);
-	private static final URI SCHEMA = URI.create(Application.DEFAULT_ACCESS_POLICY_SCHEMA);
+	private static final URI SCHEMA = URI.create(
+			"https://raw.githubusercontent.com/FIWARE/tmforum-api/main/extension-schemas/tmf-access-policy.json");
 	private static final String ACCESS_POLICY = "accessPolicy";
 	private static final String AUTHORIZATION_POLICY = "authorizationPolicy";
 	private static final String OTHER_CHARACTERISTIC = "colour";
@@ -124,7 +125,8 @@ class MigrateAccessPoliciesIT {
 		contexts = null;
 
 		assertEquals(CommandLine.ExitCode.OK, new CommandLine(new Application())
-				.execute("migrate-access-policies", "--storage", Application.TARGET_POSTGRESQL, "--apply"));
+				.execute("migrate-access-policies", "--storage", Application.TARGET_POSTGRESQL, "--apply",
+						"--schema-location", SCHEMA.toString()));
 
 		contexts = new MigrationContexts();
 		new CommandLine(contexts).parseArgs();

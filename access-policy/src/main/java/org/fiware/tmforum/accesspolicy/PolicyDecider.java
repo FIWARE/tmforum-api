@@ -40,7 +40,7 @@ class PolicyDecider {
 	 */
 	Mono<AccessDecision> decide(ResolvedPolicies resolved, PolicyAction action,
 			Supplier<ValidationRequest.Resource> resource, Subject subject) {
-		boolean defaultAllows = properties.getDefaultDecision() == Decision.ALLOW;
+		boolean defaultAllows = properties.defaultDecisionFor(action) == Decision.ALLOW;
 		// a container's policy may narrow but never widen the default: no container writer can expose an entity
 		if (resolved.isEmpty() || (resolved.containerHeldOnly() && !defaultAllows)) {
 			return Mono.just(AccessDecision.defaultDecision(defaultAllows));

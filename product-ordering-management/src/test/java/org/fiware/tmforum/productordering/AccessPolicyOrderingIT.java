@@ -81,6 +81,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @MicronautTest(packages = {"org.fiware.tmforum.productordering"}, contextBuilder = FirstMatchConfigContextBuilder.class)
 @Property(name = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
+// the stub PDP answers each action from its own rules only
+@Property(name = "access-policy.pdp.matches-action", value = "true")
 // only a ref whose href names this host is external; the refs of every other test carry no href
 @Property(name = "references.external-hosts", value = AccessPolicyOrderingIT.EXTERNAL_HOST)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)

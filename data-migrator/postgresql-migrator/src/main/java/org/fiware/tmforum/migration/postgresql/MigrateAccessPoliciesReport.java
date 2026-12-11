@@ -3,8 +3,10 @@ package org.fiware.tmforum.migration.postgresql;
 import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -14,6 +16,9 @@ import java.util.TreeMap;
 class MigrateAccessPoliciesReport {
 
 	private static final String ROW_FORMAT = "%-28s %-30s %-70s %s%n";
+	/** Outcomes after which anyone who can see the entity may order it, or nobody can. */
+	static final Set<Outcome> ORDER_FINDINGS = EnumSet.of(Outcome.CONTRACT_POLICY_DROPPED, Outcome.GOVERNS_ORDERS,
+			Outcome.UNORDERABLE);
 
 	/** What happened to an entity, or what a dry run found about one of its bodies. */
 	enum Outcome {
@@ -79,6 +84,10 @@ class MigrateAccessPoliciesReport {
 		return errors.isEmpty();
 	}
 
+	boolean hasOrderFindings() {
+		return entries.stream().anyMatch(entry -> ORDER_FINDINGS.contains(entry.outcome()));
+	}
+
 	List<Entry> entries() {
 		return List.copyOf(entries);
 	}
@@ -108,6 +117,10 @@ class MigrateAccessPoliciesReport {
 		scanned.forEach((type, count) -> out.printf("  scanned %s: %d%n", type, count));
 		out.printf("  without legacy policy: %d%n", withoutLegacy);
 		counts().forEach((outcome, count) -> out.printf("  %s: %d%n", outcome.label(), count));
+		if (hasOrderFindings()) {
+			out.println("Orders change for the entities flagged contract-policy-dropped, governs-orders or unorderable: "
+					+ "review them before deploying.");
+		}
 		out.println(succeeded() ? "Access policy migration succeeded." : "Access policy migration FAILED.");
 		out.flush();
 	}

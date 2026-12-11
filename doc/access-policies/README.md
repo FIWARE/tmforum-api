@@ -112,9 +112,10 @@ answers that `400` too, so writes referencing governed entities fail until the P
 
 A policy is a schema extension: an entity carrying `accessPolicy` must name a `@schemaLocation` whose schema
 admits it, or the write answers `400`. The project ships
-[`extension-schemas/tmf-access-policy.json`](../../extension-schemas/tmf-access-policy.json); its `$id`, and the
-default the migrator writes, is
-`https://raw.githubusercontent.com/FIWARE/tmforum-api/main/extension-schemas/tmf-access-policy.json`.
+[`extension-schemas/tmf-access-policy.json`](../../extension-schemas/tmf-access-policy.json); its `$id` is
+`https://raw.githubusercontent.com/FIWARE/tmforum-api/main/extension-schemas/tmf-access-policy.json`. That URL
+follows the repository's `main` branch, so do not point stored entities at it: the migrator has no default and
+writes whatever `--schema-location` names.
 
 Every deployment must serve that file, or a schema that `allOf`s it, at a URL the API can reach, and its
 entities must point there. The API loads the schema to validate a write, so an unreachable
@@ -133,7 +134,9 @@ governs `read` and `use`. The migrator's dry run names every entity affected. Th
 
 1. **Before deploying**, run the dry run against the current storage, with the API's configuration so prefixes
    and `@context`s expand as the deployed API will:
-   `migrate-access-policies --storage <broker|postgresql> --dry-run --access-policy-config <the API's file>`.
+   `migrate-access-policies --storage <broker|postgresql> --dry-run --schema-location <the hosted schema>
+   --access-policy-config <the API's file>`. It exits `3` while it reports `contract-policy-dropped`,
+   `governs-orders` or `unorderable`, so a rollout pipeline can stop on it.
 2. Act on its flags:
    * `unorderable`: add a `use` permission to the existing top-level `accessPolicy` if the entity should stay
      orderable.
@@ -176,7 +179,13 @@ governs `read` and `use`. The migrator's dry run names every entity affected. Th
    match `action` from the deploy on, with the values `catalog` and `contract.negotiation` becoming `read` and
    `use`.
 4. Deploy with `access-policy.legacy-bindings: true` (the default; it logs a deprecation `WARN` at startup).
-   The legacy bindings keep deciding visibility, at `read` only.
+   The legacy bindings keep deciding visibility, at `read` only. If step 2 is not finished for every order
+   finding, also set `access-policy.default-decision-use: deny`: an offering without a policy is then
+   unorderable instead of orderable by anyone who can see it, while `read` keeps `default-decision`. Remove it
+   once every orderable offering has a policy granting `use`.
+   Leave `access-policy.pdp.matches-action` off unless the PDP answers a `use` request only from `use` (or
+   broader) rules; while it is off, a policy whose `read` rule constrains the resource (an owner clause) is
+   refused at `use` ([ARCHITECTURE.md § Writes](./ARCHITECTURE.md#writes-ordering-and-quoting)).
 5. Finish anything step 2 left over: a `use` permission still missing, or a hand-written top-level policy not
    yet written (orders of that entity were ungated or refused since the deploy). Then run
    `migrate-access-policies --dry-run` again.

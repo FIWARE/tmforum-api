@@ -54,7 +54,8 @@ class MigrateAccessPoliciesCommandTest {
 
 	private static final ObjectMapper OBJECT_MAPPER = JsonMapper.builder().build();
 	private static final EntityTypeRegistry REGISTRY = EntityTypeRegistry.scan();
-	private static final URI SCHEMA = URI.create(Application.DEFAULT_ACCESS_POLICY_SCHEMA);
+	private static final URI SCHEMA = URI.create(
+			"https://raw.githubusercontent.com/FIWARE/tmforum-api/main/extension-schemas/tmf-access-policy.json");
 	private static final URI FOREIGN_SCHEMA = URI.create("https://example.org/own-extension.json");
 	private static final String ACCESS_POLICY = "accessPolicy";
 	private static final String AUTHORIZATION_POLICY = "authorizationPolicy";

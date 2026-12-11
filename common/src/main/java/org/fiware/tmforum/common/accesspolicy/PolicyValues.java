@@ -14,7 +14,7 @@ import java.util.Objects;
  */
 public final class PolicyValues {
 
-	/** The top-level {@code @schemaLocation} extension holding an entity's access policy (AP-24). */
+	/** The top-level {@code @schemaLocation} extension holding an entity's access policy. */
 	public static final String ACCESS_POLICY = "accessPolicy";
 
 	private PolicyValues() {
@@ -32,7 +32,7 @@ public final class PolicyValues {
 				.toList();
 	}
 
-	/** A policy found on a pre-AP-24 binding, bound {@link PolicyBinding#LEGACY_VISIBILITY}. */
+	/** A policy found on a legacy binding, bound {@link PolicyBinding#LEGACY_VISIBILITY}. */
 	public static CarriedPolicy legacy(String location, Object value, ObjectMapper objectMapper) {
 		return carried(location, value, PolicyBinding.LEGACY_VISIBILITY, objectMapper);
 	}

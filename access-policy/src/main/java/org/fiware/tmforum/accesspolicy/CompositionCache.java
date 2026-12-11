@@ -41,12 +41,15 @@ import java.util.function.Supplier;
 public class CompositionCache implements EntityChangeListener {
 
 	public static final String CACHE_NAME = "policy-compositions";
-	// bumped whenever a cached shape changes, so a node or index an older release stored is never bound (AP-24 added
-	// CarriedPolicy.binding); the leading '#' is never in an entity id, so no key collides with another's
+	// bumped whenever a cached shape changes, so a node or index an older release stored is never bound (v2 added
+	// CarriedPolicy.binding). Nodes and the index live in separate namespaces, so no entity id, whatever it holds,
+	// maps to an index key.
 	static final String KEY_VERSION = "v2";
 	private static final String KEY_PREFIX = "#" + KEY_VERSION + "#";
-	static final String CONTAINER_INDEX_KEY = KEY_PREFIX + "container-index";
-	static final String CONTAINER_INDEX_STAMP_KEY = KEY_PREFIX + "container-index-stamp";
+	private static final String NODE_KEY_PREFIX = KEY_PREFIX + "node#";
+	private static final String INDEX_KEY_PREFIX = KEY_PREFIX + "index#";
+	static final String CONTAINER_INDEX_KEY = INDEX_KEY_PREFIX + "container-index";
+	static final String CONTAINER_INDEX_STAMP_KEY = INDEX_KEY_PREFIX + "container-index-stamp";
 	// bounds the scans a persistently failing index costs, and how long contained entities stay closed after recovery;
 	// doubled after each further failure up to the maximum, so a broker too slow for the scan is not rescanned every 5 s
 	static final Duration INDEX_FAILURE_RETRY_INTERVAL = Duration.ofSeconds(5);
@@ -187,7 +190,7 @@ public class CompositionCache implements EntityChangeListener {
 
 	/** The cache key of {@code id}'s node. */
 	static String nodeKey(String id) {
-		return KEY_PREFIX + id;
+		return NODE_KEY_PREFIX + id;
 	}
 
 	/** Detaches {@code key}'s read in flight, if any, so its result is not stored and the next read loads anew. */

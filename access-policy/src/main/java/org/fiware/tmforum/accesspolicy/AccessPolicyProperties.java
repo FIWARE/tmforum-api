@@ -78,6 +78,12 @@ public class AccessPolicyProperties {
 	private Decision defaultDecision = Decision.ALLOW;
 
 	/**
+	 * Decision at action {@code use} (order, quote) for an offering no policy governs; unset falls back to
+	 * {@link #defaultDecision}. {@code deny} fails safe while orders gated by bindings no longer read are migrated.
+	 */
+	private Decision defaultDecisionUse;
+
+	/**
 	 * How {@code X-Total-Count} is computed. {@code exact} degrades to {@code omit} past {@link #maxScan}.
 	 */
 	private TotalCount totalCount = TotalCount.EXACT;
@@ -156,7 +162,7 @@ public class AccessPolicyProperties {
 	private boolean failOpen = false;
 
 	/**
-	 * Deprecated: whether the pre-AP-24 bindings (a term's {@code accessPolicy}, an {@code authorizationPolicy}
+	 * Deprecated: whether the legacy bindings (a term's {@code accessPolicy}, an {@code authorizationPolicy}
 	 * characteristic) are still read as visibility policies. Read per call, so cached compositions do not depend on it.
 	 */
 	private boolean legacyBindings = DEFAULT_LEGACY_BINDINGS;
@@ -184,6 +190,11 @@ public class AccessPolicyProperties {
 	 */
 	public enum Mode {
 		ENFORCE, OBSERVE
+	}
+
+	/** The default decision at {@code action}: {@link #defaultDecisionUse} for {@code use} when set. */
+	public Decision defaultDecisionFor(PolicyAction action) {
+		return action == PolicyAction.USE && defaultDecisionUse != null ? defaultDecisionUse : defaultDecision;
 	}
 
 	/**
@@ -234,6 +245,13 @@ public class AccessPolicyProperties {
 		 * on it; an action without an entry is sent without scope. Read per call.
 		 */
 		private Map<String, String> requestScopes = DEFAULT_REQUEST_SCOPES;
+
+		/**
+		 * Set only for a PDP that answers a request with action {@code a} from rules whose action is {@code a} or
+		 * broader. While false, the {@code use} check refuses a policy any of whose rules, {@code read} rules
+		 * included, may constrain the caller-written order or quote.
+		 */
+		private boolean matchesAction = false;
 	}
 
 	/**

@@ -30,11 +30,14 @@ access-policy:
 The PDP must answer `POST {pdp.url}{pdp.path}` with `200 {"permitted": true|false, "reason": "…"}`; any other
 answer counts as a PDP failure. The request shape is in
 [ARCHITECTURE.md § The PDP contract](../doc/access-policies/ARCHITECTURE.md#the-pdp-contract). Policies are not
-registered at the PDP, they travel with the entity: an offering carries them as `accessPolicy`/`contractPolicy` on a
-`productOfferingTerm`, a catalog or category as a top-level `accessPolicy`, a product or service specification in a
-characteristic value. An extension needs a `@schemaLocation` that admits it, or the write answers `400`. An entity
-without a policy is decided by `default-decision` (default `allow`), so an observe run against unpoliced entities
-logs no would-be drop. See
+registered at the PDP, they travel with the entity. Every governed entity (`ProductOffering`, `ProductSpecification`,
+`ServiceSpecification`, `Catalog`, `Category`) carries at most one ODRL policy as a top-level `accessPolicy`, under a
+`@schemaLocation` that is, or `allOf`s, `tmf-access-policy.json`
+([Hosting the schema](../doc/access-policies/README.md#hosting-the-schema)). Without one the write answers `400`.
+The PDP is asked with action `read` (visible) or `use` (orderable). A term's `contractPolicy` is not read. A term's
+`accessPolicy` and the `authorizationPolicy` characteristic are still read at `read` only while `legacy-bindings` is
+on (deprecated). An entity without a policy is decided by `default-decision` (default `allow`; at `use`,
+`default-decision-use` when set), so an observe run against unpoliced entities logs no would-be drop. See
 [POLICY_EXAMPLES.md](../doc/access-policies/POLICY_EXAMPLES.md#an-entity-restricted-by-a-subject-attribute).
 
 The feature needs three caches. `DecisionCache`, `CursorMemo` and `CompositionCache` are eager and fail the boot
@@ -89,6 +92,7 @@ Durations need a unit (`60s`).
 | `enabled` | `false` | Switches the feature; only lowercase `true`/`false` are accepted. |
 | `mode` | `enforce` | `observe` decides, logs and audits but filters and refuses nothing. |
 | `default-decision` | `allow` | Decision for an entity that carries no policy; `allow` costs no PDP call. |
+| `default-decision-use` | unset | Decision at `use` (order, quote) for an offering that carries no policy; unset uses `default-decision`. `deny` fails safe while orders gated by bindings no longer read are moved to top-level policies. |
 | `total-count` | `exact` | `X-Total-Count` of a filtered list: `exact` (becomes `omit` past `max-scan`), `omit`, or `upstream` (the unfiltered count, leaks the hidden set's size; warned at boot). |
 | `max-scan` | `2000` | Storage entities one list request may read to refill a page or count; a page it cannot fill answers `400`. |
 | `overfetch-factor` | `4` | Multiple of the remaining page read per storage call while refilling. |
@@ -102,9 +106,13 @@ Durations need a unit (`60s`).
 | `index-load-timeout` | `60s` | Longest load of the container index; raise it with `max-container-scan`. |
 | `decision-ttl` | `60s` | Lifetime of a cached PDP decision (also capped by the token's expiry). |
 | `fail-open` | `false` | Whether a PDP call without a verdict, or an unreadable policy, permits. |
+| `legacy-bindings` | `true` | Deprecated. Reads a term's `accessPolicy` and the `authorizationPolicy` characteristic as visibility policies, at `read` only. Warned at boot while on; set to `false` once `migrate-access-policies` has run. |
 | `pdp.url` | none | Absolute base URL of the PDP. Alternatively set `micronaut.http.services.pdp.url(s)`, never both. |
 | `pdp.path` | `/validate` | Decision endpoint below the PDP's base URL. |
 | `pdp.timeout` | `2s` | Timeout of one decision request. |
+| `pdp.request-scopes` | `{}` | A scope string per action (`read`, `use`) sent to the PDP, for a PAP whose rules are keyed on scope. An action without an entry is sent without scope. |
+| `pdp.matches-action` | `false` | Set only for a PDP that answers a request with action `a` from rules whose action is `a` or broader. While `false`, an order or quote is refused for a policy any of whose rules, `read` rules included, may constrain the caller-written resource; while `true`, only its `use`-applicable rules are checked. |
+| `resource-constraints.*` | see [ARCHITECTURE.md](../doc/access-policies/ARCHITECTURE.md) | `subject-side-operands`, `subject-side-namespaces`, `prefixes` and `trusted-remote-contexts`: the vocabulary used to decide whether a policy constrains only the caller. A set value replaces the default whole; an entry that is not an absolute http(s) IRI fails the boot. |
 | `jwt.jwks-uri` | none | Where the token signing keys are published; required, a non-https URI is warned about. |
 | `jwt.issuer` | none | Expected `iss`; required. |
 | `jwt.audience` | unset | Expected `aud`; unset skips the check and is warned about. |
@@ -118,7 +126,8 @@ Durations need a unit (`60s`).
 [AccessPolicyConfigurationGuard](src/main/java/org/fiware/tmforum/accesspolicy/AccessPolicyConfigurationGuard.java)
 fails the boot on a value that does not convert (Micronaut would otherwise bind a misspelt boolean as `false`), on
 a bound below 1, and, while enabled, on a missing or malformed `jwt.jwks-uri`/`jwt.issuer`, on no PDP endpoint or two
-of them, and on a non-positive timeout or memo ttl. It also fails the boot on removed keys, so a leftover cannot be
+of them, on a non-positive timeout or memo ttl, and on a `resource-constraints` entry that is not an absolute
+http(s) IRI. It also fails the boot on removed keys, so a leftover cannot be
 dropped silently: `owner-exempt`, `anonymous-decision`, `bypass-unauthenticated`, `bypass-roles` and `bypass-subjects`
 (the PDP decides every caller, an owner exemption is a rule in the policy) and `derive-catalog-visibility` (a
 catalog's visibility follows its own `accessPolicy` only). Governed types are not configurable beyond

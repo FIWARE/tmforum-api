@@ -31,8 +31,8 @@ import java.util.stream.Collectors;
  * referencing the given entities: their access policies against the order or quote. Entities are read through the
  * {@code read} gate, so one the caller may not read is skipped like an unknown id instead of confirming its existence
  * with a {@code 403}; a read decision the PDP fails answers {@code 503}, as the use decision would. A policy whose
- * {@code use}-applicable rules are not provably subject-only is denied without asking the PDP, even under
- * {@code fail-open}.
+ * rules (only its {@code use}-applicable ones under {@code pdp.matches-action}) are not provably subject-only is
+ * denied without asking the PDP, even under {@code fail-open}.
  */
 @Slf4j
 @Singleton
@@ -145,13 +145,17 @@ public class ContractPolicyCheck {
 	/**
 	 * Refuses, fail-closed, every policy whose {@code use} verdict may depend on the resource: here that is the caller's
 	 * own order or quote, so such a policy (an owner clause, an item constraint, an odrl:target) is one the caller can
-	 * satisfy.
+	 * satisfy. Only {@code use}-applicable rules are checked when {@code pdp.matches-action} is set, else every rule.
 	 */
 	private ResolvedPolicies subjectSideOnly(ResolvedPolicies resolved, URI id) {
 		Map<String, ResolvedPolicy> subjectSide = new LinkedHashMap<>();
 		List<UnreadablePolicy> refused = new ArrayList<>();
 		resolved.policies().forEach((digest, policy) -> {
-			if (detector.constrainsResourceFor(policy.body(), PolicyAction.USE)) {
+			// without a PDP known to match on action, a read rule could be satisfied by the caller-written resource
+			boolean resourceSide = properties.getPdp().isMatchesAction()
+					? detector.constrainsResourceFor(policy.body(), PolicyAction.USE)
+					: detector.constrainsResource(policy.body());
+			if (resourceSide) {
 				log.warn(RESOURCE_SIDE_POLICY, policy.label(), id);
 				refused.add(new UnreadablePolicy(id.toString(), policy.label(), RESOURCE_SIDE_REASON, true));
 			} else {

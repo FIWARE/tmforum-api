@@ -4,6 +4,6 @@ package org.fiware.tmforum.accesspolicy;
 public enum PolicyBinding {
 	/** The top-level {@code accessPolicy} extension; consulted for every action. */
 	ACCESS_POLICY,
-	/** A pre-AP-24 binding: a term's {@code accessPolicy} or an {@code authorizationPolicy} characteristic. */
+	/** A legacy binding, read before the top-level {@code accessPolicy}: a term's {@code accessPolicy} or an {@code authorizationPolicy} characteristic. */
 	LEGACY_VISIBILITY
 }
