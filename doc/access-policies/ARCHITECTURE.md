@@ -508,9 +508,9 @@ scope; the map is empty by default and read per call.
 `a` or broader than `a`, never from a narrower one. Exact action matching and ODRL's `includedIn`
 hierarchy (`read` is included in `use`) both satisfy it. The whole body reaches the PDP at `use`,
 `read` rules included, and a `read` rule may constrain the resource, which at `use` is the
-caller-written order or quote. The contract check skips such rules only when the operator asserts
-this requirement with `pdp.matches-action: true`; by default it is not assumed, and a policy whose
-`read` rule constrains the resource is refused at `use` ([Writes: ordering and quoting](#writes-ordering-and-quoting),
+caller-written order or quote. By default (`pdp.matches-action: true`) the contract check assumes
+this requirement and skips such rules; an operator whose PDP ignores `action` sets it to `false`,
+and a policy whose `read` rule constrains the resource is then refused at `use` ([Writes: ordering and quoting](#writes-ordering-and-quoting),
 [AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension)).
 
 The project depends on this shape, not on the implementation behind it. The reference PDP is the
@@ -845,17 +845,16 @@ without a request, it decides as the anonymous subject, so a lost request contex
   exists, not that the caller may name it. A `use` rule must therefore constrain subject attributes
   only: a caller can name itself `provider` on its own order, so the owner exemption of a `read`
   rule does not carry over. The check enforces this in `ContractPolicyCheck.subjectSideOnly`.
-  By default (`pdp.matches-action: false`) it runs `ResourceConstraintDetector.constrainsResource`
-  over the whole body, `read` rules included, because the whole body reaches the PDP at `use` and
-  this project cannot verify that the PDP ignores a `read` rule there. With
-  `pdp.matches-action: true` it runs `constrainsResourceFor(policy, USE)` instead: the
+  By default (`pdp.matches-action: true`) it runs `constrainsResourceFor(policy, USE)`: the
   policy-level keys (a policy-level `target`, `inheritFrom`, …) and the `permission`,
   `prohibition` and `obligation` rules that can apply to `use` (`applicableRules`): those whose
   `action` is absent, is not a plain string, or names `use` in compact, prefixed or expanded form.
-  A `read` rule with an owner clause or a target refinement then no longer makes the policy
-  unorderable. Set it only for a PDP that never answers a `use` request from a `read` rule
+  A `read` rule with an owner clause or a target refinement does not make the policy unorderable.
+  This relies on a PDP that never answers a `use` request from a `read` rule
   ([Action matching](#the-pdp-contract)); a PDP that ignores `action` would let a caller satisfy
-  a `read` rule's owner clause by naming itself in its own order. A policy whose applicable part is not provably
+  a `read` rule's owner clause by naming itself in its own order. For such a PDP, set
+  `pdp.matches-action: false`: the check then runs `ResourceConstraintDetector.constrainsResource`
+  over the whole body, `read` rules included. A policy whose applicable part is not provably
   subject-only (an `odrl:target`, a `tmf:*` or other resource operand, an unknown operand, an
   untrusted remote context or an `@vocab`) is refused without a PDP call, also under
   `fail-open: true`, as a fail-closed `UNREADABLE_POLICY`; a `WARN` names its label and offering.
@@ -1058,7 +1057,7 @@ stop constant rebuilds: past the limit every contained offering and category is 
 | `enabled` | `false` | the feature is opt-in and its beans do not exist when off |
 | `default-decision` | `allow` | an entity no policy governs behaves as it does today; a deployment with no policies makes zero PDP calls |
 | `default-decision-use` | unset (`default-decision`) | the decision at `use` for an offering no policy governs. `deny` fails safe while orders that were gated by a term's `contractPolicy`, an `authorizationPolicy` or a container are moved to top-level policies |
-| `pdp.matches-action` | `false` | while false, the `use` check refuses a policy any of whose rules, `read` rules included, may constrain the caller-written order or quote; set it only for a PDP that answers a request with action `a` from rules whose action is `a` or broader |
+| `pdp.matches-action` | `true` | asserts that the PDP answers a request with action `a` only from rules whose action is `a` or broader, so the `use` check looks at `use`-applicable rules only; set it to `false` for a PDP that ignores action, and the check then refuses a policy any of whose rules, `read` rules included, may constrain the caller-written order or quote |
 | `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. A `POST` or `PATCH` of `/productOrder` or `/quote` whose contract check gets no verdict answers `503` the same way, and writes nothing. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, a PDP call without a verdict and an unreadable policy permit, on reads, lists and order or quote writes alike, with two exceptions. The unreadables a catalog or category write can cause still deny (see the failure-mode table). A policy whose `use` rules are not provably subject-only always refuses the order or quote ([Writes: ordering and quoting](#writes-ordering-and-quoting)) |
 | `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls, including the count `total-count: exact` computes on every page, and on an NGSI-LD broker the uncached stored-node reads (one `get` each) of a list. A page that cannot be filled within it answers `400` instead of a short page. Sequential paging resumes through the cursor memo with a fresh `max-scan` past its boundary, but a random deep `offset`, the first deep page after any governed write in the cluster, and a deep page after the entry lifetime are bounded by it, so raise it if clients page deep into large governed collections |
 | `max-concurrent-lists` | `32` | bounds the decided lists in flight across all requests, so list work is at most about this × `max-scan`. One more answers `503` instead of queueing in `enforce`; `observe` returns its page undecided |
@@ -1268,7 +1267,7 @@ access-policy:
     path: /validate
     timeout: 2s
     request-scopes: {}          # action (read, use) -> scope string sent in the PDP payload; none by default
-    matches-action: false       # true only for a PDP that never answers use from a read rule; narrows the use check to use rules
+    matches-action: true        # false for a PDP that ignores action; widens the use check to every rule
     # instead of url, a micronaut.http.services.pdp.url(s) service may be set (path is then relative to it); exactly one
     # such a service url carries no path; a base path goes into micronaut.http.services.pdp.path
   jwt:

@@ -3,6 +3,7 @@ package org.fiware.tmforum.migration.postgresql;
 import io.github.wistefan.mapping.UnmappedProperty;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.env.Environment;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.ResourceConstraintDetector.Vocabulary;
 import org.fiware.tmforum.common.domain.Entity;
 import org.fiware.tmforum.common.domain.EntityWithId;
@@ -243,7 +244,7 @@ class MigrateAccessPoliciesCommandTest {
 		assertEquals("productOfferingTerm[0].contractPolicy", dropped.getFirst().location());
 	}
 
-	private record RefusedCase(String name, Map<String, Object> body, boolean refusedByDefault,
+	private record RefusedCase(String name, Map<String, Object> body, boolean refusedIgnoringAction,
 			boolean refusedWhenMatchingAction) {
 		@Override
 		public String toString() {
@@ -258,20 +259,20 @@ class MigrateAccessPoliciesCommandTest {
 				new RefusedCase("target on the use rule", TARGETED_USE_POLICY, true, true));
 	}
 
-	// the order check reads every rule unless the PDP is known to match on action, see ContractPolicyCheck
+	// the order check reads every rule when the PDP is not known to match on action, see ContractPolicyCheck
 	@ParameterizedTest
 	@MethodSource("refusedCases")
 	void flagsATopLevelPolicyTheOrderCheckRefuses(RefusedCase refusedCase) {
 		store.add(withTop(new ProductOffering(OFFERING_ID), refusedCase.body()));
 
-		MigrateAccessPoliciesReport byDefault = run(false, false, Vocabulary.DEFAULTS, false);
+		MigrateAccessPoliciesReport ignoringAction = run(false, false, Vocabulary.DEFAULTS, false);
 		MigrateAccessPoliciesReport matchingAction = run(false, false, Vocabulary.DEFAULTS, true);
 
-		assertEquals(refusedCase.refusedByDefault() ? 1 : 0, byDefault.entries(Outcome.REFUSED_AT_USE).size(),
-				printed(byDefault));
+		assertEquals(refusedCase.refusedIgnoringAction() ? 1 : 0, ignoringAction.entries(Outcome.REFUSED_AT_USE).size(),
+				printed(ignoringAction));
 		assertEquals(refusedCase.refusedWhenMatchingAction() ? 1 : 0,
 				matchingAction.entries(Outcome.REFUSED_AT_USE).size(), printed(matchingAction));
-		assertEquals(refusedCase.refusedByDefault(), byDefault.hasOrderFindings(), printed(byDefault));
+		assertEquals(refusedCase.refusedIgnoringAction(), ignoringAction.hasOrderFindings(), printed(ignoringAction));
 	}
 
 	@ParameterizedTest
@@ -543,7 +544,7 @@ class MigrateAccessPoliciesCommandTest {
 	}
 
 	private MigrateAccessPoliciesReport run(boolean apply, boolean removeLegacy, Vocabulary vocabulary) {
-		return run(apply, removeLegacy, vocabulary, false);
+		return run(apply, removeLegacy, vocabulary, new AccessPolicyProperties.Pdp().isMatchesAction());
 	}
 
 	private MigrateAccessPoliciesReport run(boolean apply, boolean removeLegacy, Vocabulary vocabulary,

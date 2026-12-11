@@ -247,11 +247,11 @@ public class AccessPolicyProperties {
 		private Map<String, String> requestScopes = DEFAULT_REQUEST_SCOPES;
 
 		/**
-		 * Set only for a PDP that answers a request with action {@code a} from rules whose action is {@code a} or
-		 * broader. While false, the {@code use} check refuses a policy any of whose rules, {@code read} rules
-		 * included, may constrain the caller-written order or quote.
+		 * Whether the PDP answers a request with action {@code a} only from rules whose action is {@code a} or broader.
+		 * Set false for a PDP that ignores action: the {@code use} check then refuses a policy any of whose rules,
+		 * {@code read} rules included, may constrain the caller-written order or quote.
 		 */
-		private boolean matchesAction = false;
+		private boolean matchesAction = true;
 	}
 
 	/**

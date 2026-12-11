@@ -111,7 +111,7 @@ Durations need a unit (`60s`).
 | `pdp.path` | `/validate` | Decision endpoint below the PDP's base URL. |
 | `pdp.timeout` | `2s` | Timeout of one decision request. |
 | `pdp.request-scopes` | `{}` | A scope string per action (`read`, `use`) sent to the PDP, for a PAP whose rules are keyed on scope. An action without an entry is sent without scope. |
-| `pdp.matches-action` | `false` | Set only for a PDP that answers a request with action `a` from rules whose action is `a` or broader. While `false`, an order or quote is refused for a policy any of whose rules, `read` rules included, may constrain the caller-written resource; while `true`, only its `use`-applicable rules are checked. |
+| `pdp.matches-action` | `true` | Whether the PDP answers a request with action `a` only from rules whose action is `a` or broader; while `true`, an order or quote is refused, without asking the PDP, only for a policy whose `use`-applicable rules may constrain the caller-written resource. Set `false` for a PDP that ignores action: every rule is then checked, `read` rules included, so a `read` rule's owner clause or `odrl:target` makes the offering unorderable. |
 | `resource-constraints.*` | see [ARCHITECTURE.md](../doc/access-policies/ARCHITECTURE.md) | `subject-side-operands`, `subject-side-namespaces`, `prefixes` and `trusted-remote-contexts`: the vocabulary used to decide whether a policy constrains only the caller. A set value replaces the default whole; an entry that is not an absolute http(s) IRI fails the boot. |
 | `jwt.jwks-uri` | none | Where the token signing keys are published; required, a non-https URI is warned about. |
 | `jwt.issuer` | none | Expected `iss`; required. |

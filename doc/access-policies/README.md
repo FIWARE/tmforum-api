@@ -142,7 +142,8 @@ governs `read` and `use`. The migrator's dry run names every entity affected. Th
      orderable.
    * `refused-at-use`: the order check refuses the body without asking the PDP, because a rule may constrain the
      resource (with `pdp.matches-action: false`, a `read` rule's owner clause or `odrl:target` counts too). Drop
-     that constraint, or set `matches-action: true` if the PDP matches on action.
+     that constraint; if only `read` rules are flagged and the PDP matches on action, set `matches-action` back to
+     `true` (the default).
    * The edits for `governs-orders` and `contract-policy-dropped` below are made now, **before deploying**. The
      previous release does not read a top-level `accessPolicy` on an offering or specification, so a policy
      written now takes effect when the new release starts and not before. Written after the deploy, it leaves a
@@ -186,9 +187,10 @@ governs `read` and `use`. The migrator's dry run names every entity affected. Th
    finding, also set `access-policy.default-decision-use: deny`: an offering without a policy is then
    unorderable instead of orderable by anyone who can see it, while `read` keeps `default-decision`. Remove it
    once every orderable offering has a policy granting `use`.
-   Leave `access-policy.pdp.matches-action` off unless the PDP answers a `use` request only from `use` (or
-   broader) rules; while it is off, a policy whose `read` rule constrains the resource (an owner clause) is
-   refused at `use` ([ARCHITECTURE.md § Writes](./ARCHITECTURE.md#writes-ordering-and-quoting)).
+   `access-policy.pdp.matches-action` is on by default, which asserts that the PDP answers a `use` request only
+   from `use` (or broader) rules. Turn it off for a PDP that ignores action; a policy whose `read` rule
+   constrains the resource (an owner clause) is then refused at `use`
+   ([ARCHITECTURE.md § Writes](./ARCHITECTURE.md#writes-ordering-and-quoting)).
 5. Finish anything step 2 left over: a `use` permission still missing, or a hand-written top-level policy not
    yet written (orders of that entity were ungated or refused since the deploy). Then run
    `migrate-access-policies --dry-run` again.

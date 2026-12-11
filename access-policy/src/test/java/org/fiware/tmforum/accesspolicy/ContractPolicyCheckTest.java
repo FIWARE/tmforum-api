@@ -649,7 +649,6 @@ class ContractPolicyCheckTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("readSidePolicies")
 	void aResourceSideRuleForAnotherActionDoesNotBlockTheOrderUnderAnActionMatchingPdp(Map<String, Object> policy) {
-		properties.getPdp().setMatchesAction(true);
 		PolicyDecisionPoint pdp = mock(PolicyDecisionPoint.class);
 		when(pdp.decide(eq(CONTRACT_UID), any())).thenReturn(Mono.just(AccessDecision.policy(true, PDP_REASON,
 				CONTRACT_UID)));
@@ -667,10 +666,11 @@ class ContractPolicyCheckTest {
 		return readSidePolicies().skip(1);
 	}
 
-	/** Without pdp.matches-action, a read rule's resource constraint could be met by the caller-written order. */
+	/** With pdp.matches-action off, a read rule's resource constraint could be met by the caller-written order. */
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("resourceSideReadPolicies")
-	void aResourceSideRuleForAnotherActionBlocksTheOrderUnlessThePdpMatchesAction(Map<String, Object> policy) {
+	void aResourceSideRuleForAnotherActionBlocksTheOrderUnderAPdpIgnoringAction(Map<String, Object> policy) {
+		properties.getPdp().setMatchesAction(false);
 		PolicyDecisionPoint pdp = mock(PolicyDecisionPoint.class);
 		check = newCheck(new DecisionCache(properties, pdp,
 				TestCaches.mapBacked(DecisionCache.CACHE_NAME, new HashMap<>()), DETECTOR, TestTokens.CLOCK));

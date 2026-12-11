@@ -81,8 +81,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @MicronautTest(packages = {"org.fiware.tmforum.productordering"}, contextBuilder = FirstMatchConfigContextBuilder.class)
 @Property(name = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
-// the stub PDP answers each action from its own rules only
-@Property(name = "access-policy.pdp.matches-action", value = "true")
 // only a ref whose href names this host is external; the refs of every other test carry no href
 @Property(name = "references.external-hosts", value = AccessPolicyOrderingIT.EXTERNAL_HOST)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -513,12 +511,13 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	}
 
 	/**
-	 * With the default {@code pdp.matches-action: false}, a {@code read} rule that may constrain the resource refuses
-	 * the order fail-closed: at use the resource is the caller-written order, which a PDP ignoring action would check.
+	 * With {@code pdp.matches-action: false}, a {@code read} rule that may constrain the resource refuses the order
+	 * fail-closed: at use the resource is the caller-written order, which a PDP ignoring action would check. The stub
+	 * PDP answers each action from its own rules only, so the default {@code true} lets the order through.
 	 */
 	@ParameterizedTest(name = "{0}, matches-action: {1} -> {2}")
 	@MethodSource("resourceSideReadRules")
-	public void aResourceSideReadRuleRefusesTheOrderUnlessThePdpMatchesAction(ResourceSideReadRule rule,
+	public void aResourceSideReadRuleRefusesTheOrderOnlyUnderAPdpIgnoringAction(ResourceSideReadRule rule,
 			boolean matchesAction, HttpStatus expected) {
 		pdp().permit(DSPACE_POLICY_UID, IDENTITY);
 		String offeringId = storeOffering(offering -> withTopLevelPolicy(offering, rule.policy()));

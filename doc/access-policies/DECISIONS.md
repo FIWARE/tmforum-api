@@ -584,14 +584,15 @@ The individual choices:
    containers and their failures included. A container whose `read` policy hides the offering, and an
    unreadable or too-deep category (fail-closed, a too-deep one even under `fail-open`), still make the order
    or quote `400` as before. A missing category is a confirmed absence and restricts nothing at either action.
-   `ContractPolicyCheck` keeps its resource-side refusal over the whole body by default. Only when the operator
-   asserts the PDP requirement below with `access-policy.pdp.matches-action: true` does it look at just the
-   rules that can apply to a `use` request: `permission`, `prohibition` and `obligation` entries whose `action`
-   is absent, not a plain string, or `use` (`odrl:use`, `http://www.w3.org/ns/odrl/2/use`), plus the
-   policy-level keys (`target`, `inheritFrom`). Then a `read` rule with a UC-7 owner clause no longer makes a
-   policy unorderable. The switch defaults to `false` because nothing in this project can verify how the PDP
-   matches actions, and a PDP that ignores `action` would let a caller satisfy a `read` rule's owner clause by
-   naming itself in its own order.
+   `ContractPolicyCheck` applies its resource-side refusal only to the rules that can apply to a `use`
+   request: `permission`, `prohibition` and `obligation` entries whose `action` is absent, not a plain string,
+   or `use` (`odrl:use`, `http://www.w3.org/ns/odrl/2/use`), plus the policy-level keys (`target`,
+   `inheritFrom`). A `read` rule with a UC-7 owner clause therefore does not make a policy unorderable. This
+   relies on the PDP requirement below, which `access-policy.pdp.matches-action` asserts. The switch defaults to
+   `true` (the product owner's decision on the PR): the PDP requirement holds for every PDP behind this API.
+   Nothing in this project can verify how the PDP matches actions, and a PDP that ignores `action` would let a
+   caller satisfy a `read` rule's owner clause by naming itself in its own order, so an operator with such a
+   PDP sets `false` and the refusal covers the whole body again.
 4. **Filter, then collapse.** Both bindings are collected; the binding/action filter runs first, then
    bodies collapse by canonical digest, and different bodies must all permit. A body present under both
    bindings therefore survives at `use` through its `ACCESS_POLICY` entry, whose location and label are kept.
@@ -664,8 +665,8 @@ another component reads ([README § Upgrading](./README.md#upgrading-to-one-plai
   hierarchy (`read` is included in `use`, so a `read` rule never answers a `use` request) both qualify. A PDP
   that ignores `action`, or lets a narrower rule answer a broader request, cannot express UC-2 and would let a
   caller shape the resource a `read` rule checks. This holds for every PDP behind this API, the connector's
-  included. The narrower check is therefore opt-in (`pdp.matches-action`, choice 3); without it a `read` rule
-  that constrains the resource makes its policy unorderable, as before.
+  included. The narrower check is therefore the default (`pdp.matches-action: true`, choice 3); with `false` a
+  `read` rule that constrains the resource makes its policy unorderable, as before.
 * Every deployment must serve `tmf-access-policy.json` (or a schema that `allOf`s it) at a URL the API
   reaches; an unreachable `@schemaLocation` answers `400`.
 * Log consumers must follow the audit rename: queries, dashboards and alerts on `scope` move to `action`.

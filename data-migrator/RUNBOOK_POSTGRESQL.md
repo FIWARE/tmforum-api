@@ -190,7 +190,8 @@ A successful dry run exits `3` when it reports `contract-policy-dropped`, `gover
 - Add a `read` permission to every body flagged `hidden-on-deploy` whose entity should stay visible, and add a
   `use` permission to the top-level `accessPolicy` of every `unorderable` entity that should stay orderable (for
   `governs-orders`, see the next bullet). For `refused-at-use`, drop the resource constraint (owner clause,
-  `odrl:target`) from the flagged rules, or set `pdp.matches-action: true` if the PDP matches on action. Review
+  `odrl:target`) from the flagged rules; under `pdp.matches-action: false` a `read` rule's constraint is flagged
+  too, so set it back to `true` (the default) if the PDP matches on action. Review
   `previously-unreadable`
   bodies: they failed closed before and may permit now. Review `previously-ignored-rules` bodies too: their unscoped
   rules, and those scoped other than `catalog`, had no effect on visibility before and now reach the PDP at `read`,

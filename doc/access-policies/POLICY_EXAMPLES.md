@@ -313,10 +313,10 @@ owner's read costs a PDP call like any other, and a policy without the clause lo
 
 The clause belongs on the `read` permission only. On the `use` permission it would be refused: at `use` the
 forwarded resource is the caller's order, on which the caller can name itself `provider`
-([What the PDP receives](#what-the-pdp-receives)). With `access-policy.pdp.matches-action: true` the API checks
-only the `use`-applicable rules for that, so the `read` rule's clause does not make the offering unorderable. By
-default the switch is off and every rule is checked, so an offering whose policy carries this clause cannot be
-ordered until the operator confirms the PDP matches on action and sets it.
+([What the PDP receives](#what-the-pdp-receives)). With the default `access-policy.pdp.matches-action: true` the
+API checks only the `use`-applicable rules for that, so the `read` rule's clause does not make the offering
+unorderable. An operator whose PDP ignores action sets the switch to `false`; every rule is then checked, and an
+offering whose policy carries this clause cannot be ordered.
 
 ## Actions: which permission is evaluated where
 
@@ -341,10 +341,10 @@ The ODRL `action` of a rule is the only discriminator. This project asks the PDP
 * **A `read` rule may constrain the resource** (`tmf:relatedParty`, `tmf:resourceId`, …). The whole body reaches
   the PDP at `use` too, so this relies on the PDP: it must answer a request with action `a` only from rules whose
   action is `a` or broader. Exact action matching does, and so does ODRL's `includedIn` hierarchy (`read` is
-  included in `use`, so a `read` rule never answers a `use` request). The API does not assume it: only with
-  `access-policy.pdp.matches-action: true` does such a `read` rule leave the offering orderable; without it the
+  included in `use`, so a `read` rule never answers a `use` request). The API assumes it by default
+  (`access-policy.pdp.matches-action: true`), so such a `read` rule leaves the offering orderable; with `false` the
   policy is refused at `use` like a resource-side `use` rule. A PDP that ignores `action`, or lets a narrower rule
-  answer a broader request, must never run with the switch on.
+  answer a broader request, must run with the switch off.
 * Under exact matching a policy without a `read`-applicable permission hides its entity, and one without a
   `use`-applicable permission makes it unorderable. Under ODRL's hierarchy a `use` permission also grants `read`.
   Write both explicitly, as above, and the policy means the same under either.
@@ -474,7 +474,7 @@ removes a term's `accessPolicy`.
 Do not copy the connector's scoping into the top-level policy. A rule scoped the `fdsc-edc` way, with an
 `odrl:target` (an `AssetCollection` with a `dspace:scope` refinement), constrains the resource. On the `use`
 permission it is refused for every order and quote, whatever `access-policy.pdp.matches-action` says. On the
-`read` permission it is refused too while that switch is off (the default). Write the top-level permissions
+`read` permission it is refused too when that switch is off (it is on by default). Write the top-level permissions
 without `target`.
 
 While `legacy-bindings` is on, the term's `accessPolicy` also decides visibility here, whole, at `read`. An

@@ -145,7 +145,7 @@ It works on one store, so a PostgreSQL-only deployment needs no broker:
 - `--access-policy-config` is the API's configuration file (YAML or properties); only its
   `access-policy.resource-constraints.*` keys and `access-policy.pdp.matches-action` are read, so the flags expand
   prefixes and `@context`s, and check orderability, exactly as the deployed API does. Without it the defaults apply
-  (`matches-action: false`), and the report's header says so.
+  (`matches-action: true`), and the report's header says so.
 - Writes go through the storage adapter, so they fire no TMForum event and write no outbox row. On the broker, its
   own NGSI-LD subscriptions are still notified of every write. The command is idempotent: a second `--apply` run
   changes nothing.
@@ -157,7 +157,7 @@ It works on one store, so a PostgreSQL-only deployment needs no broker:
 | `contract-policy-dropped` | a term carries a `contractPolicy`, which is no longer read; its rules no longer gate orders | write the offering's top-level `accessPolicy` by hand before deploying, with a `use` permission for whoever may order it |
 | `governs-orders` | a migrated legacy body now also governs `use` | if the entity should stay orderable, write its top-level `accessPolicy` by hand before deploying (its access rules plus a `use` permission); do not edit the legacy body, which `fdsc-edc` or order activation also reads ([upgrade procedure](../doc/access-policies/README.md#upgrading-to-one-plain-access-policy)) |
 | `unorderable` | an existing top-level `accessPolicy` has no `use`-applicable permission | add a `use` permission to it if the entity should stay orderable |
-| `refused-at-use` | the order and quote check refuses the body without asking the PDP: with `pdp.matches-action: false` (the default) any rule may constrain the resource (a `read` rule's owner clause or `odrl:target` included), with `true` a `use`-applicable rule or a policy-level key does. Raised for an existing top-level `accessPolicy` and for a migrated body | constrain only the caller's attributes on those rules, or set `matches-action: true` if the PDP matches on action ([POLICY_EXAMPLES § Actions](../doc/access-policies/POLICY_EXAMPLES.md#actions-which-permission-is-evaluated-where)) |
+| `refused-at-use` | the order and quote check refuses the body without asking the PDP: with `pdp.matches-action: true` (the default) a `use`-applicable rule or a policy-level key may constrain the resource, with `false` any rule does (a `read` rule's owner clause or `odrl:target` included). Raised for an existing top-level `accessPolicy` and for a migrated body | constrain only the caller's attributes on those rules; a flag on a `read` rule appears only under `matches-action: false`, so set `true` if the PDP matches on action ([POLICY_EXAMPLES § Actions](../doc/access-policies/POLICY_EXAMPLES.md#actions-which-permission-is-evaluated-where)) |
 | `hidden-on-deploy` | the body has no `read`-applicable permission (on any binding, catalogs and categories included) | add a `read` permission where the entity should stay visible; for a `use`-only body this matters only under exact action matching at the PDP |
 | `previously-unreadable` | the previous release failed closed on this body; it is now sent to the PDP whole | review it: it may permit now |
 | `previously-ignored-rules` | the previous release could read the body but dropped some rules at `read` (unscoped, or scoped other than `catalog`); they now reach the PDP at `read` | review them: they may narrow or widen visibility |

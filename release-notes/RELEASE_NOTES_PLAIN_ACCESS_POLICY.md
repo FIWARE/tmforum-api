@@ -17,8 +17,8 @@
 * A term's `accessPolicy` and the `authorizationPolicy` characteristic are still read, at `read` only, while
   `access-policy.legacy-bindings` is `true` (the default, deprecated, warned at boot).
 * New keys: `access-policy.legacy-bindings`, `access-policy.default-decision-use` (fail safe at `use` during
-  the upgrade), `access-policy.pdp.request-scopes`, `access-policy.pdp.matches-action` (opt in to checking only
-  the `use`-applicable rules for resource constraints) and `access-policy.resource-constraints.*`.
+  the upgrade), `access-policy.pdp.request-scopes`, `access-policy.pdp.matches-action` (default `true`: only
+  the `use`-applicable rules are checked for resource constraints) and `access-policy.resource-constraints.*`.
 * `data-migrator`: `migrate-access-policies` moves a single legacy body to the top level and flags every entity
   whose visibility or orderability changes.
 
@@ -32,11 +32,12 @@ Design: [DECISIONS.md AP-11](../doc/access-policies/DECISIONS.md#ap-11--one-plai
   list summary and the logging sink's structured fields.
 * A body without a `read`-applicable permission hides its entity under the PDP's default deny, legacy bindings
   included; a body the previous release refused as unreadable is now forwarded and may permit.
-* With the default `access-policy.pdp.matches-action: false`, an order or quote is refused, without asking the
-  PDP, for a policy any of whose rules may constrain the resource, `read` rules included. A UC-7 owner clause or
-  an `odrl:target` (e.g. a `dspace:scope` refinement) on the `read` rule therefore makes the offering
-  unorderable. Set the switch to `true` only for a PDP that matches on action. `migrate-access-policies` flags
-  such bodies as `refused-at-use`.
+* The PDP must match on action: with the default `access-policy.pdp.matches-action: true`, a UC-7 owner clause
+  or an `odrl:target` (e.g. a `dspace:scope` refinement) on a `read` rule no longer blocks orders, because the
+  order and quote check looks only at the `use`-applicable rules. A PDP that ignores action would let a caller
+  satisfy such a `read` rule with its own order; for one, set the switch to `false`. An order or quote is then
+  refused, without asking the PDP, for a policy any of whose rules may constrain the resource, `read` rules
+  included. `migrate-access-policies` flags bodies the check refuses as `refused-at-use`, following the switch.
 * The `403` texts of an order or quote say "may not be ordered" and name the access policy's label instead of
   "may not be contracted" and the contract policy's uid.
 * Every deployment must serve `tmf-access-policy.json` (or a schema that `allOf`s it) at a URL the API reaches;
