@@ -185,7 +185,9 @@ $MIGRATOR migrate-access-policies --storage <postgresql|broker> [$BROKER] \
 
 - Add a `read` permission to every body flagged `hidden-on-deploy` whose entity should stay visible, and a `use`
   permission to every `governs-orders`/`unorderable` entity that should stay orderable. Review `previously-unreadable`
-  bodies: they failed closed before and may permit now.
+  bodies: they failed closed before and may permit now. Review `previously-ignored-rules` bodies too: their unscoped
+  rules, and those scoped other than `catalog`, had no effect on visibility before and now reach the PDP at `read`,
+  which can narrow access (a constraint or prohibition) or widen it (a `use` permission under ODRL's `includedIn`).
 - Then `--apply`. `--apply --remove-legacy` needs a write freeze on product and service specifications, because it
   rewrites their characteristic list whole.
 - On the broker, the update reaches the broker's own NGSI-LD subscribers; TMForum hubs are not notified.

@@ -320,6 +320,47 @@ class MigrateAccessPoliciesCommandTest {
 		assertEquals(unreadable ? 1 : 0, report.entries(Outcome.PREVIOUSLY_UNREADABLE).size(), printed(report));
 	}
 
+	static Stream<Arguments> ignoredRuleCases() {
+		String catalogOnly = null;
+		return Stream.of(
+				Arguments.of("membership read plus an unconstrained transfer.process use",
+						List.of(Map.of("action", "read", "dspace:scope", "catalog"),
+								Map.of("action", "use", "dspace:scope", "transfer.process")),
+						"1 of 2 rules not scoped catalog (transfer.process)"),
+				Arguments.of("no scope at all", List.of(Map.of("action", "read"), Map.of("action", "use")),
+						"2 of 2 rules not scoped catalog (unscoped)" + LegacyScopeClassifier.WHOLE_BODY_IGNORED),
+				Arguments.of("contract.negotiation only, expanded key",
+						List.of(Map.of("action", "use", "https://w3id.org/dspace/2024/1/scope", "contract.negotiation")),
+						"1 of 1 rules not scoped catalog (contract.negotiation)"
+								+ LegacyScopeClassifier.WHOLE_BODY_IGNORED),
+				Arguments.of("catalog only, also as @value", List.of(Map.of("action", "read", "dspace:scope", "catalog"),
+						Map.of("action", "read", "dspace:scope", Map.of("@value", "catalog"))), catalogOnly));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("ignoredRuleCases")
+	void flagsRulesThePreviousReleaseIgnoredAtRead(String name, List<Map<String, Object>> rules, String reason) {
+		store.add(withTop(new ProductOffering(OFFERING_ID), Map.of("permission", rules)));
+
+		MigrateAccessPoliciesReport report = run(false, false);
+
+		List<String> messages = report.entries(Outcome.PREVIOUSLY_IGNORED_RULES).stream().map(Entry::message).toList();
+		assertEquals(reason == null ? List.of()
+						: List.of(MigrateAccessPoliciesCommand.PREVIOUSLY_IGNORED_RULES.formatted(reason)),
+				messages, printed(report));
+	}
+
+	@Test
+	void doesNotFlagIgnoredRulesOfAnUnreadableBody() {
+		store.add(withTop(new ProductOffering(OFFERING_ID),
+				Map.of("permission", List.of(Map.of("action", "use", "dspace:scope", "unknown")))));
+
+		MigrateAccessPoliciesReport report = run(false, false);
+
+		assertEquals(1, report.entries(Outcome.PREVIOUSLY_UNREADABLE).size(), printed(report));
+		assertTrue(report.entries(Outcome.PREVIOUSLY_IGNORED_RULES).isEmpty(), printed(report));
+	}
+
 	@Test
 	void reportsAStoreFailureAsError() {
 		store.failure = "urn:ngsi-ld:product-offering:broken: cannot map";

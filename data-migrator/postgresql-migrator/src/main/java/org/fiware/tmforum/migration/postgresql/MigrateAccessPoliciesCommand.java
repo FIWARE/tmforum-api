@@ -57,6 +57,8 @@ class MigrateAccessPoliciesCommand {
 			+ "`includedIn` hierarchy already grants `read` through `use`)";
 	static final String PREVIOUSLY_UNREADABLE =
 			"was unreadable and failed closed; it is now sent to the PDP whole and may permit: %s";
+	static final String PREVIOUSLY_IGNORED_RULES =
+			"these rules had no effect on visibility before and now reach the PDP at `read`: %s";
 	static final String MANUAL_MERGE = "%d different legacy bodies: manual merge needed";
 	static final String CONFLICT = "the top-level accessPolicy differs from the legacy body";
 	static final String CUSTOM_SCHEMA = "custom schema %s: must allOf tmf-access-policy.json";
@@ -242,8 +244,13 @@ class MigrateAccessPoliciesCommand {
 		if (!(policy.value() instanceof Map<?, ?> body)) {
 			return;
 		}
-		LegacyScopeClassifier.unreadableScope(body).ifPresent(reason -> report.add(new Entry(type, id,
-				Outcome.PREVIOUSLY_UNREADABLE, policy.location(), PREVIOUSLY_UNREADABLE.formatted(reason))));
+		Optional<String> unreadable = LegacyScopeClassifier.unreadableScope(body);
+		unreadable.ifPresent(reason -> report.add(new Entry(type, id, Outcome.PREVIOUSLY_UNREADABLE,
+				policy.location(), PREVIOUSLY_UNREADABLE.formatted(reason))));
+		if (unreadable.isEmpty()) {
+			LegacyScopeClassifier.ignoredRules(body).ifPresent(reason -> report.add(new Entry(type, id,
+					Outcome.PREVIOUSLY_IGNORED_RULES, policy.location(), PREVIOUSLY_IGNORED_RULES.formatted(reason))));
+		}
 		try {
 			if (!hasPermission(body, PolicyAction.READ)) {
 				report.add(new Entry(type, id, Outcome.HIDDEN_ON_DEPLOY, policy.location(),

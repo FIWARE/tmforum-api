@@ -133,8 +133,12 @@ It works on one store, so a PostgreSQL-only deployment needs no broker:
   entity should stay orderable), `unorderable` (an existing top-level policy without a `use`-applicable permission),
   `hidden-on-deploy` (a body without a `read`-applicable permission, on any binding of any governed type, catalogs
   and categories included: add a `read` permission where the entity should stay visible; for a `use`-only body this
-  holds only under exact action matching at the PDP) and `previously-unreadable` (a body the previous release failed
-  closed on, because of its `dspace:scope`, which is now sent to the PDP whole and may permit).
+  holds only under exact action matching at the PDP), `previously-unreadable` (a body the previous release failed
+  closed on, because of its `dspace:scope`, which is now sent to the PDP whole and may permit) and
+  `previously-ignored-rules` (a readable body with rules the previous release dropped at `read`, unscoped or scoped
+  other than `catalog`; they now reach the PDP at `read` and may narrow or widen visibility).
+- A PostgreSQL page that fails to map is read again row by row: an unmappable row is reported as an error by its
+  offset, and the rest of the type is still covered.
 - `--access-policy-config` is the API's configuration file (YAML or properties); only its
   `access-policy.resource-constraints.*` keys are read, so the flags expand prefixes and `@context`s exactly as the
   deployed API does. Without it the default vocabulary applies, and the report's header says so.

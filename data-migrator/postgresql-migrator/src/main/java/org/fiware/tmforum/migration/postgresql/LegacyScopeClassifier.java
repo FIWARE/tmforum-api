@@ -1,21 +1,24 @@
 package org.fiware.tmforum.migration.postgresql;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
 /**
- * Recognises the {@code dspace:scope} inputs the pre-AP-24 scope reader failed closed on, so the dry run can flag
- * bodies that are now forwarded whole. A heuristic over the raw keys that never feeds an access decision; it
- * does not resolve {@code @context}s.
+ * Recognises the {@code dspace:scope} inputs the pre-AP-24 scope reader failed closed on, and the rules it dropped at
+ * {@code catalog}, so the dry run can flag bodies that are now forwarded whole. A heuristic over the raw keys that
+ * never feeds an access decision; it does not resolve {@code @context}s.
  */
 final class LegacyScopeClassifier {
 
 	static final String DSPACE_NAMESPACE = "https://w3id.org/dspace/2024/1/";
 	private static final String SCOPE = "scope";
 	private static final Set<String> SCOPE_KEYS = Set.of(SCOPE, "dspace:" + SCOPE, DSPACE_NAMESPACE + SCOPE);
-	private static final Set<String> KNOWN_SCOPES = Set.of("catalog", "contract.negotiation", "transfer.process");
+	private static final String CATALOG_SCOPE = "catalog";
+	private static final Set<String> KNOWN_SCOPES = Set.of(CATALOG_SCOPE, "contract.negotiation", "transfer.process");
 	private static final Set<String> RULE_TYPES = Set.of("permission", "prohibition", "obligation");
 	private static final String LEFT_OPERAND = "leftOperand";
 	private static final String VALUE = "@value";
@@ -28,6 +31,9 @@ final class LegacyScopeClassifier {
 	static final String UNKNOWN_SCOPE = "unknown scope value '%s'";
 	static final String MISPLACED_SCOPE = "scope key '%s' outside a top-level rule";
 	static final String SCOPE_LEFT_OPERAND = "scope used as a leftOperand";
+	static final String UNSCOPED = "unscoped";
+	static final String IGNORED_RULES = "%d of %d rules not scoped catalog (%s)";
+	static final String WHOLE_BODY_IGNORED = "; the body had no effect at read";
 
 	private LegacyScopeClassifier() {
 	}
@@ -47,6 +53,45 @@ final class LegacyScopeClassifier {
 			}
 		}
 		return Optional.empty();
+	}
+
+	/**
+	 * Which rules the previous release dropped at {@code catalog} ({@code read}): unscoped ones and those of another
+	 * scope, which now reach the PDP. Empty when every rule was {@code catalog}-scoped; meaningful only for a body
+	 * {@link #unreadableScope} accepts.
+	 */
+	static Optional<String> ignoredRules(Map<?, ?> policy) {
+		int total = 0;
+		List<String> ignored = new ArrayList<>();
+		for (Map.Entry<?, ?> entry : policy.entrySet()) {
+			if (!RULE_TYPES.contains(localName(String.valueOf(entry.getKey())))) {
+				continue;
+			}
+			Object value = entry.getValue();
+			for (Object rule : value instanceof List<?> list ? list : List.of(value)) {
+				if (!(rule instanceof Map<?, ?> map)) {
+					continue;
+				}
+				total++;
+				String scope = declaredScope(map).orElse(UNSCOPED);
+				if (!CATALOG_SCOPE.equals(scope)) {
+					ignored.add(scope);
+				}
+			}
+		}
+		if (ignored.isEmpty()) {
+			return Optional.empty();
+		}
+		String reason = IGNORED_RULES.formatted(ignored.size(), total,
+				String.join(", ", new LinkedHashSet<>(ignored)));
+		return Optional.of(ignored.size() == total ? reason + WHOLE_BODY_IGNORED : reason);
+	}
+
+	private static Optional<String> declaredScope(Map<?, ?> rule) {
+		return rule.entrySet().stream()
+				.filter(entry -> SCOPE_KEYS.contains(String.valueOf(entry.getKey())))
+				.findFirst()
+				.flatMap(entry -> scopeValue(entry.getValue()));
 	}
 
 	private static Optional<String> rules(Object value) {

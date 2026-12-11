@@ -26,11 +26,17 @@ class BrokerAccessPolicyStore implements AccessPolicyStore {
 	private final boolean deleteBeforeWrite;
 
 	BrokerAccessPolicyStore(ApplicationContext sourceContext, EntityTypeRegistry registry) {
-		this.source = new BrokerSource(sourceContext, registry);
-		this.repository = sourceContext.getBean(NgsiLdEntityRepository.class);
 		// with replaceOnUpdate the PATCH removes the other instances itself; Scorpio < 6.0.0 replaces on append
-		this.deleteBeforeWrite = !sourceContext.getBean(GeneralProperties.class).isReplaceOnUpdate()
-				&& !sourceContext.getEnvironment().getActiveNames().contains(BrokerType.SCORPIO.getEnvironment());
+		this(new BrokerSource(sourceContext, registry), sourceContext.getBean(NgsiLdEntityRepository.class),
+				!sourceContext.getBean(GeneralProperties.class).isReplaceOnUpdate()
+						&& !sourceContext.getEnvironment().getActiveNames().contains(BrokerType.SCORPIO.getEnvironment()));
+	}
+
+	// the broker calls are passed in, so tests can fail them
+	BrokerAccessPolicyStore(BrokerSource source, NgsiLdEntityRepository repository, boolean deleteBeforeWrite) {
+		this.source = source;
+		this.repository = repository;
+		this.deleteBeforeWrite = deleteBeforeWrite;
 	}
 
 	@Override
