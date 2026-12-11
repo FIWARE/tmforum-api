@@ -191,8 +191,13 @@ $MIGRATOR migrate-access-policies --storage <postgresql|broker> [$BROKER] \
   A `previously-not-read` body is a top-level `accessPolicy` on an offering or specification that had no effect
   before and governs both `read` and `use` from the deploy on. A top-level copy of a legacy body the entity still
   carries (an earlier `--apply`) is not flagged, because the legacy binding already applied it at `read`.
-- Then `--apply`. `--apply --remove-legacy` needs a write freeze on product and service specifications, because it
-  rewrites their characteristic list whole.
+- For an entity that must stay orderable but has no top-level policy yet (`governs-orders`), and for a legacy body
+  holding data-plane rules, write the top-level `accessPolicy` by hand instead (access rules plus `use`); the
+  migrator then reports `conflict` and leaves it alone. Do not add `use` to the legacy body, which `fdsc-edc` or
+  order activation also reads.
+- Then `--apply`. Do not pass `--remove-legacy` while order activation still reads the `authorizationPolicy`
+  characteristic. Once it does not, `--apply --remove-legacy` needs a write freeze on product and service
+  specifications, because it rewrites their characteristic list whole.
 - On the broker, the update reaches the broker's own NGSI-LD subscribers; TMForum hubs are not notified.
 - Log queries and alerts on the audit key `scope` must move to `action` (`read`/`use`).
 

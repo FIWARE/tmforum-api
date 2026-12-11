@@ -135,10 +135,21 @@ governs `read` and `use`. The migrator's dry run names every entity affected. Th
    and `@context`s expand as the deployed API will:
    `migrate-access-policies --storage <broker|postgresql> --dry-run --access-policy-config <the API's file>`.
 2. Act on its flags:
-   * `unorderable`, `governs-orders`: add a `use` permission to every top-level offering or specification
-     `accessPolicy` (existing or about to be migrated) that should stay orderable. An offering whose orders were
-     gated only by a term's `contractPolicy` (`contract-policy-dropped`) falls back to the default decision at
-     `use` until it has a top-level policy with a `use` permission.
+   * `unorderable`: add a `use` permission to the existing top-level `accessPolicy` if the entity should stay
+     orderable.
+   * `governs-orders`: the entity has no top-level policy yet, so there is nothing of this project's own to edit.
+     Do not add the `use` permission to the legacy body: a term's `accessPolicy` is `fdsc-edc`'s EDC access
+     policy, and the `authorizationPolicy` characteristic is applied to the purchased service at order activation
+     ([§ Authoring](./POLICY_EXAMPLES.md#authoring-for-this-project-and-the-connector)). A plain `--apply` copies
+     the legacy body without `use`, and under the PDP's default deny the entity cannot be ordered from then on.
+     For an entity that must stay orderable, write its top-level `accessPolicy` by hand in step 5 instead: the
+     legacy body's access rules plus a `use` permission, under a `@schemaLocation` that is, or `allOf`s,
+     `tmf-access-policy.json`. The migrator then reports the entity as `conflict` and leaves it alone. The
+     alternative is to let `--apply` copy the body and edit the top-level copy right after it; orders of that
+     entity are refused between the two.
+   * `contract-policy-dropped`: an offering whose orders were gated only by a term's `contractPolicy` falls back
+     to the default decision at `use` from the deploy on, until it has a top-level policy with a `use`
+     permission (written by hand in step 5, as above).
    * `hidden-on-deploy`: add a `read` permission wherever the body should keep its entity visible, on any binding,
      catalogs and categories included. For a `use`-only body this holds only under exact action matching at the
      PDP.
@@ -156,14 +167,29 @@ governs `read` and `use`. The migrator's dry run names every entity affected. Th
    `use`.
 4. Deploy with `access-policy.legacy-bindings: true` (the default; it logs a deprecation `WARN` at startup).
    The legacy bindings keep deciding visibility, at `read` only.
-5. Author the `use` permissions, and run `migrate-access-policies --dry-run` again.
+5. Author the `use` permissions: add them to the existing top-level policies, and write by hand the top-level
+   `accessPolicy` of every `governs-orders` or `contract-policy-dropped` entity that must stay orderable (step 2).
+   Do the same for every legacy body that holds data-plane rules (see the warning below). Then run
+   `migrate-access-policies --dry-run` again.
 6. Run `migrate-access-policies --apply`. It copies a single legacy body verbatim to the top level and never
    merges, overwrites a different top-level policy or a foreign `@schemaLocation`; it reports those for manual
-   work. `--apply --remove-legacy` also removes the `authorizationPolicy` characteristic and needs a write freeze
-   on product and service specifications while it runs; a plain `--apply` needs none. A term's `accessPolicy` is
-   never removed, because `fdsc-edc` still reads it.
+   work. A plain `--apply` needs no write freeze. A term's `accessPolicy` is never removed, because `fdsc-edc`
+   still reads it.
 7. Set `access-policy.legacy-bindings: false`.
 
-The runbook ([RUNBOOK_POSTGRESQL.md](../../data-migrator/RUNBOOK_POSTGRESQL.md)) carries the same steps for a
-PostgreSQL migration.
+**The `authorizationPolicy` characteristic is not only a legacy binding.** The deployment applies it to the
+purchased service at order activation, and its rules there are data-plane rules (what the buyer may do with the
+service), not rules about who may see or order the specification. Two consequences:
+* `--apply` copies the body whole, so its data-plane rules become access rules of the top-level policy and reach
+  the PDP at `read` and `use`. The dry run flags such bodies as `previously-ignored-rules`. Before migrating, split
+  the access rules out: write the top-level `accessPolicy` by hand with only those (step 5), so the migrator
+  reports `conflict` and leaves the characteristic as it is.
+* `--apply --remove-legacy` deletes the characteristic, and with it a policy that order activation still
+  enforces. Do not pass `--remove-legacy` while order activation reads the characteristic. When it no longer
+  does, `--apply --remove-legacy` also needs a write freeze on product and service specifications while it runs,
+  because it rewrites their characteristic list whole.
+
+The runbook ([RUNBOOK_POSTGRESQL.md § 10](../../data-migrator/RUNBOOK_POSTGRESQL.md#10-access-policies-ap-24-any-deployment))
+summarises the dry-run and apply steps for any deployment; the order of deploy, `--apply` and
+`legacy-bindings` is the one above.
 

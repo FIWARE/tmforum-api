@@ -613,7 +613,14 @@ The individual choices:
 `migrate-access-policies` ([data-migrator](../../data-migrator/README.md#migrate-access-policies)) moves a
 single legacy body to the top level. `--remove-legacy` removes only the `authorizationPolicy` characteristic,
 never a term's `accessPolicy`: `fdsc-edc` still reads that one as the EDC access policy, so the duplication is
-deliberate.
+deliberate. The characteristic is not free to remove either: the deployment applies it to the purchased service
+at order activation, so `--remove-legacy` must not be passed while order activation still reads it. Its
+data-plane rules are not access rules, and a plain `--apply`, which copies the body whole, turns them into
+access rules of the top-level policy (`previously-ignored-rules` flags such bodies). A body holding data-plane
+rules is therefore split by hand before migrating: the provider writes the top-level policy with the access
+rules only, and the migrator reports `conflict` and leaves the entity alone. The same hand-written top-level
+policy, with a `use` permission, is the way to keep a `governs-orders` entity orderable without editing a body
+another component reads ([README § Upgrading](./README.md#upgrading-to-one-plain-access-policy)).
 
 **Consequences.**
 * A provider writes one policy per entity, in plain ODRL, and it means the same on every storage. The
