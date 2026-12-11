@@ -43,6 +43,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	private static final String IDENTITY_FIELD = "identity";
 	private static final String TOKEN_FIELD = "token";
 	private static final String PAYLOAD_FIELD = "payload";
+	private static final String ACTION_FIELD = "action";
 	private static final String RESOURCE_FIELD = "resource";
 	private static final String ENTITY_FIELD = "entity";
 	private static final String RELATED_PARTY_FIELD = "relatedParty";
@@ -66,6 +67,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	private final HttpServer server;
 	private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 	private final Map<RuleKey, Answer> rules = new ConcurrentHashMap<>();
+	private final Map<ActionRuleKey, Answer> actionRules = new ConcurrentHashMap<>();
 	private final List<RelatedPartyRule> relatedPartyRules = new CopyOnWriteArrayList<>();
 	private final Set<EntityRule> entityRules = ConcurrentHashMap.newKeySet();
 	private final List<Map<String, Object>> requests = new CopyOnWriteArrayList<>();
@@ -73,6 +75,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	private final AtomicReference<Answer> defaultAnswer = new AtomicReference<>(denyByDefault());
 	private final AtomicReference<Integer> failureStatus = new AtomicReference<>();
 	private final Map<String, Integer> policyFailureStatus = new ConcurrentHashMap<>();
+	private final Map<PolicyAtAction, Integer> actionFailureStatus = new ConcurrentHashMap<>();
 	private final AtomicReference<Duration> delay = new AtomicReference<>(Duration.ZERO);
 
 	private StubPolicyDecisionPoint(HttpServer server) {
@@ -119,6 +122,18 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		return this;
 	}
 
+	/** Like {@link #permit(String, String)}, for requests at {@code action} only; checked before the uid rules. */
+	public StubPolicyDecisionPoint permit(String policyUid, String identity, String action) {
+		actionRules.put(new ActionRuleKey(policyUid, identity, action), new Answer(true, null));
+		return this;
+	}
+
+	/** Like {@link #deny(String, String, String)}, for requests at {@code action} only; checked before the uid rules. */
+	public StubPolicyDecisionPoint deny(String policyUid, String identity, String action, String reason) {
+		actionRules.put(new ActionRuleKey(policyUid, identity, action), new Answer(false, reason));
+		return this;
+	}
+
 	/**
 	 * Permits {@code identity} when the forwarded entity's {@code relatedParty} holds {@code partyId} in {@code role};
 	 * checked before the {@code (uid, identity)} rules. Models a PAP that resolves the party id to the caller's DID,
@@ -156,6 +171,12 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		return this;
 	}
 
+	/** Like {@link #failWith(String, int)}, for requests at {@code action} only. */
+	public StubPolicyDecisionPoint failWith(String policyUid, String action, int status) {
+		actionFailureStatus.put(new PolicyAtAction(policyUid, action), status);
+		return this;
+	}
+
 	/** Holds every answer back by {@code delay}, until {@link #reset()}. */
 	public StubPolicyDecisionPoint delay(Duration delay) {
 		this.delay.set(delay);
@@ -172,6 +193,14 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		return requests.stream()
 				.filter(request -> Objects.equals(policyUid, policyUid(request))
 						&& Objects.equals(identity, identity(request)))
+				.count();
+	}
+
+	/** Like {@link #requestCount(String, String)}, for requests at {@code action} only. */
+	public long requestCount(String policyUid, String identity, String action) {
+		return requests.stream()
+				.filter(request -> Objects.equals(policyUid, policyUid(request))
+						&& Objects.equals(identity, identity(request)) && Objects.equals(action, action(request)))
 				.count();
 	}
 
@@ -197,6 +226,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	/** Drops rules, failures, delay, recorded requests and the count. */
 	public void reset() {
 		rules.clear();
+		actionRules.clear();
 		relatedPartyRules.clear();
 		entityRules.clear();
 		requests.clear();
@@ -204,6 +234,7 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		defaultAnswer.set(denyByDefault());
 		failureStatus.set(null);
 		policyFailureStatus.clear();
+		actionFailureStatus.clear();
 		delay.set(Duration.ZERO);
 	}
 
@@ -241,6 +272,11 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 
 	private static String identity(Map<String, Object> request) {
 		return stringAt(request, JSON_INPUT_FIELD, SUBJECT_FIELD, IDENTITY_FIELD);
+	}
+
+	/** The payload action of a recorded request, {@code null} when absent; lets ITs filter {@link #requests()}. */
+	public static String action(Map<String, Object> request) {
+		return stringAt(request, JSON_INPUT_FIELD, PAYLOAD_FIELD, ACTION_FIELD);
 	}
 
 	private static String entityId(Map<String, Object> request) {
@@ -287,7 +323,8 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 			Integer status = failureStatus.get();
 			String uid = policyUid(request);
 			if (status == null && uid != null) {
-				status = policyFailureStatus.get(uid);
+				status = actionFailureStatus.getOrDefault(new PolicyAtAction(uid, action(request)),
+						policyFailureStatus.get(uid));
 			}
 			if (status != null) {
 				exchange.sendResponseHeaders(status, NO_BODY);
@@ -310,7 +347,8 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 		if (entityRules.contains(new EntityRule(policyUid, entityId(request), identity))) {
 			return new Answer(true, null);
 		}
-		return rules.getOrDefault(new RuleKey(policyUid, identity), defaultAnswer.get());
+		Answer byAction = actionRules.get(new ActionRuleKey(policyUid, identity, action(request)));
+		return byAction != null ? byAction : rules.getOrDefault(new RuleKey(policyUid, identity), defaultAnswer.get());
 	}
 
 	private void pause() {
@@ -337,6 +375,12 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 
 	private static Answer denyByDefault() {
 		return new Answer(false, DEFAULT_DENY_REASON);
+	}
+
+	private record PolicyAtAction(String policyUid, String action) {
+	}
+
+	private record ActionRuleKey(String policyUid, String identity, String action) {
 	}
 
 	private record RuleKey(String policyUid, String identity) {

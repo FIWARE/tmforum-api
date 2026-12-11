@@ -1,6 +1,7 @@
 package org.fiware.tmforum.accesspolicy;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.micronaut.core.annotation.Nullable;
 
 import java.util.Collections;
 import java.util.List;
@@ -18,9 +19,12 @@ public record ValidationRequest(Map<String, Object> policy, JsonInput jsonInput)
 	public static final String VERIFIABLE_CREDENTIAL_CLAIM = "verifiableCredential";
 	public static final String VC_CLAIMS_KEY = "vc";
 
-	/** Builds the request for {@code subject}; {@code policy} is passed through untouched. */
-	public static ValidationRequest of(Map<String, Object> policy, String scope, String action, Resource resource,
-			Subject subject) {
+	/**
+	 * Builds the request for {@code subject}; {@code policy} is passed through untouched. {@code scope} is optional
+	 * (AP-11 {@code request-scopes}), left out of the payload when null.
+	 */
+	public static ValidationRequest of(Map<String, Object> policy, String action, Resource resource, Subject subject,
+			@Nullable String scope) {
 		Objects.requireNonNull(subject, "subject");
 		RequestSubject requestSubject = new RequestSubject(subject.identity(),
 				Map.of(VC_CLAIMS_KEY, presentedCredentials(subject)), subject.token());

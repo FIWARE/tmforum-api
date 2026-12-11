@@ -160,6 +160,7 @@ data:
       },
       "additionalProperties": false
     }
+  # legacy term bindings: the legacy-binding and contractPolicy-ignored ITs need a term admitting both keys
   product-offering-term-policy-schema.json: |-
     {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -176,16 +177,17 @@ data:
           }
       }
     }
-  entity-access-policy-schema.json: |-
+  tmf-access-policy.json: |-
     {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "$id": "http://localhost:3000/entity-access-policy-schema.json",
-      "title": "Test Schema - ODRL access policy on a catalog or category",
-      "description": "Test Schema - ODRL access policy on a catalog or category",
+      "$id": "https://raw.githubusercontent.com/FIWARE/tmforum-api/main/extension-schemas/tmf-access-policy.json",
+      "title": "TMForum Access Policy Extension",
+      "description": "Extends a governed TMForum entity with an optional, opaque ODRL access policy that is forwarded to the policy decision point untouched.",
       "type": "object",
       "properties": {
-          "accessPolicy": {
-              "type": "object"
-          }
+        "accessPolicy": {
+          "type": "object",
+          "description": "The ODRL policy governing access (read, use) to the entity."
+        }
       }
     }

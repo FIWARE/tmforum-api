@@ -3,7 +3,7 @@ package org.fiware.tmforum.product;
 import io.github.wistefan.mapping.UnmappedProperty;
 import org.fiware.tmforum.accesspolicy.ComposedReference;
 import org.fiware.tmforum.accesspolicy.PolicyCarrier;
-import org.fiware.tmforum.accesspolicy.PolicyScope;
+import org.fiware.tmforum.accesspolicy.PolicyAction;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
 import org.fiware.tmforum.accesspolicy.UnreadablePolicy;
 import org.fiware.tmforum.common.domain.EntityWithId;
@@ -40,6 +40,7 @@ class CatalogAndCategoryPolicyCarrierTest {
 			 "odrl:uid": "%s",
 			 "odrl:permission": {"dspace:scope": "catalog", "odrl:action": {"@id": "odrl:read"}}}""".formatted(POLICY_UID);
 	private static final String OTHER_PROPERTY = "otherExtension";
+	private static final String CONTRACT_POLICY = "contractPolicy";
 	private static final String STRING_VALUE = "not a policy";
 	private static final String OTHER_ID_PREFIX = "urn:ngsi-ld:listed:";
 	private static final int SEVERAL = 3;
@@ -72,7 +73,7 @@ class CatalogAndCategoryPolicyCarrierTest {
 				Arguments.of(governed, "an accessPolicy", List.of(property(ProductOfferingPolicyCarrier.ACCESS_POLICY,
 						policy)), List.of(POLICY_UID), List.of()),
 				Arguments.of(governed, "a contractPolicy is ignored",
-						List.of(property(ProductOfferingPolicyCarrier.CONTRACT_POLICY, policy)), List.of(), List.of()),
+						List.of(property(CONTRACT_POLICY, policy)), List.of(), List.of()),
 				Arguments.of(governed, "an unreadable accessPolicy and a null entry",
 						Arrays.asList(null, property(ProductOfferingPolicyCarrier.ACCESS_POLICY, STRING_VALUE)),
 						List.of(), List.of(ProductOfferingPolicyCarrier.ACCESS_POLICY))));
@@ -82,9 +83,9 @@ class CatalogAndCategoryPolicyCarrierTest {
 	@MethodSource("extensions")
 	void resolvesOwnAccessPolicy(Governed governed, String description, List<UnmappedProperty> properties,
 			List<String> expectedUids, List<String> expectedUnreadableLocations) {
-		ResolvedPolicies resolved = governed.carrier().resolve(governed.entity().apply(properties), PolicyScope.CATALOG);
+		ResolvedPolicies resolved = governed.carrier().resolve(governed.entity().apply(properties), PolicyAction.READ, true);
 
-		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()), description);
+		assertEquals(expectedUids, resolved.labels(), description);
 		assertEquals(expectedUnreadableLocations,
 				resolved.unreadable().stream().map(UnreadablePolicy::location).toList(), description);
 	}

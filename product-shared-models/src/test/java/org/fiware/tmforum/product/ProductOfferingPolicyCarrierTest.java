@@ -2,7 +2,7 @@ package org.fiware.tmforum.product;
 
 import io.github.wistefan.mapping.UnmappedProperty;
 import org.fiware.tmforum.accesspolicy.ComposedReference;
-import org.fiware.tmforum.accesspolicy.PolicyScope;
+import org.fiware.tmforum.accesspolicy.PolicyAction;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
 import org.fiware.tmforum.accesspolicy.UnreadablePolicy;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -37,9 +37,12 @@ class ProductOfferingPolicyCarrierTest {
 	private static final String FIRST_CATEGORY_ID = "urn:ngsi-ld:category:first";
 	private static final String SECOND_CATEGORY_ID = "urn:ngsi-ld:category:second";
 	private static final String OTHER_PROPERTY = "otherPolicy";
-	private static final String FIRST_ACCESS = "productOfferingTerm[0].accessPolicy";
-	private static final String FIRST_CONTRACT = "productOfferingTerm[0].contractPolicy";
+	/** The pre-AP-24 term binding that is no longer read. */
+	private static final String CONTRACT_POLICY = "contractPolicy";
 	private static final String SECOND_ACCESS = "productOfferingTerm[1].accessPolicy";
+	/** Stands for a label that fell back to the policy's digest. */
+	private static final String DIGEST_LABEL = "<digest>";
+	private static final String SCOPE_LESS_UID = "urn:policy:scope-less";
 	private static final String SCOPE_LESS_POLICY = """
 			{"@context": {"odrl": "http://www.w3.org/ns/odrl/2/"},
 			 "odrl:uid": "urn:policy:scope-less",
@@ -53,43 +56,55 @@ class ProductOfferingPolicyCarrierTest {
 	static Stream<Arguments> offerings() {
 		JsonNode uc1Term = uc1Term();
 		return Stream.of(
-				Arguments.of("UC-1 term at catalog", offering(uc1PolicyTerm(uc1Term)), PolicyScope.CATALOG,
+				Arguments.of("UC-1 term at catalog", offering(uc1PolicyTerm(uc1Term)), PolicyAction.READ,
 						List.of(UC1_ACCESS_UID), List.of()),
-				Arguments.of("UC-1 term at contract negotiation", offering(uc1PolicyTerm(uc1Term)),
-						PolicyScope.CONTRACT_NEGOTIATION, List.of(UC1_CONTRACT_UID), List.of()),
+				Arguments.of("UC-1 term at contract negotiation ignores its contractPolicy",
+						offering(uc1PolicyTerm(uc1Term)), PolicyAction.USE, List.of(), List.of()),
+				Arguments.of("UC-1 contract rules as top-level accessPolicy",
+						topLevel(uc1Term.get(CONTRACT_POLICY)), PolicyAction.USE,
+						List.of(UC1_CONTRACT_UID), List.of()),
+				Arguments.of("top-level and term accessPolicy together", withTopLevel(
+								offering(uc1PolicyTerm(uc1Term)), uc1Term.get(CONTRACT_POLICY)),
+						PolicyAction.READ, List.of(UC1_CONTRACT_UID, UC1_ACCESS_UID), List.of()),
 				Arguments.of("UC-1 policies as maps", offering(term(
 								property(ProductOfferingPolicyCarrier.ACCESS_POLICY,
 										OBJECT_MAPPER.convertValue(uc1Term.get(ProductOfferingPolicyCarrier.ACCESS_POLICY),
 												Map.class)))),
-						PolicyScope.CATALOG, List.of(UC1_ACCESS_UID), List.of()),
-				Arguments.of("a scope-less term policy", offering(term(
+						PolicyAction.READ, List.of(UC1_ACCESS_UID), List.of()),
+				Arguments.of("a scope-less term policy is forwarded", offering(term(
 								property(ProductOfferingPolicyCarrier.ACCESS_POLICY, OBJECT_MAPPER.readTree(SCOPE_LESS_POLICY)))),
-						PolicyScope.CATALOG, List.of(), List.of()),
-				Arguments.of("a policy without uid and a non-object value", offering(term(
+						PolicyAction.READ, List.of(SCOPE_LESS_UID), List.of()),
+				Arguments.of("a policy without uid and a non-object contractPolicy", offering(term(
 								property(ProductOfferingPolicyCarrier.ACCESS_POLICY, OBJECT_MAPPER.readTree(UID_LESS_POLICY)),
-								property(ProductOfferingPolicyCarrier.CONTRACT_POLICY, STRING_VALUE))),
-						PolicyScope.CATALOG, List.of(), List.of(FIRST_ACCESS, FIRST_CONTRACT)),
+								property(CONTRACT_POLICY, STRING_VALUE))),
+						PolicyAction.READ, List.of(DIGEST_LABEL), List.of()),
 				Arguments.of("an unreadable policy keeps its term index", offering(
 								term(property(OTHER_PROPERTY, STRING_VALUE)),
 								term(property(ProductOfferingPolicyCarrier.ACCESS_POLICY, STRING_VALUE))),
-						PolicyScope.CATALOG, List.of(), List.of(SECOND_ACCESS)),
+						PolicyAction.READ, List.of(), List.of(SECOND_ACCESS)),
 				Arguments.of("a term without policy keys", offering(term(property(OTHER_PROPERTY, STRING_VALUE))),
-						PolicyScope.CATALOG, List.of(), List.of()),
-				Arguments.of("no terms", new ProductOffering(OFFERING_ID), PolicyScope.CATALOG, List.of(), List.of()),
+						PolicyAction.READ, List.of(), List.of()),
+				Arguments.of("no terms", new ProductOffering(OFFERING_ID), PolicyAction.READ, List.of(), List.of()),
 				Arguments.of("null terms, properties and property entries",
 						offering(null, new ProductOfferingTerm(), term((UnmappedProperty) null)),
-						PolicyScope.CATALOG, List.of(), List.of()));
+						PolicyAction.READ, List.of(), List.of()));
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("offerings")
-	void resolvesTermPolicies(String description, ProductOffering offering, PolicyScope scope,
-			List<String> expectedUids, List<String> expectedUnreadableLocations) {
-		ResolvedPolicies resolved = CARRIER.resolve(offering, scope);
+	void resolvesTermPolicies(String description, ProductOffering offering, PolicyAction action,
+			List<String> expectedLabels, List<String> expectedUnreadableLocations) {
+		ResolvedPolicies resolved = CARRIER.resolve(offering, action, true);
 
-		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()), description);
+		assertEquals(expectedLabels, labels(resolved), description);
 		assertEquals(expectedUnreadableLocations,
 				resolved.unreadable().stream().map(UnreadablePolicy::location).toList(), description);
+	}
+
+	private static List<String> labels(ResolvedPolicies resolved) {
+		return resolved.policies().entrySet().stream()
+				.map(entry -> entry.getKey().equals(entry.getValue().label()) ? DIGEST_LABEL : entry.getValue().label())
+				.toList();
 	}
 
 	/** A category list on the offering and the references it adds after the specification's. */
@@ -132,6 +147,16 @@ class ProductOfferingPolicyCarrierTest {
 		return offering;
 	}
 
+	private static ProductOffering topLevel(Object policy) {
+		return withTopLevel(new ProductOffering(OFFERING_ID), policy);
+	}
+
+	private static ProductOffering withTopLevel(ProductOffering offering, Object policy) {
+		offering.setAdditionalProperties(new ArrayList<>(List.of(
+				property(ProductOfferingPolicyCarrier.ACCESS_POLICY, policy))));
+		return offering;
+	}
+
 	private static ProductOfferingTerm term(UnmappedProperty... properties) {
 		ProductOfferingTerm term = new ProductOfferingTerm();
 		term.setAdditionalProperties(new ArrayList<>(Arrays.asList(properties)));
@@ -146,8 +171,8 @@ class ProductOfferingPolicyCarrierTest {
 		return term(
 				property(ProductOfferingPolicyCarrier.ACCESS_POLICY,
 						uc1Term.get(ProductOfferingPolicyCarrier.ACCESS_POLICY)),
-				property(ProductOfferingPolicyCarrier.CONTRACT_POLICY,
-						uc1Term.get(ProductOfferingPolicyCarrier.CONTRACT_POLICY)));
+				property(CONTRACT_POLICY,
+						uc1Term.get(CONTRACT_POLICY)));
 	}
 
 	private static JsonNode uc1Term() {

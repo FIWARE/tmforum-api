@@ -63,8 +63,8 @@ class PolicyCarrierTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("brokenCarriers")
 	void aBrokenWalkIsOneUnreadablePolicy(TestCarrier carrier) {
-		for (PolicyScope scope : PolicyScope.values()) {
-			ResolvedPolicies resolved = carrier.resolve(new Offering(), scope);
+		for (PolicyAction scope : PolicyAction.values()) {
+			ResolvedPolicies resolved = carrier.resolve(new Offering(), scope, true);
 
 			assertEquals(Map.of(), resolved.policies());
 			assertEquals(1, resolved.unreadable().size());

@@ -56,7 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * AP-01: pins whether an ODRL policy on a product offering term, a product specification characteristic value or a
- * catalog or category (top-level extension, AP-14) survives POST -> storage -> GET, and whether it is reachable on
+ * top-level {@code accessPolicy} extension (AP-14, AP-24) survives POST -> storage -> GET, and whether it is reachable on
  * the domain object the storage port returns, read by id and listed (AP-12 decides a listed item on the listed object).
  * Subtrees compare by {@link JsonNode#equals}: key order is ignored, array order, value types and keys are not.
  * The outcomes below were observed on orion-ld, scorpio, postgresql, orion-ld+redis and scorpio+redis.
@@ -73,7 +73,9 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 	// postgresql does not read through the entities cache, so it gets no redis run
 	private static final List<String> NGSI_LD_RUNS = List.of(ORION_LD, SCORPIO, ORION_LD + REDIS_SUFFIX,
 			SCORPIO + REDIS_SUFFIX);
-	private static final List<String> ALL_RUNS = Stream.concat(NGSI_LD_RUNS.stream(), Stream.of(POSTGRESQL))
+	// redis caches the decisions, not the entities, so a postgresql run keeps its outcomes with either cache
+	private static final List<String> POSTGRESQL_RUNS = List.of(POSTGRESQL, POSTGRESQL + REDIS_SUFFIX);
+	private static final List<String> ALL_RUNS = Stream.concat(NGSI_LD_RUNS.stream(), POSTGRESQL_RUNS.stream())
 			.toList();
 
 	private static final String PRODUCT_OFFERING_PATH = "/productOffering";
@@ -89,10 +91,9 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 	private static final String TERM_SCHEMA_LOCATION =
 			"http://localhost:3000/schemas/product-offering-term-policy-schema.json";
 	private static final String ENTITY_SCHEMA_LOCATION =
-			"http://localhost:3000/schemas/entity-access-policy-schema.json";
+			"http://localhost:3000/schemas/tmf-access-policy.json";
 
 	private static final String ACCESS_POLICY = "accessPolicy";
-	private static final String CONTRACT_POLICY = "contractPolicy";
 	private static final String OFFERING_TERM_POINTER = "/productOfferingTerm/0/";
 	private static final String TOP_LEVEL_POINTER = "/";
 	private static final String PRODUCT_SPEC_VALUE_POINTER =
@@ -183,7 +184,8 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 		ObjectNode verbatimTerm = (ObjectNode) fixture(UC1_TERM_FIXTURE);
 		ObjectNode termWithSchema = verbatimTerm.deepCopy();
 		termWithSchema.put("@schemaLocation", TERM_SCHEMA_LOCATION);
-		List<Probe> termProbes = List.of(termProbe(ACCESS_POLICY), termProbe(CONTRACT_POLICY));
+		// the fixture term's contractPolicy is not probed: no carrier reads a policy under that key any more
+		List<Probe> termProbes = List.of(termProbe(ACCESS_POLICY));
 		List<Probe> specProbes = List.of(new Probe("value", PRODUCT_SPEC_VALUE_POINTER,
 				ProductOfferingPolicyRoundTripIT::productSpecValue));
 		List<Probe> entityProbes = List.of(new Probe(ACCESS_POLICY, TOP_LEVEL_POINTER + ACCESS_POLICY,
@@ -205,6 +207,13 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 						ProductSpecification.class, specification(SERVICE_CONTAINER), specProbes,
 						HttpStatus.BAD_REQUEST, List.of(UNKNOWN_PROPERTY_REJECTION, PRODUCT_SPEC_CHARACTERISTIC_CHAIN),
 						rejected()),
+				// AP-24: same body as the catalog and category cases; so far observed on postgresql only
+				new RoundTripCase("PRODUCT_OFFERING_ACCESS_POLICY", PRODUCT_OFFERING_PATH, ProductOffering.class,
+						withAccessPolicy("AP-24 offering"), entityProbes, null, null,
+						stored(Outcome.PRESERVED, Map.of())),
+				new RoundTripCase("PRODUCT_SPEC_ACCESS_POLICY", PRODUCT_SPECIFICATION_PATH, ProductSpecification.class,
+						withAccessPolicy("AP-24 specification"), entityProbes, null, null,
+						stored(Outcome.PRESERVED, Map.of())),
 				new RoundTripCase("CATALOG_ACCESS_POLICY", CATALOG_PATH, Catalog.class,
 						withAccessPolicy("AP-14 catalog"), entityProbes, null, null, stored(Outcome.PRESERVED, Map.of())),
 				new RoundTripCase("CATEGORY_ACCESS_POLICY", CATEGORY_PATH, Category.class,
@@ -412,7 +421,7 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 		return offering;
 	}
 
-	// a catalog or category with its own policy as a top-level extension
+	// a governed entity with its own policy as a top-level extension
 	private static ObjectNode withAccessPolicy(String name) {
 		ObjectNode entity = JsonNodeFactory.instance.objectNode();
 		entity.put("name", name);

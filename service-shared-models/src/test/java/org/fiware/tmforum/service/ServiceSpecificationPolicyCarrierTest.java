@@ -1,8 +1,12 @@
 package org.fiware.tmforum.service;
 
-import org.fiware.tmforum.accesspolicy.PolicyScope;
+import io.github.wistefan.mapping.UnmappedProperty;
+import org.fiware.tmforum.accesspolicy.CarriedPolicy;
+import org.fiware.tmforum.accesspolicy.PolicyBinding;
+import org.fiware.tmforum.accesspolicy.PolicyAction;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
 import org.fiware.tmforum.accesspolicy.UnreadablePolicy;
+import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import org.fiware.tmforum.common.mapping.IdHelper;
 import org.fiware.tmforum.servicecatalog.domain.ServiceSpecification;
 import org.junit.jupiter.api.Test;
@@ -17,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +44,9 @@ class ServiceSpecificationPolicyCarrierTest {
 	private static final String SECOND_VALUE = "specCharacteristic[0].characteristicValueSpecification[1].value";
 	private static final String SECOND_CHARACTERISTIC_VALUE =
 			"specCharacteristic[1].characteristicValueSpecification[0].value";
+	/** Stands for a label that fell back to the policy's digest. */
+	private static final String DIGEST_LABEL = "<digest>";
+	private static final String SCOPE_LESS_UID = "urn:policy:scope-less";
 	private static final String SCOPE_LESS_POLICY = """
 			{"@context": {"odrl": "http://www.w3.org/ns/odrl/2/"},
 			 "odrl:uid": "urn:policy:scope-less",
@@ -48,6 +56,7 @@ class ServiceSpecificationPolicyCarrierTest {
 			 "odrl:permission": {"dspace:scope": "catalog", "odrl:action": {"@id": "odrl:read"}}}""";
 	private static final String STRING_VALUE = "not a policy";
 	private static final String PLAIN_ID = "plain-id";
+	private static final String CONTRACT_POLICY = "contractPolicy";
 	private static final String OFFERING_ID = "urn:ngsi-ld:product-offering:o";
 
 	static Stream<Arguments> specifications() {
@@ -60,14 +69,14 @@ class ServiceSpecificationPolicyCarrierTest {
 						spec(characteristic(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE,
 								value(uc6PolicyTree()))),
 						List.of(UC6_UID), List.of()),
-				Arguments.of("a scope-less permission",
+				Arguments.of("a scope-less permission is forwarded",
 						spec(characteristic(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE,
 								value(OBJECT_MAPPER.readTree(SCOPE_LESS_POLICY)))),
-						List.of(), List.of()),
+						List.of(SCOPE_LESS_UID), List.of()),
 				Arguments.of("a string value and a policy without uid",
 						spec(characteristic(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE,
 								value(STRING_VALUE), value(OBJECT_MAPPER.readTree(UID_LESS_POLICY)))),
-						List.of(), List.of(FIRST_VALUE, SECOND_VALUE)),
+						List.of(DIGEST_LABEL), List.of(FIRST_VALUE)),
 				Arguments.of("a characteristic of another value type is ignored",
 						spec(characteristic(OTHER_VALUE_TYPE, value(STRING_VALUE)),
 								characteristic(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE,
@@ -91,13 +100,19 @@ class ServiceSpecificationPolicyCarrierTest {
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("specifications")
-	void resolvesAtCatalogScope(String description, ServiceSpecification specification, List<String> expectedUids,
+	void resolvesAtRead(String description, ServiceSpecification specification, List<String> expectedLabels,
 			List<String> expectedUnreadableLocations) {
-		ResolvedPolicies resolved = CARRIER.resolve(specification, PolicyScope.CATALOG);
+		ResolvedPolicies resolved = CARRIER.resolve(specification, PolicyAction.READ, true);
 
-		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()), description);
+		assertEquals(expectedLabels, labels(resolved), description);
 		assertEquals(expectedUnreadableLocations,
 				resolved.unreadable().stream().map(UnreadablePolicy::location).toList(), description);
+	}
+
+	private static List<String> labels(ResolvedPolicies resolved) {
+		return resolved.policies().entrySet().stream()
+				.map(entry -> entry.getKey().equals(entry.getValue().label()) ? DIGEST_LABEL : entry.getValue().label())
+				.toList();
 	}
 
 	private static ServiceSpecification spec(CharacteristicSpecification... characteristics) {
@@ -150,5 +165,27 @@ class ServiceSpecificationPolicyCarrierTest {
 	void entityTypesHoldTheTypeSegmentOfACreatedId() {
 		URI createdId = new ServiceSpecification("id").getId();
 		assertTrue(CARRIER.entityTypes().contains(IdHelper.typeSegment(createdId).orElseThrow()));
+	}
+
+	static Stream<Arguments> bindings() {
+		return Stream.of(
+				Arguments.of("a top-level accessPolicy", withTopLevel(spec(), PolicyValues.ACCESS_POLICY),
+						List.of(new CarriedPolicy(PolicyValues.ACCESS_POLICY, uc6PolicyMap(), PolicyBinding.ACCESS_POLICY))),
+				Arguments.of("an authorizationPolicy characteristic", spec(characteristic(
+								CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE, value(uc6PolicyTree()))),
+						List.of(new CarriedPolicy(FIRST_VALUE, uc6PolicyMap(), PolicyBinding.LEGACY_VISIBILITY))),
+				Arguments.of("a top-level contractPolicy", withTopLevel(spec(), CONTRACT_POLICY), List.of()));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("bindings")
+	void tagsEachPolicyWithItsBinding(String description, ServiceSpecification specification,
+			List<CarriedPolicy> expected) {
+		assertEquals(expected, CARRIER.carriedPolicies(specification), description);
+	}
+
+	private static ServiceSpecification withTopLevel(ServiceSpecification specification, String name) {
+		specification.setAdditionalProperties(new ArrayList<>(List.of(new UnmappedProperty(name, uc6PolicyTree()))));
+		return specification;
 	}
 }

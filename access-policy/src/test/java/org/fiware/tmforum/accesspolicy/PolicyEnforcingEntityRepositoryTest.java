@@ -198,15 +198,15 @@ class PolicyEnforcingEntityRepositoryTest {
 	}
 
 	private void carries(String uid, Map<String, Object> policy) {
-		resolves(new ResolvedPolicies(Map.of(uid, policy), List.of()));
+		resolves(new ResolvedPolicies(ResolvedPolicyFixtures.one(uid, policy), List.of()));
 	}
 
 	private void resolves(ResolvedPolicies policies) {
-		when(policyResolver.resolve(ENTITY, ID, PolicyScope.CATALOG)).thenReturn(Mono.just(policies));
+		when(policyResolver.resolve(ENTITY, ID, PolicyAction.READ)).thenReturn(Mono.just(policies));
 	}
 
 	private void decides(String uid, boolean permitted) {
-		when(decisionCache.decide(eq(uid), any(), anyString(), anyString(), any(), any()))
+		when(decisionCache.decide(eq(uid), any(), any(), any(), any()))
 				.thenReturn(Mono.just(AccessDecision.policy(permitted, "verdict", uid)));
 	}
 
@@ -336,7 +336,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		expect(repository.gated(request, ID, Offering.class), present);
 		expect(getAsConsumer(), present);
 
-		verify(decisionCache, times(governed ? 2 : 0)).decide(eq(FIRST_UID), any(), anyString(), anyString(), any(),
+		verify(decisionCache, times(governed ? 2 : 0)).decide(eq(FIRST_UID), any(), any(), any(),
 				eq(CONSUMER));
 	}
 
@@ -352,7 +352,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	@MethodSource("containerHeldOnly")
 	void containerHeldPoliciesOnlyNarrowTheDefault(Decision defaultDecision, boolean permitted, boolean present) {
 		properties.setDefaultDecision(defaultDecision);
-		resolves(new ResolvedPolicies(Map.of(FIRST_UID, FIRST_POLICY), List.of()).asContainerHeldOnly());
+		resolves(new ResolvedPolicies(ResolvedPolicyFixtures.one(FIRST_UID, FIRST_POLICY), List.of()).asContainerHeldOnly());
 		decides(FIRST_UID, permitted);
 
 		expect(getAsConsumer(), present);
@@ -385,13 +385,13 @@ class PolicyEnforcingEntityRepositoryTest {
 	@ValueSource(booleans = {true, false})
 	void unreadableBesideReadablePolicyIsNeverSkipped(boolean failOpen) {
 		properties.setFailOpen(failOpen);
-		resolves(new ResolvedPolicies(Map.of(FIRST_UID, FIRST_POLICY), List.of(UNREADABLE)));
+		resolves(new ResolvedPolicies(ResolvedPolicyFixtures.one(FIRST_UID, FIRST_POLICY), List.of(UNREADABLE)));
 		decides(FIRST_UID, true);
 
 		expect(getAsConsumer(), failOpen);
 
 		// a closed unreadable policy short-circuits before the PDP is asked
-		verify(decisionCache, times(failOpen ? 1 : 0)).decide(any(), any(), any(), any(), any(), any());
+		verify(decisionCache, times(failOpen ? 1 : 0)).decide(any(), any(), any(), any(), any());
 	}
 
 	/** How the request reached the repository; every kind but a valid token is anonymous. */
@@ -422,9 +422,9 @@ class PolicyEnforcingEntityRepositoryTest {
 	void asksPdpPerPolicyUntilFirstDenial(HttpRequest<?> request, Subject expectedSubject, List<Boolean> verdicts,
 			Mode mode) throws IOException {
 		properties.setMode(mode);
-		Map<String, Map<String, Object>> policies = new LinkedHashMap<>();
+		Map<String, ResolvedPolicy> policies = new LinkedHashMap<>();
 		for (int i = 0; i < verdicts.size(); i++) {
-			policies.put(uid(i), Map.of("odrl:uid", uid(i)));
+			policies.put(uid(i), ResolvedPolicyFixtures.labelled(uid(i), Map.of("odrl:uid", uid(i))));
 			decides(uid(i), verdicts.get(i));
 		}
 		resolves(new ResolvedPolicies(policies, List.of()));
@@ -438,11 +438,11 @@ class PolicyEnforcingEntityRepositoryTest {
 		ValidationRequest.Resource resource = new ValidationRequest.Resource(TYPE, ID.toString(),
 				JSON_MAPPER.readValue(JSON_MAPPER.writeValueAsBytes(VIEW), Map.class));
 		for (int i = 0; i < verdicts.size(); i++) {
-			verify(decisionCache, times(i < asked ? 1 : 0)).decide(eq(uid(i)), eq(policies.get(uid(i))),
-					eq(PolicyScope.CATALOG.value()), eq(PolicyEnforcingEntityRepository.ACTION_READ), eq(resource),
+			verify(decisionCache, times(i < asked ? 1 : 0)).decide(eq(uid(i)), eq(policies.get(uid(i)).body()),
+					eq(PolicyAction.READ), eq(resource),
 					eq(expectedSubject));
 		}
-		verify(decisionCache, times(asked)).decide(any(), any(), any(), any(), any(), any());
+		verify(decisionCache, times(asked)).decide(any(), any(), any(), any(), any());
 		assertObserved(logged, firstDenial >= 0 && mode == Mode.OBSERVE,
 				expectedSubject.isAnonymous() ? "anonymous" : expectedSubject.identity());
 	}
@@ -467,7 +467,7 @@ class PolicyEnforcingEntityRepositoryTest {
 					t.carries(FIRST_UID, FIRST_POLICY);
 				}), AccessDecision.Source.ENTITY_UNRENDERABLE, false, null),
 				Arguments.of(Named.of("unreadable, fail-closed", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
-					t.resolves(new ResolvedPolicies(Map.of(FIRST_UID, FIRST_POLICY), List.of(UNREADABLE)));
+					t.resolves(new ResolvedPolicies(ResolvedPolicyFixtures.one(FIRST_UID, FIRST_POLICY), List.of(UNREADABLE)));
 					t.decides(FIRST_UID, true);
 				}), AccessDecision.Source.UNREADABLE_POLICY, false, null),
 				Arguments.of(Named.of("unreadable, fail-open", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
@@ -476,21 +476,21 @@ class PolicyEnforcingEntityRepositoryTest {
 				}), AccessDecision.Source.UNREADABLE_POLICY, true, null),
 				Arguments.of(Named.of("PDP failure", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
 					t.carries(FIRST_UID, FIRST_POLICY);
-					when(t.decisionCache.decide(eq(FIRST_UID), any(), anyString(), anyString(), any(), any()))
+					when(t.decisionCache.decide(eq(FIRST_UID), any(), any(), any(), any()))
 							.thenReturn(Mono.just(AccessDecision.failure(FIRST_UID, "timeout", false)));
 				}), AccessDecision.Source.PDP_FAILURE, false, FIRST_UID),
 				Arguments.of(Named.of("first denial", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
-					Map<String, Map<String, Object>> policies = new LinkedHashMap<>();
-					policies.put(FIRST_UID, FIRST_POLICY);
-					policies.put(SECOND_UID, SECOND_POLICY);
+					Map<String, ResolvedPolicy> policies = new LinkedHashMap<>();
+					policies.put(FIRST_UID, ResolvedPolicyFixtures.labelled(FIRST_UID, FIRST_POLICY));
+					policies.put(SECOND_UID, ResolvedPolicyFixtures.labelled(SECOND_UID, SECOND_POLICY));
 					t.resolves(new ResolvedPolicies(policies, List.of()));
 					t.decides(FIRST_UID, false);
 					t.decides(SECOND_UID, true);
 				}), AccessDecision.Source.POLICY, false, FIRST_UID),
 				Arguments.of(Named.of("all permit", (Consumer<PolicyEnforcingEntityRepositoryTest>) t -> {
-					Map<String, Map<String, Object>> policies = new LinkedHashMap<>();
-					policies.put(FIRST_UID, FIRST_POLICY);
-					policies.put(SECOND_UID, SECOND_POLICY);
+					Map<String, ResolvedPolicy> policies = new LinkedHashMap<>();
+					policies.put(FIRST_UID, ResolvedPolicyFixtures.labelled(FIRST_UID, FIRST_POLICY));
+					policies.put(SECOND_UID, ResolvedPolicyFixtures.labelled(SECOND_UID, SECOND_POLICY));
 					t.resolves(new ResolvedPolicies(policies, List.of()));
 					t.decides(FIRST_UID, true);
 					t.decides(SECOND_UID, true);
@@ -576,7 +576,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		assertEquals(record, byMode.get(Mode.OBSERVE));
 		assertEquals(new AccessAuditRecord.Decision(Instant.EPOCH, permitted, AccessAuditReason.of(source),
 				AccessAuditRecord.Decision.DETAILED_SOURCES.contains(source) ? record.detail() : null, policyUid,
-				PolicyScope.CATALOG.value(), TYPE, ID.toString(), CONSUMER.identity(), HttpMethod.GET.name(), PATH,
+				PolicyAction.READ.value(), TYPE, ID.toString(), CONSUMER.identity(), HttpMethod.GET.name(), PATH,
 				REQUEST_ID, null, null), record);
 		if (AccessAuditRecord.Decision.DETAILED_SOURCES.contains(source)) {
 			assertNotNull(record.detail());
@@ -601,7 +601,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	void anEnforcedOutageIsAuditedBeforeItFails() {
 		properties.getAudit().setEnabled(true);
 		carries(FIRST_UID, FIRST_POLICY);
-		when(decisionCache.decide(eq(FIRST_UID), any(), anyString(), anyString(), any(), any()))
+		when(decisionCache.decide(eq(FIRST_UID), any(), any(), any(), any()))
 				.thenReturn(Mono.just(AccessDecision.failure(FIRST_UID, "timeout", false)));
 		HttpRequest<?> request = HttpRequest.GET(PATH).setAttribute(SubjectResolutionFilter.SUBJECT_ATTR, CONSUMER);
 
@@ -696,9 +696,10 @@ class PolicyEnforcingEntityRepositoryTest {
 				Arguments.of(Named.of("permitted child, nothing on the root", nothing), inherited, true, false, true),
 				Arguments.of(Named.of("own permit, restricted child", own), inherited, false, false, false),
 				Arguments.of(Named.of("own permit, permitted child", own), inherited, true, false, true),
-				Arguments.of(Named.of("uid collision, fail-closed", shared), colliding, true, false, false),
-				// an inherited copy can come from any container writer, so fail-open does not lift the collision
-				Arguments.of(Named.of("uid collision, fail-open", shared), colliding, true, true, false));
+				// a shared uid on different bodies is two policies, each asked
+				Arguments.of(Named.of("shared uid, different bodies", shared), colliding, true, false, true),
+				Arguments.of(Named.of("shared uid, different bodies, one denies", shared), colliding, false, true,
+						false));
 	}
 
 	@ParameterizedTest(name = "{0}, child permitted {2}, fail-open {3} -> present {4}")
@@ -721,6 +722,7 @@ class PolicyEnforcingEntityRepositoryTest {
 				new PolicyResourceRenderer(JSON_MAPPER, views), CLIENT_ADDRESS, auditPublisher, cursorMemo);
 		decides(ROOT_UID, true);
 		decides(CHILD_UID, childPermitted);
+		decides(SHARED_UID, childPermitted);
 
 		Mono<PolicyResolverTest.Node> result = asSubject(CONSUMER,
 				() -> repository.get(NODE_ROOT, PolicyResolverTest.Node.class));
@@ -731,8 +733,6 @@ class PolicyEnforcingEntityRepositoryTest {
 			StepVerifier.create(result).verifyComplete();
 		}
 		verify(delegate).get(NODE_CHILD, PolicyResolverTest.Node.class);
-		// a collision is unreadable on its own and fails closed first, so no body under that uid is asked about
-		verify(decisionCache, never()).decide(eq(SHARED_UID), any(), any(), any(), any(), any());
 	}
 
 	static Stream<Arguments> resourceTypes() {
@@ -760,13 +760,13 @@ class PolicyEnforcingEntityRepositoryTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("unusableCreatedIds")
 	void aCreateWithoutUsableIdEvictsNothing(String unusableReason) {
-		cachedNodes.put(IDS, CACHED_NODE);
+		cachedNodes.put(CompositionCache.nodeKey(IDS), CACHED_NODE);
 		when(policyCarriers.idOf(ENTITY)).thenReturn(new PolicyCarriers.ListedId(null, unusableReason));
 		when(delegate.createDomainEntity(ENTITY)).thenReturn(Mono.empty());
 
 		StepVerifier.create(asSubject(CONSUMER, () -> repository.createDomainEntity(ENTITY))).verifyComplete();
 
-		assertTrue(cachedNodes.containsKey(IDS));
+		assertTrue(cachedNodes.containsKey(CompositionCache.nodeKey(IDS)));
 	}
 
 	static Stream<Named<Function<EntityRepository, Mono<Void>>>> writes() {
@@ -779,27 +779,27 @@ class PolicyEnforcingEntityRepositoryTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("writes")
 	void aSuccessfulWriteEvictsTheId(Function<EntityRepository, Mono<Void>> write) {
-		cachedNodes.put(IDS, CACHED_NODE);
+		cachedNodes.put(CompositionCache.nodeKey(IDS), CACHED_NODE);
 		identifiesTheCreatedEntity();
 		when(write.apply(delegate)).thenReturn(Mono.empty());
 
 		StepVerifier.create(asSubject(CONSUMER, () -> write.apply(repository))).verifyComplete();
 
-		assertFalse(cachedNodes.containsKey(IDS));
+		assertFalse(cachedNodes.containsKey(CompositionCache.nodeKey(IDS)));
 		verifyNoInteractions(policyResolver, decisionCache);
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("writes")
 	void aFailedWriteKeepsItsErrorAndDoesNotEvict(Function<EntityRepository, Mono<Void>> write) {
-		cachedNodes.put(IDS, CACHED_NODE);
+		cachedNodes.put(CompositionCache.nodeKey(IDS), CACHED_NODE);
 		identifiesTheCreatedEntity();
 		IllegalStateException failure = new IllegalStateException("write failed");
 		when(write.apply(delegate)).thenReturn(Mono.error(failure));
 
 		StepVerifier.create(write.apply(repository)).expectErrorMatches(error -> error == failure).verify();
 
-		assertTrue(cachedNodes.containsKey(IDS));
+		assertTrue(cachedNodes.containsKey(CompositionCache.nodeKey(IDS)));
 	}
 
 	@ParameterizedTest(name = "{0}")
@@ -945,8 +945,8 @@ class PolicyEnforcingEntityRepositoryTest {
 					? new PolicyCarriers.ListedId(URI.create(offering.id()), null)
 					: new PolicyCarriers.ListedId(null, PolicyCarriers.NO_ID);
 		});
-		when(policyResolver.resolveListed(any(), any(), eq(PolicyScope.CATALOG))).thenAnswer(invocation -> Mono.just(
-				new ResolvedPolicies(Map.of(denied(invocation.getArgument(0)) ? DENIED_UID : ALLOWED_UID,
+		when(policyResolver.resolveListed(any(), any(), eq(PolicyAction.READ))).thenAnswer(invocation -> Mono.just(
+				new ResolvedPolicies(ResolvedPolicyFixtures.one(denied(invocation.getArgument(0)) ? DENIED_UID : ALLOWED_UID,
 						FIRST_POLICY), List.of())));
 		decides(ALLOWED_UID, true);
 		decides(DENIED_UID, false);
@@ -1178,7 +1178,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		assertEquals(mode == Mode.OBSERVE ? stored : List.of(allowed), page.get().items());
 		assertEquals(List.of(allowed), recordingView.rendered);
 		verify(policyResolver, never()).resolveListed(same(unusable), any(), any());
-		verify(decisionCache, times(1)).decide(any(), any(), anyString(), anyString(), any(), any());
+		verify(decisionCache, times(1)).decide(any(), any(), any(), any(), any());
 		assertEquals(mode == Mode.OBSERVE ? UNUSABLE_IN_LIST : 0, logged.get().size());
 		logged.get().forEach(event -> assertTrue(event.getFormattedMessage().contains("resource "
 				+ Offering.class.getSimpleName() + " absent"), event.getFormattedMessage()));
@@ -1293,7 +1293,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		properties.setMode(mode);
 		properties.setFailOpen(failOpen);
 		governsListedOfferings();
-		when(decisionCache.decide(anyString(), any(), anyString(), anyString(), any(), any()))
+		when(decisionCache.decide(anyString(), any(), any(), any(), any()))
 				.thenAnswer(invocation -> Mono.just(AccessDecision.failure(invocation.getArgument(0), PDP_TIMEOUT,
 						failOpen)));
 		stores(listCall, offerings(STORED));
@@ -1305,7 +1305,7 @@ class PolicyEnforcingEntityRepositoryTest {
 			assertEquals(1, fetches.size(), "An outage must not scan on to the next window.");
 			// decisions already in flight when the first failure arrives may still complete
 			verify(decisionCache, atMost(PageRefill.DECISION_CONCURRENCY))
-					.decide(anyString(), any(), anyString(), anyString(), any(), any());
+					.decide(anyString(), any(), any(), any(), any());
 		} else {
 			assertEquals(SMALL_LIMIT, pageAsConsumer(listCall, OFFSET, SMALL_LIMIT).items().size());
 		}
@@ -1438,7 +1438,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	}
 
 	private static AccessAuditRecord.ListSummary untimed(AccessAuditRecord.ListSummary summary) {
-		return new AccessAuditRecord.ListSummary(Instant.EPOCH, summary.scope(), summary.resourceTypes(),
+		return new AccessAuditRecord.ListSummary(Instant.EPOCH, summary.action(), summary.resourceTypes(),
 				summary.subject(), summary.method(), summary.path(), summary.requestId(), summary.decided(),
 				summary.permitted(), summary.denied(), summary.undecided(), summary.deniedByReason(),
 				summary.deniedByPolicy(), summary.policiesTruncated(), summary.outcome());
@@ -1468,7 +1468,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		long decided = recordingView.rendered.size();
 		long denied = recordingView.rendered.stream().filter(PolicyEnforcingEntityRepositoryTest::denied).count();
 		assertEquals(mode == Mode.ENFORCE ? STORED : LIMIT, decided);
-		assertEquals(new AccessAuditRecord.ListSummary(Instant.EPOCH, PolicyScope.CATALOG.value(),
+		assertEquals(new AccessAuditRecord.ListSummary(Instant.EPOCH, PolicyAction.READ.value(),
 				listedTypes(listCall), CONSUMER.identity(), HttpMethod.GET.name(), PATH, REQUEST_ID, decided,
 				decided - denied, denied, 0, Map.of(AccessAuditReason.POLICY, denied), Map.of(DENIED_UID, denied),
 				false, AccessAuditRecord.ListSummary.Outcome.COMPLETED), untimed(singleSummary()));
@@ -1485,7 +1485,7 @@ class PolicyEnforcingEntityRepositoryTest {
 	void anEnforcedPdpOutagePublishesAFailedSummary(ListCall listCall) {
 		properties.getAudit().setEnabled(true);
 		governsListedOfferings();
-		when(decisionCache.decide(anyString(), any(), anyString(), anyString(), any(), any()))
+		when(decisionCache.decide(anyString(), any(), any(), any(), any()))
 				.thenAnswer(invocation -> Mono.just(AccessDecision.failure(invocation.getArgument(0), PDP_TIMEOUT,
 						false)));
 		stores(listCall, offerings(STORED));
@@ -1673,8 +1673,8 @@ class PolicyEnforcingEntityRepositoryTest {
 	}
 
 	private void governedBy(Object entity, String uid) {
-		when(policyResolver.resolveListed(same(entity), any(), eq(PolicyScope.CATALOG)))
-				.thenReturn(Mono.just(new ResolvedPolicies(Map.of(uid, FIRST_POLICY), List.of())));
+		when(policyResolver.resolveListed(same(entity), any(), eq(PolicyAction.READ)))
+				.thenReturn(Mono.just(new ResolvedPolicies(ResolvedPolicyFixtures.one(uid, FIRST_POLICY), List.of())));
 	}
 
 	/** Applies {@code change} to {@code stored} and returns the offerings a rescan admits afterwards. */
@@ -1849,7 +1849,7 @@ class PolicyEnforcingEntityRepositoryTest {
 		List<Object> stored = offerings(STORED);
 		Object flaky = stored.getFirst();
 		governedBy(flaky, FLAKY_UID);
-		when(decisionCache.decide(eq(FLAKY_UID), any(), anyString(), anyString(), any(), any()))
+		when(decisionCache.decide(eq(FLAKY_UID), any(), any(), any(), any()))
 				.thenReturn(Mono.just(AccessDecision.failure(FLAKY_UID, PDP_TIMEOUT, true)));
 		stores(listCall, stored);
 

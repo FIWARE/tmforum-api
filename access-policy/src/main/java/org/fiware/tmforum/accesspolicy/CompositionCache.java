@@ -41,9 +41,15 @@ import java.util.function.Supplier;
 public class CompositionCache implements EntityChangeListener {
 
 	public static final String CACHE_NAME = "policy-compositions";
-	// never an entity id, so neither collides with a node
-	static final String CONTAINER_INDEX_KEY = "#container-index";
-	static final String CONTAINER_INDEX_STAMP_KEY = "#container-index-stamp";
+	// bumped whenever a cached shape changes, so a node or index an older release stored is never bound (v2 added
+	// CarriedPolicy.binding). Nodes and the index live in separate namespaces, so no entity id, whatever it holds,
+	// maps to an index key.
+	static final String KEY_VERSION = "v2";
+	private static final String KEY_PREFIX = "#" + KEY_VERSION + "#";
+	private static final String NODE_KEY_PREFIX = KEY_PREFIX + "node#";
+	private static final String INDEX_KEY_PREFIX = KEY_PREFIX + "index#";
+	static final String CONTAINER_INDEX_KEY = INDEX_KEY_PREFIX + "container-index";
+	static final String CONTAINER_INDEX_STAMP_KEY = INDEX_KEY_PREFIX + "container-index-stamp";
 	// bounds the scans a persistently failing index costs, and how long contained entities stay closed after recovery;
 	// doubled after each further failure up to the maximum, so a broker too slow for the scan is not rescanned every 5 s
 	static final Duration INDEX_FAILURE_RETRY_INTERVAL = Duration.ofSeconds(5);
@@ -127,8 +133,9 @@ public class CompositionCache implements EntityChangeListener {
 	public Mono<CompositionNode> node(ComposedReference reference, Mono<CompositionNode> load) {
 		String id = reference.id();
 		// a timed-out node read is retried by the next read, like a failed one
-		return singleFlight(id, entry -> cached(id, CompositionNode.class).switchIfEmpty(Mono.defer(
-						() -> load.flatMap(node -> guardedPut(entry, id, node).thenReturn(node)))),
+		String key = nodeKey(id);
+		return singleFlight(id, entry -> cached(key, CompositionNode.class).switchIfEmpty(Mono.defer(
+						() -> load.flatMap(node -> guardedPut(entry, key, node).thenReturn(node)))),
 				loadTimeout, entry -> log.warn(NODE_TIMED_OUT, id, loadTimeout));
 	}
 
@@ -164,7 +171,7 @@ public class CompositionCache implements EntityChangeListener {
 				localIndex.set(null);
 				indexFailure.set(null);
 				// the scan is cancelled only once the old index is gone, so its callers' retry cannot read that back
-				return Flux.just(id, CONTAINER_INDEX_KEY, CONTAINER_INDEX_STAMP_KEY)
+				return Flux.just(nodeKey(id), CONTAINER_INDEX_KEY, CONTAINER_INDEX_STAMP_KEY)
 						.concatMap(key -> invalidating(key, () -> cache.invalidate(key)))
 						.then(Mono.fromRunnable(() -> {
 							if (scan != null) {
@@ -176,8 +183,14 @@ public class CompositionCache implements EntityChangeListener {
 				return Mono.empty();
 			}
 			markStale(id);
-			return invalidating(id, () -> cache.invalidate(id));
+			String key = nodeKey(id);
+			return invalidating(key, () -> cache.invalidate(key));
 		});
+	}
+
+	/** The cache key of {@code id}'s node. */
+	static String nodeKey(String id) {
+		return NODE_KEY_PREFIX + id;
 	}
 
 	/** Detaches {@code key}'s read in flight, if any, so its result is not stored and the next read loads anew. */
@@ -243,7 +256,7 @@ public class CompositionCache implements EntityChangeListener {
 	private Mono<Void> storeIndex(InFlight<ContainerIndex> entry, ScannedIndex scanned) {
 		ContainerIndex index = scanned.index();
 		return Flux.fromIterable(scanned.containers().entrySet())
-				.flatMap(container -> guardedPut(entry, container.getKey(), container.getValue()),
+				.flatMap(container -> guardedPut(entry, nodeKey(container.getKey()), container.getValue()),
 						PolicyResolver.CONTAINER_READ_CONCURRENCY)
 				.then(guardedPut(entry, CONTAINER_INDEX_KEY, index))
 				.flatMap(stored -> stored

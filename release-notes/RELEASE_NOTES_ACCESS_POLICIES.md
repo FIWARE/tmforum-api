@@ -117,4 +117,5 @@ them at the switch.
 
 * [Catalog and category policies](./RELEASE_NOTES_CATALOG_CATEGORY_POLICIES.md)
 * [Contract policies on ordering and quoting](./RELEASE_NOTES_CONTRACT_POLICIES.md)
+* [One plain access policy per entity](./RELEASE_NOTES_PLAIN_ACCESS_POLICY.md)
 * [References to entities the caller may not see](./RELEASE_NOTES_REFERENCE_VISIBILITY.md)

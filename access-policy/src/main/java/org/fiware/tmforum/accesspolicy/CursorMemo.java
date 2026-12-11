@@ -43,7 +43,6 @@ public class CursorMemo implements EntityChangeListener {
 	private static final String IDS = "ids";
 	private static final String TYPES = "types";
 	private static final String QUERY = "query";
-	private static final String SCOPE = "scope";
 	private static final String ACTION = "action";
 	private static final String MEMO = "memo";
 	private static final String FILTERED_OFFSET = "filteredOffset";
@@ -83,8 +82,7 @@ public class CursorMemo implements EntityChangeListener {
 		parts.put(IDS, ids);
 		parts.put(TYPES, types);
 		parts.put(QUERY, QueryKeyEncoding.encode(query));
-		parts.put(SCOPE, PolicyScope.CATALOG.value());
-		parts.put(ACTION, PolicyDecider.ACTION_READ);
+		parts.put(ACTION, PolicyAction.READ.value());
 		return new MemoKey(CanonicalJson.digest(parts));
 	}
 

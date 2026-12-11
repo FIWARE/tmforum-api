@@ -37,6 +37,7 @@ public class DecisionCache {
 	private final AccessPolicyProperties properties;
 	private final PolicyDecisionPoint policyDecisionPoint;
 	private final AsyncCache<?> cache;
+	private final ResourceConstraintDetector detector;
 	private final Clock clock;
 	// concurrent misses on one key share a single PDP call
 	private final Map<DecisionKey, Mono<AccessDecision>> inFlight = new ConcurrentHashMap<>();
@@ -44,12 +45,13 @@ public class DecisionCache {
 	/** Takes the guard first, so an invalid configuration fails on its message before the PDP client is built. */
 	@Inject
 	public DecisionCache(AccessPolicyConfigurationGuard guard, AccessPolicyProperties properties,
-			PolicyDecisionPoint policyDecisionPoint, CacheManager<?> cacheManager) {
-		this(properties, policyDecisionPoint, cacheManager, Clock.systemUTC());
+			PolicyDecisionPoint policyDecisionPoint, CacheManager<?> cacheManager,
+			ResourceConstraintDetector detector) {
+		this(properties, policyDecisionPoint, cacheManager, detector, Clock.systemUTC());
 	}
 
 	DecisionCache(AccessPolicyProperties properties, PolicyDecisionPoint policyDecisionPoint,
-			CacheManager<?> cacheManager, Clock clock) {
+			CacheManager<?> cacheManager, ResourceConstraintDetector detector, Clock clock) {
 		this.properties = properties;
 		this.policyDecisionPoint = policyDecisionPoint;
 		// Caffeine's dynamic cache manager would otherwise create an unconfigured cache silently
@@ -57,6 +59,7 @@ public class DecisionCache {
 			throw new ConfigurationException(NO_CACHE_CONFIGURED + CACHE_NAME);
 		}
 		this.cache = cacheManager.getCache(CACHE_NAME).async();
+		this.detector = detector;
 		this.clock = clock;
 	}
 
@@ -64,14 +67,18 @@ public class DecisionCache {
 	 * The PDP verdict, served from the cache for {@code min(token exp, decision-ttl)} after the call that produced it.
 	 * Never errors or completes empty, like the PDP client: only a policy verdict is cached and a failing cache is a miss.
 	 */
-	public Mono<AccessDecision> decide(String policyUid, Map<String, Object> policy, String scope, String action,
+	public Mono<AccessDecision> decide(String policyUid, Map<String, Object> policy, PolicyAction action,
 			ValidationRequest.Resource resource, Subject subject) {
 		Objects.requireNonNull(subject, "subject");
+		Objects.requireNonNull(action, "action");
+		// read per call, so a test or a refresh changes the wire scope without a restart
+		Map<String, String> requestScopes = properties.getPdp().getRequestScopes();
+		String scope = requestScopes == null ? null : requestScopes.get(action.value());
 		Mono<AccessDecision> askPdp = Mono.defer(() -> policyDecisionPoint.decide(policyUid,
-				ValidationRequest.of(policy, scope, action, resource, subject)));
+				ValidationRequest.of(policy, action.value(), resource, subject, scope)));
 		DecisionKey key;
 		try {
-			key = DecisionKey.of(policyUid, policy, scope, action, resource, subject);
+			key = DecisionKey.of(detector, policy, action.value(), resource, subject, scope);
 		} catch (RuntimeException e) {
 			log.warn("No decision cache key for policy {}, asking the PDP uncached: {}", policyUid, e.toString());
 			return askPdp;
@@ -81,8 +88,14 @@ public class DecisionCache {
 
 	private Mono<AccessDecision> coalesced(DecisionKey key, Mono<AccessDecision> lookup) {
 		AtomicReference<Mono<AccessDecision>> self = new AtomicReference<>();
-		// two-argument remove, so a late finish never drops a newer lookup of the same key
-		Mono<AccessDecision> shared = lookup.doFinally(signal -> inFlight.remove(key, self.get())).cache();
+		// Dropped on the verdict, before it reaches a subscriber: doFinally alone runs after the value was
+		// delivered, so a caller arriving in between would share a decision whose call had already answered -
+		// including one store() deliberately did not cache, such as a verdict on an expired token.
+		// Two-argument remove in both, so a late finish never drops a newer lookup of the same key.
+		Mono<AccessDecision> shared = lookup
+				.doOnNext(decision -> inFlight.remove(key, self.get()))
+				.doFinally(signal -> inFlight.remove(key, self.get()))
+				.cache();
 		self.set(shared);
 		return shared;
 	}

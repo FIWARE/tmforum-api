@@ -1,5 +1,6 @@
 package org.fiware.tmforum.productcatalog;
 
+import io.github.wistefan.mapping.UnmappedProperty;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
@@ -12,8 +13,11 @@ import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.common.test.TestEntityCleaner;
 import org.fiware.tmforum.product.Category;
 import org.fiware.tmforum.product.ProductOffering;
+import org.fiware.tmforum.product.ProductOfferingPolicyCarrier;
 import org.fiware.tmforum.product.ProductOfferingPrice;
+import org.fiware.tmforum.product.ProductOfferingTerm;
 import org.fiware.tmforum.productcatalog.domain.Catalog;
+import org.fiware.tmforum.storage.EntityRepository;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -28,10 +32,10 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
-import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -51,10 +55,9 @@ public class AccessPolicyDefaultsIT {
 	private static final String CATEGORY_PATH = "/category";
 	private static final String CATALOG_PATH = "/catalog";
 	private static final String PRODUCT_OFFERING_PRICE_PATH = "/productOfferingPrice";
-	private static final String MALFORMED_TERM_FIXTURE = "/access-policy/malformed-access-policy-term.json";
-	private static final String TERM_SCHEMA_LOCATION =
-			"http://localhost:3000/schemas/product-offering-term-policy-schema.json";
-	private static final String SCHEMA_LOCATION = "@schemaLocation";
+	/** Not an object, the only shape of a carried policy that stays unreadable; the schema keeps it out of a POST. */
+	private static final String NOT_A_POLICY = "not a policy";
+	private static final String MALFORMED_TERM_NAME = "edc:malformedContractDefinition";
 	private static final String TOKEN = AccessPolicyTestSupport.token("did:web:defaults.example.org");
 	private static final String NAME = "name";
 	private static final String ID = "id";
@@ -125,9 +128,11 @@ public class AccessPolicyDefaultsIT {
 	@ParameterizedTest(name = "default-decision={0}")
 	@EnumSource(Decision.class)
 	public void unreadablePolicyIsDeniedWithoutAskingThePdp(Decision decision) throws Exception {
-		ObjectNode offering = named(OFFERING_NAME);
-		offering.putArray(PRODUCT_OFFERING_TERM).add(malformedTerm());
-		String id = create(decision, PRODUCT_OFFERING_PATH, offering);
+		String id = AccessPolicyTestSupport.storeOffering(server(decision).getApplicationContext()
+				.getBean(EntityRepository.class), OFFERING_NAME, offering -> {
+			offering.setProductOfferingTerm(List.of(malformedTerm()));
+			return offering;
+		});
 
 		assertEquals(HttpStatus.NOT_FOUND, get(decision, PRODUCT_OFFERING_PATH, id).getStatus(),
 				"An unreadable policy must deny with fail-open off.");
@@ -186,16 +191,11 @@ public class AccessPolicyDefaultsIT {
 		return JsonNodeFactory.instance.objectNode().put(NAME, name);
 	}
 
-	private ObjectNode malformedTerm() {
-		try (InputStream fixture = AccessPolicyDefaultsIT.class.getResourceAsStream(MALFORMED_TERM_FIXTURE)) {
-			if (fixture == null) {
-				throw new IllegalStateException("Missing fixture " + MALFORMED_TERM_FIXTURE);
-			}
-			ObjectNode term = (ObjectNode) jsonMapper.readTree(fixture);
-			term.put(SCHEMA_LOCATION, TERM_SCHEMA_LOCATION);
-			return term;
-		} catch (IOException e) {
-			throw new IllegalStateException(e);
-		}
+	private static ProductOfferingTerm malformedTerm() {
+		ProductOfferingTerm term = new ProductOfferingTerm();
+		term.setName(MALFORMED_TERM_NAME);
+		term.setAdditionalProperties(new ArrayList<>(List.of(
+				new UnmappedProperty(ProductOfferingPolicyCarrier.ACCESS_POLICY, NOT_A_POLICY))));
+		return term;
 	}
 }

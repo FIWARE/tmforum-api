@@ -11,20 +11,20 @@ cases differ only in data.
 (`country: DE`); *Consumer B* does not (`country: SG`). "Qualifies" always means: the subject
 resolved from the caller's token satisfies the policy's constraints.
 
-| # | Use case | Scope |
+| # | Use case | Action |
 |---|---|---|
-| [UC-1](#uc-1--an-entity-restricted-by-a-subject-attribute) | Entity restricted by a subject attribute | `catalog` + `contract.negotiation` |
-| [UC-2](#uc-2--visible-but-not-orderable) | Visible but not orderable | `contract.negotiation` |
-| [UC-3](#uc-3--a-private-catalog-for-a-named-partner) | Private catalog for a named partner | `catalog`, inherited |
+| [UC-1](#uc-1--an-entity-restricted-by-a-subject-attribute) | Entity restricted by a subject attribute | `read` + `use` |
+| [UC-2](#uc-2--visible-but-not-orderable) | Visible but not orderable | `use` |
+| [UC-3](#uc-3--a-private-catalog-for-a-named-partner) | Private catalog for a named partner | `read`, inherited |
 | [UC-4](#uc-4--one-policy-one-answer-on-every-path) | One policy, one answer on every path | both |
-| [UC-5](#uc-5--a-caller-acting-for-a-user) | A caller acting for a user | `catalog` |
-| [UC-6](#uc-6--a-restriction-inherited-from-a-shared-service-specification) | Restriction inherited from a composed specification | `catalog` |
+| [UC-5](#uc-5--a-caller-acting-for-a-user) | A caller acting for a user | `read` |
+| [UC-6](#uc-6--a-restriction-inherited-from-a-shared-service-specification) | Restriction inherited from a composed specification | `read` |
 | [UC-7](#uc-7--a-provider-manages-its-own-restricted-entity) | The owner is not hidden from itself, by policy | all |
 | [UC-8](#uc-8--an-entity-without-a-policy-stays-public) | No policy, no change | all |
-| [UC-9](#uc-9--a-policy-change-takes-effect) | Policy change takes effect | `catalog` |
+| [UC-9](#uc-9--a-policy-change-takes-effect) | Policy change takes effect | `read` |
 | [UC-10](#uc-10--infrastructure-callers-read-by-policy) | Infrastructure callers read by policy | all |
 | [UC-11](#uc-11--a-denied-access-is-auditable) | Denied access is auditable | all |
-| [UC-12](#uc-12--paging-a-filtered-collection) | Paging a filtered collection | `catalog` |
+| [UC-12](#uc-12--paging-a-filtered-collection) | Paging a filtered collection | `read` |
 
 ---
 
@@ -36,16 +36,16 @@ resolved from the caller's token satisfies the policy's constraints.
 established in DE, AT or CH — a legal constraint, because the service processes data that may not
 leave the region.
 
-**Preconditions.** `access-policy.enabled: true`. The offering's `productOfferingTerm` carries an
-access policy and a contract policy constraining the subject's `country` to `{DE, AT, CH}`
+**Preconditions.** `access-policy.enabled: true`. The offering carries a top-level `accessPolicy` whose
+`read` and `use` permissions constrain the subject's `country` to `{DE, AT, CH}`
 ([POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#an-entity-restricted-by-a-subject-attribute)). Both
 consumers present a token the filter can validate, carrying their `country`.
 
 **Main flow.**
 1. Consumer A lists `GET /productOffering`. The decorator resolves the policy from the entity and
-   asks the PDP at scope `catalog`. `DE` satisfies the constraint; the offering is in the response.
-2. Consumer A creates a `ProductOrder` for it. The contract policy is evaluated at
-   `contract.negotiation` and permits. The order is created.
+   asks the PDP with action `read`. `DE` satisfies the constraint; the offering is in the response.
+2. Consumer A creates a `ProductOrder` for it. The same policy is evaluated with action `use` and
+   permits. The order is created.
 
 **Alternative flow — a consumer who does not qualify.**
 1. Consumer B lists the same collection. The offering is absent, and the page is *full*: asking for
@@ -72,17 +72,19 @@ consumers present a token the filter can validate, carrying their `country`.
 **Goal.** The offering is discoverable — it is part of the public portfolio — but only subjects with
 a particular credential may actually order it.
 
-**Preconditions.** Access policy permits everyone; contract policy constrains on a membership claim.
+**Preconditions.** The offering's `accessPolicy` has an unconstrained `read` permission and a `use`
+permission constrained on a membership claim
+([POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#visible-but-not-orderable)).
 
 **Main flow.**
 1. The consumer lists offerings; the offering is present with its full description.
 2. `GET /{id}` answers `200`.
 3. `POST /productOrder` is refused with `403`, and the problem detail names the offering and the
-   failing policy uid, so the consumer can work out which credential to obtain.
+   failing policy's label (its `odrl:uid`), so the consumer can work out which credential to obtain.
 
 **Acceptance criteria.**
 * Visibility and orderability are independently decidable; denying orderability does not deny
-  visibility. An offering hidden at `catalog` cannot be ordered either: reference validation treats it
+  visibility. An offering hidden at `read` cannot be ordered either: reference validation treats it
   as unknown ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)).
 * The decision happens **before** anything is written — no order in an intermediate state remains.
 
@@ -117,6 +119,8 @@ is in the catalog through any link, held by either side: its `category`, or a ca
 * An offering's own policy, where it has one, is combined with the catalog's, never overridden.
 * An empty catalog stays visible: a catalog's visibility is its own policy's, there is no upward
   rule.
+* The catalog's policy is not asked at `use`; an offering it hides from a consumer cannot be ordered by
+  that consumer, because the order reads the offering at `read` first.
 
 **Integration test** — `AccessPolicyCatalogIT`, on every storage.
 
@@ -126,26 +130,27 @@ is in the catalog through any link, held by either side: its `category`, or a ca
 
 *The regression guard for the gap the feature exists to close.*
 
-**Goal.** For one offering with one policy, this API and the Dataspace Protocol catalog served by
-the surrounding deployment answer the same question the same way.
+**Goal.** For one offering with one policy, every path of this API answers the same question the
+same way: list, read by id, a reference from another entity, and an order or quote, on every storage.
 
-**Preconditions.** An offering with a restrictive `accessPolicy` in `productOfferingTerm`, and a
-consumer who does not qualify.
+**Preconditions.** An offering with a restrictive top-level `accessPolicy`, and a consumer who does not
+qualify.
 
-**Main flow.** The asset is absent from the Dataspace Protocol catalog (already true today), and the
-offering is absent from `GET /productOffering` and answers `404` by id (what this feature adds).
+**Main flow.** The offering is absent from `GET /productOffering`, answers `404` by id, is an unknown
+reference (`400`) in a write that names it, and cannot be ordered.
 
 **Acceptance criteria.**
-* The provider authored **one** policy, not two.
-* Changing it changes both answers.
-* A policy that genuinely needs to differ between paths says so with the `protocol` field, so the
-  difference is visible in the policy text rather than hidden in deployment configuration.
+* The provider authored **one** policy for the TMF APIs, not one per path.
+* Changing it changes every answer.
+* The body reaches the PDP as written; this project rewrites, narrows or re-keys nothing in it.
+* The Dataspace Protocol catalog reads the connector's own binding (a term's `accessPolicy`), not this
+  one ([DECISIONS.md AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension)). A
+  provider keeps the two consistent by writing the same rules into both
+  ([POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#authoring-for-this-project-and-the-connector)).
 
-**Integration test.** Only this project's half is testable here —
-`AccessPolicyProductOfferingIT` asserts that a policy the Dataspace Protocol side would evaluate at
-scope `catalog` is sent to the PDP with the same scope and the same policy body. The cross-component
-half belongs in the
-[Data Space Connector's integration tests](https://github.com/FIWARE/data-space-connector/tree/main/it).
+**Integration test** — `AccessPolicyProductOfferingIT` covers list, read, `PATCH` and `DELETE`;
+`AccessPolicyOrderingIT.aDspaceScopeReachesThePdpUnchanged` asserts that the body the stub PDP receives, on a
+read and on an order, is the stored one, `dspace:scope` keys included.
 
 ---
 
@@ -182,23 +187,23 @@ for the anonymous verdict.
 **Goal.** The restriction lives where the restricted thing lives — on the `ServiceSpecification` —
 and every product composed of it inherits it, with no policy authored on the products.
 
-**Preconditions.** A `ServiceSpecification` carries an `authorizationPolicy` characteristic whose
-permission declares `dspace:scope: "catalog"`. Two `ProductSpecification`s reference it; two
+**Preconditions.** A `ServiceSpecification` carries a top-level `accessPolicy` with a `read` permission
+([POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#a-visibility-policy-on-a-service-specification)). Two `ProductSpecification`s reference it; two
 offerings reference those; a third offering is built from something else.
 
 **Main flow.** A non-qualifying consumer lists offerings and sees only the third. Adding a fourth
 product composed of the restricted service hides it immediately, with nothing authored on it.
 
 **Acceptance criteria.**
-* Resolution unions across levels, keys by `odrl:uid`, and is bounded by a depth limit.
-* Two different policies claiming one `odrl:uid` is an error, reported as such, not silently
-  resolved to one of them.
-* A permission **without** a `dspace:scope` is ignored here and keeps whatever meaning it has
-  elsewhere in the ecosystem.
+* Resolution unions across levels, keys each body by its canonical digest, and is bounded by a depth
+  limit. Equal bodies on two levels are asked once; different bodies must all permit, whatever their
+  `odrl:uid`.
+* A legacy `authorizationPolicy` characteristic is still read at `read` while
+  `access-policy.legacy-bindings` is on, and never at `use`.
 * The composition walk reads through the **delegate**: a restricted specification does not make
   itself unresolvable to the resolver that is trying to read it.
 
-**Integration test** — `AccessPolicyCompositionIT`, including the uid-collision case. The depth
+**Integration test** — `AccessPolicyCompositionIT`, including one PDP call for equal bodies on two paths. The depth
 limit is covered by `PolicyResolverTest`: the production carriers cannot build a chain deep enough
 to reach it.
 

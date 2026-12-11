@@ -50,7 +50,7 @@ class ListAudit {
 	private final AtomicBoolean policiesTruncated = new AtomicBoolean();
 	private final AtomicBoolean summaryPublished = new AtomicBoolean();
 
-	/** Created on the request thread, for a list of {@code resourceTypes} at scope {@code catalog}. */
+	/** Created on the request thread, for a list of {@code resourceTypes} at action {@code read}. */
 	ListAudit(AccessAuditPublisher publisher, AccessPolicyProperties properties, HttpRequest<?> request,
 			Subject subject, String resourceTypes) {
 		this.publisher = publisher;
@@ -82,7 +82,7 @@ class ListAudit {
 		if (!wanted || !publisher.isEnabled()) {
 			return false;
 		}
-		publisher.publish(AccessAuditRecord.decision(decision, PolicyScope.CATALOG, type, id, subject, request));
+		publisher.publish(AccessAuditRecord.decision(decision, PolicyAction.READ, type, id, subject, request));
 		return true;
 	}
 
@@ -104,7 +104,7 @@ class ListAudit {
 		deniedByReason.forEach((reason, count) -> byReason.put(reason, count.sum()));
 		long denied = byReason.values().stream().mapToLong(Long::longValue).sum();
 		long permittedCount = permitted.sum();
-		publisher.publish(new ListSummary(Instant.now(), PolicyScope.CATALOG.value(), resourceTypes,
+		publisher.publish(new ListSummary(Instant.now(), PolicyAction.READ.value(), resourceTypes,
 				AccessAuditRecord.subjectOf(subject), request.getMethodName(), request.getPath(),
 				AccessAuditRequestId.of(request), permittedCount + denied, permittedCount, denied, undecided.sum(),
 				byReason, byPolicy, policiesTruncated.get(), outcome));

@@ -20,6 +20,8 @@ import org.fiware.tmforum.accesspolicy.CompositionCache;
 import org.fiware.tmforum.accesspolicy.DecisionCache;
 import org.fiware.tmforum.accesspolicy.PolicyResolver;
 import org.fiware.tmforum.accesspolicy.StubPolicyDecisionPoint;
+import org.fiware.tmforum.common.accesspolicy.PolicyValues;
+import org.fiware.tmforum.common.domain.Entity;
 import org.fiware.tmforum.common.domain.RelatedParty;
 import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
@@ -77,8 +79,6 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 	private static final String POLICY_ID = "@id";
 	private static final String POLICY_UID = "odrl:uid";
 	private static final String POLICY_CHARACTERISTIC_NAME = "access";
-	private static final String SERVICE_LOCATION = "#specCharacteristic[0].characteristicValueSpecification[0].value";
-	private static final String OFFERING_TERM_LOCATION = "productOfferingTerm[0].accessPolicy";
 	private static final String PROVIDER_ROLE = "provider";
 	private static final String PARTY_A = "urn:ngsi-ld:organization:provider-a";
 	private static final String PARTY_B = "urn:ngsi-ld:organization:provider-b";
@@ -92,6 +92,8 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 	private static final String VALUE_TYPE = "valueType";
 	private static final String IS_DEFAULT = "isDefault";
 	private static final String VALUE = "value";
+	private static final URI ACCESS_POLICY_SCHEMA_LOCATION =
+			URI.create("http://localhost:3000/schemas/tmf-access-policy.json");
 	private static final String ENTITY_TYPES = String.join(",", ProductOffering.TYPE_PRODUCT_OFFERING,
 			ProductSpecification.TYPE_PRODUCT_SPECIFICATION, ServiceSpecification.TYPE_SERVICE_SPECIFICATION);
 
@@ -125,6 +127,11 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 			this.readBefore = readBefore;
 			this.readAfter = readAfter;
 		}
+	}
+
+	/** Where the service specification carries its policy: the AP-24 top-level extension or the legacy characteristic. */
+	enum ServiceBinding {
+		TOP_LEVEL, CHARACTERISTIC
 	}
 
 	/** One offering composed of a product specification, itself composed of a service specification. */
@@ -171,10 +178,11 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 		pdp().reset();
 	}
 
-	@Test
-	public void offeringInheritsTheServiceSpecificationPolicy() throws Exception {
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(ServiceBinding.class)
+	public void offeringInheritsTheServiceSpecificationPolicy(ServiceBinding binding) throws Exception {
 		pdp().permit(SERVICE_POLICY_UID, IDENTITY_A);
-		Chain chain = chain(servicePolicy(SERVICE_POLICY_UID), false);
+		Chain chain = chain(servicePolicy(SERVICE_POLICY_UID), binding, false);
 
 		assertEquals(HttpStatus.NOT_FOUND, getOffering(chain, Caller.B).getStatus(),
 				"An identity the service policy does not admit must not find the offering.");
@@ -192,23 +200,43 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 				"A new offering on the same service must be hidden on its first read.");
 	}
 
-	@Test
-	public void uidCollisionAcrossLevelsFailsClosedAndNamesBothSources() throws Throwable {
-		pdp().defaultAnswer(true);
+	@ParameterizedTest(name = "permitted: {0}")
+	@ValueSource(booleans = {true, false})
+	public void sharedUidAcrossLevelsIsOnlyALabel(boolean permitted) throws Throwable {
+		pdp().defaultAnswer(permitted);
 		Chain chain = chain(servicePolicy(UC1_ACCESS_POLICY_UID), true);
 
 		AtomicReference<HttpResponse<String>> read = new AtomicReference<>();
 		List<String> errors = errorsLogged(() -> read.set(getOffering(chain, Caller.A)));
 
-		assertEquals(HttpStatus.NOT_FOUND, read.get().getStatus(), "A uid collision must fail closed.");
-		assertEquals(0, pdp().requestCount(UC1_ACCESS_POLICY_UID, IDENTITY_A),
-				"A colliding uid must never reach the PDP.");
-		List<String> collisions = errors.stream().filter(message -> message.contains(UC1_ACCESS_POLICY_UID)).toList();
-		assertEquals(1, collisions.size(), "The collision must be logged once: " + errors);
-		assertTrue(collisions.getFirst().contains(OFFERING_TERM_LOCATION),
-				"The log must name the offering's term: " + collisions.getFirst());
-		assertTrue(collisions.getFirst().contains(chain.service().getId() + SERVICE_LOCATION),
-				"The log must name the service specification: " + collisions.getFirst());
+		assertEquals(permitted ? HttpStatus.OK : HttpStatus.NOT_FOUND, read.get().getStatus(),
+				"Two bodies sharing a uid must both be decided, and both must permit.");
+		// the first deny ends the read, so the second body is only asked when the first permits
+		assertEquals(permitted ? 2 : 1, pdp().requestCount(UC1_ACCESS_POLICY_UID, IDENTITY_A),
+				"Each distinct body must reach the PDP on its own.");
+		assertTrue(errors.isEmpty(), "A shared uid is no error: " + errors);
+	}
+
+	/** An equal body reached over two paths (offering and service specification) is decided once. */
+	@ParameterizedTest(name = "permitted: {0}")
+	@ValueSource(booleans = {true, false})
+	public void equalBodiesOnTwoPathsMakeOnePdpCall(boolean permitted) throws Exception {
+		if (permitted) {
+			pdp().permit(SERVICE_POLICY_UID, IDENTITY_A);
+		}
+		Map<String, Object> policy = servicePolicy(SERVICE_POLICY_UID);
+		ServiceSpecification service = createServiceSpecification(policy, ServiceBinding.TOP_LEVEL);
+		String specificationId = createProductSpecification(service, null, List.of());
+		String offeringId = AccessPolicyTestSupport.storeOffering(entityRepository, OFFERING_NAME, offering -> {
+			offering.setProductSpecification(new ProductSpecificationRef(specificationId));
+			return withTopLevelPolicy(offering, policy);
+		});
+
+		assertEquals(permitted ? HttpStatus.OK : HttpStatus.NOT_FOUND, get(offeringPath(offeringId), Caller.A)
+				.getStatus(), "The shared body must decide the read.");
+		assertEquals(1, pdp().requestCount(SERVICE_POLICY_UID, IDENTITY_A),
+				"An equal body on the offering and the service specification must reach the PDP once.");
+		assertEquals(1, pdp().requestCount(), "No other policy is in the chain.");
 	}
 
 	@Test
@@ -315,20 +343,38 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 	}
 
 	private Chain chain(Map<String, Object> servicePolicy, boolean offeringTerm) {
-		ServiceSpecification service = createServiceSpecification(servicePolicy);
+		return chain(servicePolicy, ServiceBinding.CHARACTERISTIC, offeringTerm);
+	}
+
+	private Chain chain(Map<String, Object> servicePolicy, ServiceBinding binding, boolean offeringTerm) {
+		ServiceSpecification service = createServiceSpecification(servicePolicy, binding);
 		String specificationId = createProductSpecification(service, null, List.of());
 		return new Chain(service, specificationId, createOffering(specificationId, offeringTerm));
 	}
 
 	/** Stores a service specification through the repository; product-catalog serves no service API. */
 	private ServiceSpecification createServiceSpecification(Map<String, Object> policy) {
+		return createServiceSpecification(policy, ServiceBinding.CHARACTERISTIC);
+	}
+
+	private ServiceSpecification createServiceSpecification(Map<String, Object> policy, ServiceBinding binding) {
 		ServiceSpecification service = new ServiceSpecification(UUID.randomUUID().toString());
 		service.setName("AP-11 service");
 		if (policy != null) {
-			service.setSpecCharacteristic(List.of(serviceCharacteristic(policy)));
+			switch (binding) {
+				case TOP_LEVEL -> withTopLevelPolicy(service, policy);
+				case CHARACTERISTIC -> service.setSpecCharacteristic(List.of(serviceCharacteristic(policy)));
+			}
 		}
 		entityRepository.createDomainEntity(service).block();
 		return service;
+	}
+
+	/** Sets {@code policy} as the entity's own top-level {@code accessPolicy}, as a POST with the AP-24 schema would. */
+	private static <T extends Entity> T withTopLevelPolicy(T entity, Map<String, Object> policy) {
+		entity.setAtSchemaLocation(ACCESS_POLICY_SCHEMA_LOCATION);
+		entity.addAdditionalProperties(PolicyValues.ACCESS_POLICY, policy);
+		return entity;
 	}
 
 	private String createProductSpecification(ServiceSpecification service, Map<String, Object> policy,

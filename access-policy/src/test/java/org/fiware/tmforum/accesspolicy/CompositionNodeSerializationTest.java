@@ -6,14 +6,18 @@ import io.micronaut.core.type.Argument;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -71,13 +75,37 @@ class CompositionNodeSerializationTest {
 	}
 
 	private static CompositionNode node() {
-		return new CompositionNode(List.of(new CarriedPolicy(LOCATION, policy())),
+		return node(PolicyBinding.ACCESS_POLICY);
+	}
+
+	private static CompositionNode node(PolicyBinding binding) {
+		return new CompositionNode(List.of(new CarriedPolicy(LOCATION, policy(), binding)),
 				List.of(new UnreadablePolicy(LOCATION, null, "not an object")),
 				List.of(new CompositionNode.Reference(COMPOSED_ID, CompositionNode.class.getName())));
 	}
 
 	private static CompositionNode roundTripped() {
-		return serializer.deserialize(serializer.serialize(node()).orElseThrow(), COMPOSITION_NODE).orElseThrow();
+		return roundTripped(node());
+	}
+
+	private static CompositionNode roundTripped(CompositionNode node) {
+		return serializer.deserialize(serializer.serialize(node).orElseThrow(), COMPOSITION_NODE).orElseThrow();
+	}
+
+	@ParameterizedTest
+	@EnumSource(PolicyBinding.class)
+	void keepsTheBinding(PolicyBinding binding) {
+		assertEquals(binding, roundTripped(node(binding)).carried().getFirst().binding());
+	}
+
+	@Test
+	void aNodeWithoutBindingFailsToBind() {
+		String current = new String(serializer.serialize(node()).orElseThrow(), StandardCharsets.UTF_8);
+		String bindingField = ",\"binding\":\"" + PolicyBinding.ACCESS_POLICY + "\"";
+		assertTrue(current.contains(bindingField), current);
+		byte[] previousRelease = current.replace(bindingField, "").getBytes(StandardCharsets.UTF_8);
+
+		assertThrows(RuntimeException.class, () -> serializer.deserialize(previousRelease, COMPOSITION_NODE));
 	}
 
 	@Test
@@ -112,11 +140,12 @@ class CompositionNodeSerializationTest {
 		CarriedPolicy root = node().carried().getFirst();
 		CarriedPolicy composed = roundTripped().carried().getFirst();
 
-		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(
-				List.of(root, new CarriedPolicy(COMPOSED_ID + "#" + composed.location(), composed.value())),
-				PolicyScope.CATALOG);
+		ResolvedPolicies resolved = PolicyResolution.resolve(
+				List.of(root, new CarriedPolicy(COMPOSED_ID + "#" + composed.location(), composed.value(),
+						composed.binding())),
+				PolicyAction.READ, true);
 
-		assertEquals(List.of(POLICY_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(POLICY_UID), resolved.labels());
 		assertTrue(resolved.unreadable().isEmpty(), resolved.unreadable().toString());
 	}
 }
