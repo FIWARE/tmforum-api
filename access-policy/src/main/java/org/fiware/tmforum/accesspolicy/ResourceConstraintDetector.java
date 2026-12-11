@@ -124,9 +124,11 @@ public final class ResourceConstraintDetector {
 				|| names(JsonLdKeys.expandKey(name, bindings), action));
 	}
 
-	// an action name that cannot be expanded may be any action
+	// An action name that cannot be expanded may be any action: an unresolvable term, or a compact IRI whose prefix
+	// nothing binds (odrl:use once a configured prefix table has dropped odrl), which expandKey returns unchanged.
 	private static boolean names(String iri, PolicyAction action) {
-		return iri == null || iri.equals(action.value()) || iri.equals(ODRL_NAMESPACE + action.value());
+		return iri == null || JsonLdKeys.isUnexpandedCompactIri(iri) || iri.equals(action.value())
+				|| iri.equals(ODRL_NAMESPACE + action.value());
 	}
 
 	private static boolean isRuleKey(String key, JsonLdKeys.Bindings bindings) {
@@ -311,6 +313,11 @@ public final class ResourceConstraintDetector {
 				return iri;
 			}
 			return null;
+		}
+
+		/** True for a name with a colon that is no absolute http(s) IRI, such as a compact IRI with an unbound prefix. */
+		static boolean isUnexpandedCompactIri(String iri) {
+			return iri.indexOf(COMPACT_IRI_SEPARATOR) >= 0 && ABSOLUTE_IRI_SCHEMES.stream().noneMatch(iri::startsWith);
 		}
 
 		/** Expands an IRI-valued operand; null for anything without a colon or under an untrusted context. */

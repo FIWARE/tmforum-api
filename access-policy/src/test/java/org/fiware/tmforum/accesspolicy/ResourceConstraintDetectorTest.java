@@ -321,6 +321,24 @@ class ResourceConstraintDetectorTest {
 		assertEquals(expected, new ResourceConstraintDetector(configured).constrainsResource(policy));
 	}
 
+	private static Stream<Arguments> unboundActionPrefixes() {
+		return Stream.of(
+				Arguments.of("odrl:use", "odrl:use"),
+				Arguments.of("odrl:read", "odrl:read"),
+				Arguments.of("an unbound prefix", "ex:order"));
+	}
+
+	@ParameterizedTest(name = "{0} under a prefix table without odrl may be use")
+	@MethodSource("unboundActionPrefixes")
+	void keepsAnActionWhosePrefixIsUnbound(String description, String actionName) {
+		Map<String, Object> policy = parse("""
+				{ "permission": [ { "action": "%s", "target": "urn:ngsi-ld:ProductOffering:o" } ] }"""
+				.formatted(actionName));
+		ResourceConstraintDetector detector = new ResourceConstraintDetector(
+				vocabulary(c -> c.setPrefixes(Map.of("claims", CLAIMS_NAMESPACE))));
+		assertTrue(detector.constrainsResourceFor(policy, PolicyAction.USE));
+	}
+
 	private static String twoRules(String context, String permissionKey, String actionKey, String use, String read) {
 		return """
 				{ %s"%s": [ { "@id": "%s", "%s": "%s" }, { "@id": "%s", "%s": "%s" } ] }"""

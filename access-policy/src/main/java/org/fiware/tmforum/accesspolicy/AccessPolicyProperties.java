@@ -325,7 +325,8 @@ public class AccessPolicyProperties {
 		private Set<String> subjectSideNamespaces = DEFAULT_SUBJECT_SIDE_NAMESPACES;
 
 		/**
-		 * Prefixes a compact IRI expands with unless the policy's own context binds them.
+		 * Prefixes a compact IRI expands with unless the policy's own context binds them. A configured map replaces the
+		 * defaults, so keep {@code odrl} and {@code vc} in it; an action under a dropped prefix may name any action.
 		 */
 		private Map<String, String> prefixes = DEFAULT_PREFIXES;
 
