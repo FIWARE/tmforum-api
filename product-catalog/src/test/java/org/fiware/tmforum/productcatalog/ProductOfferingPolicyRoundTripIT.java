@@ -56,7 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * AP-01: pins whether an ODRL policy on a product offering term, a product specification characteristic value or a
- * catalog or category (top-level extension, AP-14) survives POST -> storage -> GET, and whether it is reachable on
+ * top-level {@code accessPolicy} extension (AP-14, AP-24) survives POST -> storage -> GET, and whether it is reachable on
  * the domain object the storage port returns, read by id and listed (AP-12 decides a listed item on the listed object).
  * Subtrees compare by {@link JsonNode#equals}: key order is ignored, array order, value types and keys are not.
  * The outcomes below were observed on orion-ld, scorpio, postgresql, orion-ld+redis and scorpio+redis.
@@ -205,6 +205,13 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 						ProductSpecification.class, specification(SERVICE_CONTAINER), specProbes,
 						HttpStatus.BAD_REQUEST, List.of(UNKNOWN_PROPERTY_REJECTION, PRODUCT_SPEC_CHARACTERISTIC_CHAIN),
 						rejected()),
+				// AP-24: same body as the catalog and category cases; so far observed on postgresql only
+				new RoundTripCase("PRODUCT_OFFERING_ACCESS_POLICY", PRODUCT_OFFERING_PATH, ProductOffering.class,
+						withAccessPolicy("AP-24 offering"), entityProbes, null, null,
+						stored(Outcome.PRESERVED, Map.of())),
+				new RoundTripCase("PRODUCT_SPEC_ACCESS_POLICY", PRODUCT_SPECIFICATION_PATH, ProductSpecification.class,
+						withAccessPolicy("AP-24 specification"), entityProbes, null, null,
+						stored(Outcome.PRESERVED, Map.of())),
 				new RoundTripCase("CATALOG_ACCESS_POLICY", CATALOG_PATH, Catalog.class,
 						withAccessPolicy("AP-14 catalog"), entityProbes, null, null, stored(Outcome.PRESERVED, Map.of())),
 				new RoundTripCase("CATEGORY_ACCESS_POLICY", CATEGORY_PATH, Category.class,
@@ -412,7 +419,7 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 		return offering;
 	}
 
-	// a catalog or category with its own policy as a top-level extension
+	// a governed entity with its own policy as a top-level extension
 	private static ObjectNode withAccessPolicy(String name) {
 		ObjectNode entity = JsonNodeFactory.instance.objectNode();
 		entity.put("name", name);
