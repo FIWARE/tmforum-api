@@ -173,6 +173,24 @@ This breaks hub DeleteEvent notifications on the broker path, so a rollback afte
 registers new subscriptions. `--include-orphans` also deletes subscriptions that notify a given callback endpoint
 but that no hub references. Then decommission the broker deployment.
 
+## 10. Access policies (AP-24), any deployment
+
+Independent of the cutover: before deploying the API version with the plain top-level `accessPolicy`, run the dry
+run on the store the deployment uses, with the API's configuration file:
+
+```shell
+$MIGRATOR migrate-access-policies --storage <postgresql|broker> [$BROKER] \
+    --access-policy-config <api application.yaml>
+```
+
+- Add a `read` permission to every body flagged `hidden-on-deploy` whose entity should stay visible, and a `use`
+  permission to every `governs-orders`/`unorderable` entity that should stay orderable. Review `previously-unreadable`
+  bodies: they failed closed before and may permit now.
+- Then `--apply`. `--apply --remove-legacy` needs a write freeze on product and service specifications, because it
+  rewrites their characteristic list whole.
+- On the broker, the update reaches the broker's own NGSI-LD subscribers; TMForum hubs are not notified.
+- Log queries and alerts on the audit key `scope` must move to `action` (`read`/`use`).
+
 ## What each step guarantees
 
 | Requirement                                          | Where |
