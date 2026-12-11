@@ -29,7 +29,7 @@ public record DecisionKey(String value) {
 	}
 
 	/** Builds the key for one PDP request; {@code policy} must be JSON-shaped (maps, lists, scalars). */
-	public static DecisionKey of(Map<String, Object> policy, String action,
+	public static DecisionKey of(ResourceConstraintDetector detector, Map<String, Object> policy, String action,
 			ValidationRequest.Resource resource, Subject subject, @Nullable String scope) {
 		Objects.requireNonNull(subject, "subject");
 		Map<String, Object> parts = new LinkedHashMap<>();
@@ -38,7 +38,7 @@ public record DecisionKey(String value) {
 		putIfPresent(parts, IDENTITY, subject.identity());
 		putIfPresent(parts, FINGERPRINT, subject.credentialFingerprint());
 		putIfPresent(parts, POLICY, policy == null ? null : CanonicalJson.policyDigest(policy));
-		if (ResourceConstraintDetector.constrainsResource(policy)) {
+		if (detector.constrainsResource(policy)) {
 			putIfPresent(parts, RESOURCE, resource == null ? null : CanonicalJson.digest(resourceMap(resource)));
 		}
 		return new DecisionKey(CanonicalJson.digest(parts));

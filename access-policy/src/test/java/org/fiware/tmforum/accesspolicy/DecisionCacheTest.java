@@ -105,7 +105,8 @@ class DecisionCacheTest {
 
 	private DecisionCache clocked(ApplicationContext context) {
 		return new DecisionCache(context.getBean(AccessPolicyProperties.class),
-				context.getBean(PolicyDecisionPoint.class), context.getBean(CacheManager.class), clock);
+				context.getBean(PolicyDecisionPoint.class), context.getBean(CacheManager.class),
+				context.getBean(ResourceConstraintDetector.class), clock);
 	}
 
 	private static Map<String, Object> subjectOnlyPolicy(String uid) {
@@ -187,7 +188,8 @@ class DecisionCacheTest {
 	@MethodSource("resourceSharing")
 	void onlyAResourceConstrainedPolicyIsDecidedPerResource(String name, Map<String, Object> policy,
 			boolean constrained, int expectedCalls) {
-		assertEquals(constrained, ResourceConstraintDetector.constrainsResource(policy), "fixture");
+		assertEquals(constrained, new ResourceConstraintDetector(ResourceConstraintDetector.Vocabulary.DEFAULTS)
+				.constrainsResource(policy), "fixture");
 		stub.permit(POLICY_UID, IDENTITY);
 		try (ApplicationContext context = context(false)) {
 			DecisionCache cache = clocked(context);
@@ -275,7 +277,7 @@ class DecisionCacheTest {
 				.thenReturn(Mono.just(AccessDecision.unreadable(POLICY_UID, DENY_REASON, false)));
 		try (ApplicationContext context = context(false)) {
 			DecisionCache cache = new DecisionCache(context.getBean(AccessPolicyProperties.class), pdp,
-					context.getBean(CacheManager.class), clock);
+					context.getBean(CacheManager.class), context.getBean(ResourceConstraintDetector.class), clock);
 			for (int round = 0; round < ROUNDS; round++) {
 				assertEquals(Source.UNREADABLE_POLICY, decide(cache, policy, 0, subject()).source());
 			}
@@ -302,7 +304,8 @@ class DecisionCacheTest {
 		try (ApplicationContext context = context(false)) {
 			AccessPolicyProperties properties = context.getBean(AccessPolicyProperties.class);
 			properties.getPdp().setRequestScopes(requestScopes);
-			DecisionCache cache = new DecisionCache(properties, pdp, context.getBean(CacheManager.class), clock);
+			DecisionCache cache = new DecisionCache(properties, pdp, context.getBean(CacheManager.class),
+					context.getBean(ResourceConstraintDetector.class), clock);
 			cache.decide(POLICY_UID, subjectOnlyPolicy(POLICY_UID), action, resource(0), subject())
 					.block(VERIFY_TIMEOUT);
 		}
@@ -365,7 +368,8 @@ class DecisionCacheTest {
 		stub.permit(POLICY_UID, IDENTITY);
 		try (ApplicationContext context = context(false)) {
 			DecisionCache cache = new DecisionCache(context.getBean(AccessPolicyProperties.class),
-					context.getBean(PolicyDecisionPoint.class), cacheManager, clock);
+					context.getBean(PolicyDecisionPoint.class), cacheManager,
+					context.getBean(ResourceConstraintDetector.class), clock);
 			for (int round = 0; round < ROUNDS; round++) {
 				assertEquals(AccessDecision.policy(true, null, POLICY_UID), decide(cache, policy, 0, subject()));
 			}

@@ -25,6 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class DecisionKeyTest {
 
+	private static final ResourceConstraintDetector DETECTOR = new ResourceConstraintDetector(
+			ResourceConstraintDetector.Vocabulary.DEFAULTS);
 	private static final String SHA_256_HEX_PATTERN = "[0-9a-f]{64}";
 	private static final String SCOPE = "catalog";
 	private static final String ACTION = "read";
@@ -40,6 +42,7 @@ class DecisionKeyTest {
 			"action", "read", "constraint", Map.of("leftOperand", "tmf:catalog", "rightOperand", "c"))));
 	private static final String RESOURCE_TYPE = "ProductOffering";
 	private static final String RESOURCE_ID = "urn:ngsi-ld:ProductOffering:1";
+	private static final String OTHER_RESOURCE_ID = "urn:ngsi-ld:ProductOffering:2";
 	private static final ValidationRequest.Resource RESOURCE = new ValidationRequest.Resource(RESOURCE_TYPE,
 			RESOURCE_ID, entity("provider", "urn:ngsi-ld:organization:provider"));
 	private static final Subject SUBJECT = Subject.of(IDENTITY, CLAIMS, EXPIRES_AT, TOKEN);
@@ -49,7 +52,11 @@ class DecisionKeyTest {
 			ValidationRequest.Resource resource, Subject subject) {
 
 		DecisionKey key() {
-			return DecisionKey.of(policy, action, resource, subject, scope);
+			return of(DETECTOR);
+		}
+
+		DecisionKey of(ResourceConstraintDetector detector) {
+			return DecisionKey.of(detector, policy, action, resource, subject, scope);
 		}
 
 		Input withResource(ValidationRequest.Resource other) {
@@ -121,6 +128,19 @@ class DecisionKeyTest {
 						extended)),
 				Arguments.of("no entity", new ValidationRequest.Resource(RESOURCE_TYPE, RESOURCE_ID, null)),
 				Arguments.of("no resource", null));
+	}
+
+	@Test
+	void theInjectedDetectorDecidesWhetherTheResourceIsKeyed() {
+		AccessPolicyProperties.ResourceConstraints withoutVcNamespace = new AccessPolicyProperties.ResourceConstraints();
+		withoutVcNamespace.setSubjectSideNamespaces(Set.of());
+		ResourceConstraintDetector detector = new ResourceConstraintDetector(
+				ResourceConstraintDetector.Vocabulary.of(withoutVcNamespace));
+		Input base = base(SUBJECT_ONLY_POLICY);
+		Input otherResource = base.withResource(new ValidationRequest.Resource(RESOURCE_TYPE, OTHER_RESOURCE_ID,
+				entity("provider", "urn:ngsi-ld:organization:provider")));
+		assertEquals(base.key(), otherResource.key());
+		assertNotEquals(base.of(detector), otherResource.of(detector));
 	}
 
 	@Test

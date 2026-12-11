@@ -37,6 +37,7 @@ public class DecisionCache {
 	private final AccessPolicyProperties properties;
 	private final PolicyDecisionPoint policyDecisionPoint;
 	private final AsyncCache<?> cache;
+	private final ResourceConstraintDetector detector;
 	private final Clock clock;
 	// concurrent misses on one key share a single PDP call
 	private final Map<DecisionKey, Mono<AccessDecision>> inFlight = new ConcurrentHashMap<>();
@@ -44,12 +45,13 @@ public class DecisionCache {
 	/** Takes the guard first, so an invalid configuration fails on its message before the PDP client is built. */
 	@Inject
 	public DecisionCache(AccessPolicyConfigurationGuard guard, AccessPolicyProperties properties,
-			PolicyDecisionPoint policyDecisionPoint, CacheManager<?> cacheManager) {
-		this(properties, policyDecisionPoint, cacheManager, Clock.systemUTC());
+			PolicyDecisionPoint policyDecisionPoint, CacheManager<?> cacheManager,
+			ResourceConstraintDetector detector) {
+		this(properties, policyDecisionPoint, cacheManager, detector, Clock.systemUTC());
 	}
 
 	DecisionCache(AccessPolicyProperties properties, PolicyDecisionPoint policyDecisionPoint,
-			CacheManager<?> cacheManager, Clock clock) {
+			CacheManager<?> cacheManager, ResourceConstraintDetector detector, Clock clock) {
 		this.properties = properties;
 		this.policyDecisionPoint = policyDecisionPoint;
 		// Caffeine's dynamic cache manager would otherwise create an unconfigured cache silently
@@ -57,6 +59,7 @@ public class DecisionCache {
 			throw new ConfigurationException(NO_CACHE_CONFIGURED + CACHE_NAME);
 		}
 		this.cache = cacheManager.getCache(CACHE_NAME).async();
+		this.detector = detector;
 		this.clock = clock;
 	}
 
@@ -75,7 +78,7 @@ public class DecisionCache {
 				ValidationRequest.of(policy, action.value(), resource, subject, scope)));
 		DecisionKey key;
 		try {
-			key = DecisionKey.of(policy, action.value(), resource, subject, scope);
+			key = DecisionKey.of(detector, policy, action.value(), resource, subject, scope);
 		} catch (RuntimeException e) {
 			log.warn("No decision cache key for policy {}, asking the PDP uncached: {}", policyUid, e.toString());
 			return askPdp;

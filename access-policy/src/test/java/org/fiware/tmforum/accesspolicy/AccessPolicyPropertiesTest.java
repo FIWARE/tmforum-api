@@ -25,6 +25,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -49,6 +50,9 @@ class AccessPolicyPropertiesTest {
 	private static String key(String suffix) {
 		return AccessPolicyProperties.PREFIX + "." + suffix;
 	}
+
+	private static final String CLAIMS_NAMESPACE = "https://example.org/claims#";
+	private static final String CLAIMS_TIER = CLAIMS_NAMESPACE + "tier";
 
 	private static Stream<Arguments> defaults() {
 		return Stream.of(
@@ -108,7 +112,19 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) p -> p.getCursorMemo().isEnabled(), true),
 				Arguments.of("cursor-memo.ttl",
 						(Function<AccessPolicyProperties, Object>) p -> p.getCursorMemo().getTtl(),
-						Duration.ofSeconds(60)));
+						Duration.ofSeconds(60)),
+				Arguments.of("resource-constraints.subject-side-operands",
+						(Function<AccessPolicyProperties, Object>) p -> p.getResourceConstraints()
+								.getSubjectSideOperands(), AccessPolicyProperties.DEFAULT_SUBJECT_SIDE_OPERANDS),
+				Arguments.of("resource-constraints.subject-side-namespaces",
+						(Function<AccessPolicyProperties, Object>) p -> p.getResourceConstraints()
+								.getSubjectSideNamespaces(), AccessPolicyProperties.DEFAULT_SUBJECT_SIDE_NAMESPACES),
+				Arguments.of("resource-constraints.prefixes",
+						(Function<AccessPolicyProperties, Object>) p -> p.getResourceConstraints().getPrefixes(),
+						AccessPolicyProperties.DEFAULT_PREFIXES),
+				Arguments.of("resource-constraints.trusted-remote-contexts",
+						(Function<AccessPolicyProperties, Object>) p -> p.getResourceConstraints()
+								.getTrustedRemoteContexts(), AccessPolicyProperties.DEFAULT_TRUSTED_REMOTE_CONTEXTS));
 	}
 
 	@DisplayName("The defaults are applied if nothing is configured.")
@@ -198,7 +214,13 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) p -> p.getCursorMemo().getTtl(),
 						Duration.ofSeconds(30)),
 				Arguments.of("pdp.url", "http://odrl-pap:8080",
-						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().getUrl(), "http://odrl-pap:8080"));
+						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().getUrl(), "http://odrl-pap:8080"),
+				Arguments.of("resource-constraints.subject-side-operands", CLAIMS_TIER,
+						(Function<AccessPolicyProperties, Object>) p -> p.getResourceConstraints()
+								.getSubjectSideOperands(), Set.of(CLAIMS_TIER)),
+				Arguments.of("resource-constraints.prefixes.claims", CLAIMS_NAMESPACE,
+						(Function<AccessPolicyProperties, Object>) p -> p.getResourceConstraints().getPrefixes(),
+						Map.of("claims", CLAIMS_NAMESPACE)));
 	}
 
 	@DisplayName("Valid values are bound.")
@@ -249,7 +271,17 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("max-references"), "many"), "max-references"),
 				Arguments.of(Map.of(key("cursor-memo.enabled"), "yes"), "cursor-memo.enabled"),
 				Arguments.of(Map.of(key("cursor-memo.ttl"), "60"), "cursor-memo.ttl"),
-				Arguments.of(Map.of(key("enabled"), "false", key("decision-ttl"), "60"), "decision-ttl")));
+				Arguments.of(Map.of(key("enabled"), "false", key("decision-ttl"), "60"), "decision-ttl"),
+				Arguments.of(Map.of(key("resource-constraints.prefixes.claims"), "claims#"),
+						"resource-constraints.prefixes.claims"),
+				Arguments.of(Map.of(key("resource-constraints.prefixes.claims"), "urn:example:claims#"),
+						"resource-constraints.prefixes.claims"),
+				Arguments.of(Map.of(key("resource-constraints.subject-side-operands"), "vc:country"),
+						"resource-constraints.subject-side-operands"),
+				Arguments.of(Map.of(key("resource-constraints.subject-side-namespaces"),
+						List.of(CLAIMS_NAMESPACE, "claims#")), "resource-constraints.subject-side-namespaces"),
+				Arguments.of(Map.of(key("resource-constraints.trusted-remote-contexts"), "/context.jsonld"),
+						"resource-constraints.trusted-remote-contexts")));
 	}
 
 	@DisplayName("A value that does not convert, or a refill bound below 1, fails the startup instead of falling back to the default.")

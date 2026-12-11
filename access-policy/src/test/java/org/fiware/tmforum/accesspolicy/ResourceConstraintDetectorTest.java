@@ -7,7 +7,10 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.text.ParseException;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -20,7 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ResourceConstraintDetectorTest {
 
 	private static final String TMF_NAMESPACE = "https://www.tmforum.org/ns/odrl#";
-	private static final String VC_NAMESPACE = ResourceConstraintDetector.VC_NAMESPACE;
+	private static final String VC_NAMESPACE = AccessPolicyProperties.DEFAULT_VC_NAMESPACE;
+	private static final ResourceConstraintDetector DETECTOR = new ResourceConstraintDetector(
+			ResourceConstraintDetector.Vocabulary.DEFAULTS);
 	private static final String INLINE_CONTEXT = """
 			"@context": [ "http://www.w3.org/ns/odrl.jsonld",
 			  { "vc": "https://w3id.org/fiware/dsc/vc#", "dspace": "https://w3id.org/dspace/2024/1/" } ]""";
@@ -175,13 +180,13 @@ class ResourceConstraintDetectorTest {
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("policies")
 	void detectsResourceConstraints(String description, String policy, boolean expected) {
-		assertEquals(expected, ResourceConstraintDetector.constrainsResource(parse(policy)));
+		assertEquals(expected, DETECTOR.constrainsResource(parse(policy)));
 	}
 
 	@Test
 	void treatsANullPolicyAsResourceConstrained() {
-		assertTrue(ResourceConstraintDetector.constrainsResource(null));
-		assertTrue(ResourceConstraintDetector.constrainsResourceFor(null, PolicyAction.USE));
+		assertTrue(DETECTOR.constrainsResource(null));
+		assertTrue(DETECTOR.constrainsResourceFor(null, PolicyAction.USE));
 	}
 
 	private static final String SUBJECT_CONSTRAINT = """
@@ -249,7 +254,7 @@ class ResourceConstraintDetectorTest {
 	@MethodSource("actionScopedPolicies")
 	void detectsResourceConstraintsOfTheActionsRules(String description, String policy, PolicyAction action,
 			boolean expected) {
-		assertEquals(expected, ResourceConstraintDetector.constrainsResourceFor(parse(policy), action));
+		assertEquals(expected, DETECTOR.constrainsResourceFor(parse(policy), action));
 	}
 
 	private static Stream<Arguments> applicableRuleCounts() {
@@ -268,5 +273,112 @@ class ResourceConstraintDetectorTest {
 	void keepsTheRulesThatCanApply(String description, String policy, PolicyAction action, int expected) {
 		assertEquals(expected, ResourceConstraintDetector.applicableRules(parse(policy), action,
 				ResourceConstraintDetector.Vocabulary.DEFAULTS).size());
+	}
+
+	private static final String CLAIMS_NAMESPACE = "https://example.org/claims#";
+	private static final String CLAIMS_TIER = CLAIMS_NAMESPACE + "tier";
+	private static final String ODRL_SPATIAL = "odrl:spatial";
+	private static final String ODRL_PREFIX = "o";
+	private static final String USE_RULE = "urn:rule:use";
+	private static final String READ_RULE = "urn:rule:read";
+
+	private static ResourceConstraintDetector.Vocabulary vocabulary(
+			Consumer<AccessPolicyProperties.ResourceConstraints> configure) {
+		AccessPolicyProperties.ResourceConstraints configuration = new AccessPolicyProperties.ResourceConstraints();
+		configure.accept(configuration);
+		return ResourceConstraintDetector.Vocabulary.of(configuration);
+	}
+
+	private static String contextFreeOperand(String operand) {
+		return """
+				{ "permission": [ { "action": "read",
+				  "constraint": { "leftOperand": "%s", "rightOperand": "DE" } } ] }""".formatted(operand);
+	}
+
+	private static Stream<Arguments> configuredVocabularies() {
+		return Stream.of(
+				Arguments.of("a configured operand is subject-side",
+						vocabulary(c -> c.setSubjectSideOperands(Set.of(CLAIMS_TIER))), CLAIMS_TIER, true, false),
+				Arguments.of("a configured namespace is subject-side",
+						vocabulary(c -> c.setSubjectSideNamespaces(Set.of(CLAIMS_NAMESPACE))), CLAIMS_TIER, true,
+						false),
+				Arguments.of("a removed default operand is resource-side again",
+						vocabulary(c -> c.setSubjectSideOperands(Set.of())), ODRL_SPATIAL, false, true),
+				Arguments.of("a removed default namespace is resource-side again",
+						vocabulary(c -> c.setSubjectSideNamespaces(Set.of())), "vc:country", false, true),
+				Arguments.of("a configured prefix expands", vocabulary(c -> {
+					c.setPrefixes(Map.of("claims", CLAIMS_NAMESPACE));
+					c.setSubjectSideOperands(Set.of(CLAIMS_TIER));
+				}), "claims:tier", true, false));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("configuredVocabularies")
+	void readsOperandsWithTheConfiguredVocabulary(String description, ResourceConstraintDetector.Vocabulary configured,
+			String operand, boolean byDefault, boolean expected) {
+		Map<String, Object> policy = parse(contextFreeOperand(operand));
+		assertEquals(byDefault, DETECTOR.constrainsResource(policy));
+		assertEquals(expected, new ResourceConstraintDetector(configured).constrainsResource(policy));
+	}
+
+	private static Stream<Arguments> unboundActionPrefixes() {
+		return Stream.of(
+				Arguments.of("odrl:use", "odrl:use"),
+				Arguments.of("odrl:read", "odrl:read"),
+				Arguments.of("an unbound prefix", "ex:order"));
+	}
+
+	@ParameterizedTest(name = "{0} under a prefix table without odrl may be use")
+	@MethodSource("unboundActionPrefixes")
+	void keepsAnActionWhosePrefixIsUnbound(String description, String actionName) {
+		Map<String, Object> policy = parse("""
+				{ "permission": [ { "action": "%s", "target": "urn:ngsi-ld:ProductOffering:o" } ] }"""
+				.formatted(actionName));
+		ResourceConstraintDetector detector = new ResourceConstraintDetector(
+				vocabulary(c -> c.setPrefixes(Map.of("claims", CLAIMS_NAMESPACE))));
+		assertTrue(detector.constrainsResourceFor(policy, PolicyAction.USE));
+	}
+
+	private static String twoRules(String context, String permissionKey, String actionKey, String use, String read) {
+		return """
+				{ %s"%s": [ { "@id": "%s", "%s": "%s" }, { "@id": "%s", "%s": "%s" } ] }"""
+				.formatted(context, permissionKey, USE_RULE, actionKey, use, READ_RULE, actionKey, read);
+	}
+
+	private static Stream<Arguments> actionSpellings() {
+		String odrl = ResourceConstraintDetector.ODRL_NAMESPACE;
+		ResourceConstraintDetector.Vocabulary prefixed = vocabulary(c -> c.setPrefixes(Map.of(ODRL_PREFIX, odrl)));
+		String prefix = ODRL_PREFIX + ":";
+		List<Arguments> spellings = List.of(
+				Arguments.of("compact", twoRules("", "permission", "action", "use", "read"),
+						ResourceConstraintDetector.Vocabulary.DEFAULTS, false),
+				Arguments.of("configured prefix", twoRules("", prefix + "permission", prefix + "action",
+						prefix + "use", prefix + "read"), prefixed, false),
+				Arguments.of("expanded", twoRules("", odrl + "permission", odrl + "action", odrl + "use",
+						odrl + "read"), ResourceConstraintDetector.Vocabulary.DEFAULTS, false),
+				Arguments.of("trusted remote ODRL context",
+						twoRules("\"@context\": \"%s\", ".formatted(AccessPolicyProperties.DEFAULT_ODRL_CONTEXT),
+								"permission", "action", "odrl:use", "odrl:read"),
+						ResourceConstraintDetector.Vocabulary.DEFAULTS, false),
+				Arguments.of("untrusted remote context",
+						twoRules("\"@context\": \"https://example.org/context.jsonld\", ", "permission", "action",
+								"use", "read"), ResourceConstraintDetector.Vocabulary.DEFAULTS, true));
+		return spellings.stream().flatMap(spelling -> Stream.of(PolicyAction.USE, PolicyAction.READ)
+				.map(action -> Arguments.of(spelling.get()[0] + " at " + action.value(), spelling.get()[1],
+						spelling.get()[2], action, spelling.get()[3])));
+	}
+
+	// an untrusted context could rename any key, so every rule is kept, for the running detector and the migrator alike
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("actionSpellings")
+	void resolvesTheSameRulesWhateverTheSpelling(String description, String policy,
+			ResourceConstraintDetector.Vocabulary vocabulary, PolicyAction action, boolean opaque) {
+		List<Object> expected = opaque ? List.of(USE_RULE, READ_RULE)
+				: List.of(action == PolicyAction.USE ? USE_RULE : READ_RULE);
+		List<Object> ids = ResourceConstraintDetector.applicableRules(parse(policy), action, vocabulary).stream()
+				.map(rule -> ((Map<?, ?>) rule.body()).get("@id"))
+				.map(Object.class::cast)
+				.toList();
+		assertEquals(expected, ids);
 	}
 }
