@@ -16,14 +16,19 @@ import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.AccessPolicyTestEnvironment;
 import org.fiware.tmforum.accesspolicy.DecisionCache;
 import org.fiware.tmforum.accesspolicy.StubPolicyDecisionPoint;
+import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.common.test.TestEntityCleaner;
+import org.fiware.tmforum.product.Category;
+import org.fiware.tmforum.product.CategoryRef;
 import org.fiware.tmforum.product.ProductOffering;
 import org.fiware.tmforum.product.ProductOfferingPolicyCarrier;
+import org.fiware.tmforum.product.ProductOfferingRef;
 import org.fiware.tmforum.product.ProductOfferingTerm;
 import org.fiware.tmforum.product.Quote;
 import org.fiware.tmforum.product.QuoteItemState;
+import org.fiware.tmforum.productcatalog.domain.Catalog;
 import org.fiware.tmforum.storage.EntityRepository;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -32,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -47,7 +53,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -80,6 +88,18 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 	private static final String CONTRACT_POLICY_UID = "https://mp-operation.org/policy/offering/k8s-eu/contract";
 	private static final String FIXTURE_CONTRACT_POLICY = "contractPolicy";
 	private static final String ACCESS_POLICY_SCHEMA_LOCATION = "http://localhost:3000/schemas/tmf-access-policy.json";
+	// admits both accessPolicy and contractPolicy on a term
+	private static final String TERM_SCHEMA_LOCATION =
+			"http://localhost:3000/schemas/product-offering-term-policy-schema.json";
+	private static final String IGNORED_POLICY_UID = "urn:policy:ap-24:ignored-contract-policy";
+	private static final String CONTAINER_POLICY_UID = "urn:policy:ap-24:container";
+	/** Not an object, so the category's policy is unreadable. */
+	private static final String NOT_A_POLICY = "not a policy";
+	/** One category more than the 8 composition levels the resolver walks. */
+	private static final int TOO_DEEP_CHAIN = 9;
+	private static final String CONTAINER_NAME = "AP-24 container";
+	private static final String PERMISSION = "permission";
+	private static final String PROHIBITION = "prohibition";
 	private static final String ODRL_UID = "odrl:uid";
 	private static final String IDENTITY = "did:web:a.example.org";
 	private static final String TOKEN = AccessPolicyTestEnvironment.token(IDENTITY);
@@ -131,6 +151,8 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 	private EntityRepository entityRepository;
 	@Inject
 	private TestEntityCleaner testEntityCleaner;
+	@Inject
+	private AccessPolicyProperties properties;
 
 	public AccessPolicyQuoteIT() {
 		super(null, null, null);
@@ -161,7 +183,9 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 
 	@AfterEach
 	public void deleteOfferings() {
-		testEntityCleaner.deleteAll(ProductOffering.TYPE_PRODUCT_OFFERING);
+		properties.setLegacyBindings(AccessPolicyProperties.DEFAULT_LEGACY_BINDINGS);
+		testEntityCleaner.deleteAll(String.join(",", ProductOffering.TYPE_PRODUCT_OFFERING, Category.TYPE_CATEGORY,
+				Catalog.TYPE_CATALOG));
 	}
 
 	static Stream<Arguments> verdicts() {
@@ -364,6 +388,213 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 		}
 	}
 
+	/** UC-2 as one top-level policy: both subjects see the offering, only the member may quote it. */
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(Member.class)
+	public void onePolicyLetsEveryoneSeeButOnlyMembersQuote(Member member) {
+		pdp().permit(CONTRACT_POLICY_UID, member.identity, READ_ACTION);
+		if (member.mayUse) {
+			pdp().permit(CONTRACT_POLICY_UID, member.identity, USE_ACTION);
+		} else {
+			pdp().deny(CONTRACT_POLICY_UID, member.identity, USE_ACTION, STUB_DENY_REASON);
+		}
+		String offeringId = storeOffering(offering -> withTopLevelPolicy(offering, contractPolicy()));
+		int quotesBefore = quoteCount();
+
+		HttpResponse<String> response = postQuote(quoteReferencing(offeringId), member.token);
+
+		assertEquals(member.quoteStatus, response.getStatus(), response.body());
+		assertEquals(1, pdp().requestCount(CONTRACT_POLICY_UID, member.identity, READ_ACTION),
+				"The offering must be read through its policy at read.");
+		assertEquals(quotesBefore + (member.mayUse ? 1 : 0), quoteCount());
+	}
+
+	/** A term's contractPolicy is no binding any more, so even a denying one is never sent. */
+	@Test
+	public void aTermContractPolicyDecidesNothing() {
+		contractRule(true);
+		pdp().deny(IGNORED_POLICY_UID, IDENTITY, STUB_DENY_REASON);
+		ObjectNode denying = denying(contractPolicy(), IGNORED_POLICY_UID);
+		String offeringId = storeOffering(offering -> {
+			offering.setProductOfferingTerm(List.of(term(FIXTURE_CONTRACT_POLICY, denying)));
+			return withTopLevelPolicy(offering, contractPolicy());
+		});
+
+		HttpResponse<String> response = postQuote(quoteReferencing(offeringId));
+
+		assertEquals(HttpStatus.CREATED, response.getStatus(), response.body());
+		assertEquals(0, pdp().requestCount(IGNORED_POLICY_UID, IDENTITY), "A contractPolicy must never reach the PDP.");
+	}
+
+	static Stream<Arguments> legacyBindings() {
+		return Stream.of(
+				Arguments.of(true, true, HttpStatus.CREATED),
+				Arguments.of(true, false, HttpStatus.BAD_REQUEST),
+				Arguments.of(false, true, HttpStatus.CREATED),
+				Arguments.of(false, false, HttpStatus.CREATED));
+	}
+
+	/** A term's accessPolicy is a visibility policy: it hides at read and never decides use; switched off, nothing. */
+	@ParameterizedTest(name = "legacy-bindings: {0}, legacy read permits: {1} -> {2}")
+	@MethodSource("legacyBindings")
+	public void aLegacyTermPolicyGovernsReadsButNotQuotes(boolean legacyBindings, boolean legacyReadPermits,
+			HttpStatus expected) {
+		contractRule(true);
+		if (legacyReadPermits) {
+			pdp().permit(ACCESS_POLICY_UID, IDENTITY, READ_ACTION);
+		} else {
+			pdp().deny(ACCESS_POLICY_UID, IDENTITY, READ_ACTION, STUB_DENY_REASON);
+		}
+		pdp().deny(ACCESS_POLICY_UID, IDENTITY, USE_ACTION, STUB_DENY_REASON);
+		String offeringId = createOffering();
+		properties.setLegacyBindings(legacyBindings);
+
+		HttpResponse<String> response = postQuote(quoteReferencing(offeringId));
+
+		assertEquals(expected, response.getStatus(), response.body());
+		assertEquals(0, pdp().requestCount(ACCESS_POLICY_UID, IDENTITY, USE_ACTION),
+				"A legacy binding must never decide use.");
+		assertEquals(legacyBindings, pdp().requestCount(ACCESS_POLICY_UID, IDENTITY, READ_ACTION) > 0,
+				"A legacy binding is read at read only while legacy-bindings is on.");
+	}
+
+	static Stream<Arguments> containersWithoutAUsePermission() {
+		return Stream.of(ContainerPath.values())
+				.flatMap(path -> Stream.of(true, false).map(withUseRule -> Arguments.of(path, withUseRule)));
+	}
+
+	/**
+	 * A container is not asked at use, whichever link reaches it: its policy lets S read the offering and grants S no
+	 * use, yet the offering's own policy alone decides the quote.
+	 */
+	@ParameterizedTest(name = "{0}, denying use rule: {1}")
+	@MethodSource("containersWithoutAUsePermission")
+	public void aContainerIsNotAskedAtUse(ContainerPath path, boolean withUseRule) {
+		contractRule(true);
+		pdp().permit(CONTAINER_POLICY_UID, IDENTITY, READ_ACTION)
+				.deny(CONTAINER_POLICY_UID, IDENTITY, USE_ACTION, STUB_DENY_REASON);
+		String offeringId = path.store(this, containerPolicy(withUseRule));
+		int quotesBefore = quoteCount();
+
+		HttpResponse<String> response = postQuote(quoteReferencing(offeringId));
+
+		assertEquals(HttpStatus.CREATED, response.getStatus(), response.body());
+		assertEquals(quotesBefore + 1, quoteCount());
+		assertTrue(pdp().requestCount(CONTAINER_POLICY_UID, IDENTITY, READ_ACTION) > 0,
+				"The container must gate the read of the offering.");
+		assertEquals(0, pdp().requestCount(CONTAINER_POLICY_UID, IDENTITY, USE_ACTION),
+				"The container must not be asked at use.");
+	}
+
+	/** A container hiding the offering at read still refuses the quote, through the read gate. */
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(ContainerPath.class)
+	public void aContainerHidingTheOfferingStillRefusesTheQuote(ContainerPath path) {
+		contractRule(true);
+		pdp().deny(CONTAINER_POLICY_UID, IDENTITY, READ_ACTION, STUB_DENY_REASON);
+		String offeringId = path.store(this, containerPolicy(false));
+		int quotesBefore = quoteCount();
+
+		HttpResponse<String> response = postQuote(quoteReferencing(offeringId));
+
+		assertAnsweredLikeAnUnknownOffering(response, offeringId, id -> postQuote(quoteReferencing(id)));
+		assertEquals(quotesBefore, quoteCount(), "A quote for a hidden offering must not be written.");
+	}
+
+	/** Unreadable and too-deep categories fail closed at read and so refuse the quote; a missing one restricts nothing. */
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(CategoryState.class)
+	public void aBrokenCategoryActsThroughTheReadGate(CategoryState state) {
+		contractRule(true);
+		String category = switch (state) {
+			case UNREADABLE -> storeCategory(unreadable -> unreadable.addAdditionalProperties(
+					PolicyValues.ACCESS_POLICY, NOT_A_POLICY));
+			case TOO_DEEP -> categoryChain(TOO_DEEP_CHAIN);
+			case MISSING -> new Category(UUID.randomUUID().toString()).getId().toString();
+		};
+		String offeringId = storeOffering(offering -> {
+			offering.setCategory(List.of(new CategoryRef(category)));
+			return withTopLevelPolicy(offering, contractPolicy());
+		});
+		int quotesBefore = quoteCount();
+
+		HttpResponse<String> response = postQuote(quoteReferencing(offeringId));
+
+		assertEquals(state.quoteStatus, response.getStatus(), response.body());
+		assertEquals(quotesBefore + (state.quoteStatus == HttpStatus.CREATED ? 1 : 0), quoteCount());
+	}
+
+	/** The three links over which a container reaches an offering. */
+	enum ContainerPath {
+		/** A catalog listing a policy-less category that lists the offering. */
+		CATALOG {
+			@Override
+			String store(AccessPolicyQuoteIT it, ObjectNode policy) {
+				String offering = it.storeOffering(o -> it.withTopLevelPolicy(o, it.contractPolicy()));
+				String category = it.storeCategory(c -> c.setProductOffering(List.of(new ProductOfferingRef(offering))));
+				Catalog catalog = new Catalog(UUID.randomUUID().toString());
+				catalog.setName(CONTAINER_NAME);
+				catalog.setCategory(List.of(new CategoryRef(category)));
+				catalog.addAdditionalProperties(PolicyValues.ACCESS_POLICY, it.asMap(policy));
+				it.entityRepository.createDomainEntity(catalog).block();
+				return offering;
+			}
+		},
+		/** A category in the offering's own category list. */
+		CATEGORY {
+			@Override
+			String store(AccessPolicyQuoteIT it, ObjectNode policy) {
+				String category = it.storeCategory(c -> c.addAdditionalProperties(PolicyValues.ACCESS_POLICY,
+						it.asMap(policy)));
+				return it.storeOfferingIn(category);
+			}
+		},
+		/** The parent of a policy-less category in the offering's category list. */
+		PARENT_CATEGORY {
+			@Override
+			String store(AccessPolicyQuoteIT it, ObjectNode policy) {
+				String parent = it.storeCategory(c -> c.addAdditionalProperties(PolicyValues.ACCESS_POLICY,
+						it.asMap(policy)));
+				String child = it.storeCategory(c -> c.setParentId(new CategoryRef(parent)));
+				return it.storeOfferingIn(child);
+			}
+		};
+
+		/** Stores the offering and its container carrying {@code policy}; returns the offering's id. */
+		abstract String store(AccessPolicyQuoteIT it, ObjectNode policy);
+	}
+
+	/** A category the offering lists that resolution cannot use, and the quote's answer. */
+	enum CategoryState {
+		UNREADABLE(HttpStatus.BAD_REQUEST),
+		TOO_DEEP(HttpStatus.BAD_REQUEST),
+		MISSING(HttpStatus.CREATED);
+
+		private final HttpStatus quoteStatus;
+
+		CategoryState(HttpStatus quoteStatus) {
+			this.quoteStatus = quoteStatus;
+		}
+	}
+
+	/** A subject of UC-2: every subject may read, only a member may use. */
+	enum Member {
+		MEMBER("did:web:member.example.org", true, HttpStatus.CREATED),
+		NON_MEMBER("did:web:non-member.example.org", false, HttpStatus.FORBIDDEN);
+
+		private final String identity;
+		private final String token;
+		private final boolean mayUse;
+		private final HttpStatus quoteStatus;
+
+		Member(String identity, boolean mayUse, HttpStatus quoteStatus) {
+			this.identity = identity;
+			this.token = AccessPolicyTestEnvironment.token(identity);
+			this.mayUse = mayUse;
+			this.quoteStatus = quoteStatus;
+		}
+	}
+
 	private ObjectNode quoteUnderExternalHref(String offeringId) {
 		ObjectNode quote = quoteReferencing(offeringId);
 		((ObjectNode) quote.get(QUOTE_ITEM).get(0).get(PRODUCT_OFFERING))
@@ -445,6 +676,87 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 		return offering.getId().toString();
 	}
 
+	/** Stores an offering through the repository after {@code shape} filled it; returns its id. */
+	private String storeOffering(UnaryOperator<ProductOffering> shape) {
+		ProductOffering offering = new ProductOffering(UUID.randomUUID().toString());
+		offering.setName(OFFERING_NAME);
+		ProductOffering shaped = shape.apply(offering);
+		entityRepository.createDomainEntity(shaped).block();
+		return shaped.getId().toString();
+	}
+
+	/** An offering whose own policy is the UC-2 one, listed in {@code category}. */
+	private String storeOfferingIn(String category) {
+		return storeOffering(offering -> {
+			offering.setCategory(List.of(new CategoryRef(category)));
+			return withTopLevelPolicy(offering, contractPolicy());
+		});
+	}
+
+	private String storeCategory(Consumer<Category> shape) {
+		Category category = new Category(UUID.randomUUID().toString());
+		category.setName(CONTAINER_NAME);
+		shape.accept(category);
+		entityRepository.createDomainEntity(category).block();
+		return category.getId().toString();
+	}
+
+	/** A chain of {@code length} policy-less categories, each the parent of the next; returns its lowest one. */
+	private String categoryChain(int length) {
+		String parent = null;
+		for (int i = 0; i < length; i++) {
+			String above = parent;
+			parent = storeCategory(category -> {
+				if (above != null) {
+					category.setParentId(new CategoryRef(above));
+				}
+			});
+		}
+		return parent;
+	}
+
+	private ProductOffering withTopLevelPolicy(ProductOffering offering, ObjectNode policy) {
+		offering.setAtSchemaLocation(URI.create(ACCESS_POLICY_SCHEMA_LOCATION));
+		offering.setAdditionalProperties(new ArrayList<>(List.of(
+				new UnmappedProperty(ProductOfferingPolicyCarrier.ACCESS_POLICY, asMap(policy)))));
+		return offering;
+	}
+
+	private ProductOfferingTerm term(String binding, ObjectNode policy) {
+		ProductOfferingTerm term = new ProductOfferingTerm();
+		term.setName(OFFERING_NAME);
+		term.setAtSchemaLocation(URI.create(TERM_SCHEMA_LOCATION));
+		term.setAdditionalProperties(new ArrayList<>(List.of(new UnmappedProperty(binding, asMap(policy)))));
+		return term;
+	}
+
+	/** The UC-2 policy: read unconstrained, use constrained. */
+	private ObjectNode contractPolicy() {
+		return (ObjectNode) fixture().get(FIXTURE_CONTRACT_POLICY);
+	}
+
+	/** {@code policy} under {@code uid}, every permission turned into a prohibition. */
+	private static ObjectNode denying(ObjectNode policy, String uid) {
+		ObjectNode denying = policy.deepCopy().put(ODRL_UID, uid);
+		denying.set(PROHIBITION, denying.remove(PERMISSION));
+		return denying;
+	}
+
+	/** The UC-1 read rule under the container uid, with a constrained use permission if {@code withUseRule}. */
+	private static ObjectNode containerPolicy(boolean withUseRule) {
+		ObjectNode policy = ((ObjectNode) fixture().get(ProductOfferingPolicyCarrier.ACCESS_POLICY)).deepCopy();
+		policy.put(ODRL_UID, CONTAINER_POLICY_UID);
+		ArrayNode permissions = (ArrayNode) policy.get(PERMISSION);
+		if (withUseRule) {
+			permissions.add(((ObjectNode) permissions.get(0)).deepCopy().put(ACTION, USE_ACTION));
+		}
+		return policy;
+	}
+
+	private Map<String, Object> asMap(JsonNode node) {
+		return jsonMapper.convertValue(node, Map.class);
+	}
+
 	private UnmappedProperty policyProperty(JsonNode term, String name) {
 		return new UnmappedProperty(name, jsonMapper.convertValue(term.get(name), Map.class));
 	}
@@ -483,7 +795,11 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 	}
 
 	private HttpResponse<String> postQuote(ObjectNode quote) {
-		return exchange(HttpRequest.POST(QUOTE_PATH, quote.toString()).bearerAuth(TOKEN));
+		return postQuote(quote, TOKEN);
+	}
+
+	private HttpResponse<String> postQuote(ObjectNode quote, String token) {
+		return exchange(HttpRequest.POST(QUOTE_PATH, quote.toString()).bearerAuth(token));
 	}
 
 	private int quoteCount() {
