@@ -42,6 +42,9 @@ class ProductSpecificationPolicyCarrierTest {
 	private static final String SECOND_VALUE = "productSpecCharacteristic[0].productSpecCharacteristicValue[1].value";
 	private static final String SECOND_CHARACTERISTIC_VALUE =
 			"productSpecCharacteristic[1].productSpecCharacteristicValue[0].value";
+	/** Stands for a label that fell back to the policy's digest. */
+	private static final String DIGEST_LABEL = "<digest>";
+	private static final String SCOPE_LESS_UID = "urn:policy:scope-less";
 	private static final String SCOPE_LESS_POLICY = """
 			{"@context": {"odrl": "http://www.w3.org/ns/odrl/2/"},
 			 "odrl:uid": "urn:policy:scope-less",
@@ -62,14 +65,14 @@ class ProductSpecificationPolicyCarrierTest {
 						spec(characteristic(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE,
 								value(uc6PolicyTree()))),
 						List.of(UC6_UID), List.of()),
-				Arguments.of("a scope-less permission",
+				Arguments.of("a scope-less permission is forwarded",
 						spec(characteristic(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE,
 								value(OBJECT_MAPPER.readTree(SCOPE_LESS_POLICY)))),
-						List.of(), List.of()),
+						List.of(SCOPE_LESS_UID), List.of()),
 				Arguments.of("a string value and a policy without uid",
 						spec(characteristic(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE,
 								value(STRING_VALUE), value(OBJECT_MAPPER.readTree(UID_LESS_POLICY)))),
-						List.of(), List.of(FIRST_VALUE, SECOND_VALUE)),
+						List.of(DIGEST_LABEL), List.of(FIRST_VALUE)),
 				Arguments.of("a characteristic of another value type is ignored",
 						spec(characteristic(OTHER_VALUE_TYPE, value(STRING_VALUE)),
 								characteristic(CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE,
@@ -93,13 +96,19 @@ class ProductSpecificationPolicyCarrierTest {
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("specifications")
-	void resolvesAtCatalogScope(String description, ProductSpecification specification, List<String> expectedUids,
+	void resolvesAtRead(String description, ProductSpecification specification, List<String> expectedLabels,
 			List<String> expectedUnreadableLocations) {
 		ResolvedPolicies resolved = CARRIER.resolve(specification, PolicyAction.READ, true);
 
-		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()), description);
+		assertEquals(expectedLabels, labels(resolved), description);
 		assertEquals(expectedUnreadableLocations,
 				resolved.unreadable().stream().map(UnreadablePolicy::location).toList(), description);
+	}
+
+	private static List<String> labels(ResolvedPolicies resolved) {
+		return resolved.policies().entrySet().stream()
+				.map(entry -> entry.getKey().equals(entry.getValue().label()) ? DIGEST_LABEL : entry.getValue().label())
+				.toList();
 	}
 
 	static Stream<Arguments> compositions() {

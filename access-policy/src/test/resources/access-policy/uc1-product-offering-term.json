@@ -14,7 +14,6 @@
     "permission": [
       {
         "action": "read",
-        "dspace:scope": "catalog",
         "constraint": {
           "leftOperand": "vc:country",
           "operator": "odrl:isAnyOf",
@@ -49,8 +48,10 @@
     "assigner": "did:web:mp-operations.org",
     "permission": [
       {
+        "action": "read"
+      },
+      {
         "action": "use",
-        "dspace:scope": "contract.negotiation",
         "constraint": {
           "leftOperand": "vc:country",
           "operator": "odrl:isAnyOf",

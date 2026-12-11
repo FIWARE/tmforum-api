@@ -286,8 +286,8 @@ class DecisionCacheTest {
 	private static Stream<Arguments> requestScopes() {
 		Map<String, String> readOnly = Map.of(PolicyAction.READ.value(), "catalog");
 		return Stream.of(
-				Arguments.of(PolicyAction.READ, AccessPolicyProperties.DEFAULT_REQUEST_SCOPES, "catalog"),
-				Arguments.of(PolicyAction.USE, AccessPolicyProperties.DEFAULT_REQUEST_SCOPES, "contract.negotiation"),
+				Arguments.of(PolicyAction.READ, AccessPolicyProperties.DEFAULT_REQUEST_SCOPES, null),
+				Arguments.of(PolicyAction.USE, AccessPolicyProperties.DEFAULT_REQUEST_SCOPES, null),
 				Arguments.of(PolicyAction.READ, readOnly, "catalog"),
 				Arguments.of(PolicyAction.USE, readOnly, null),
 				Arguments.of(PolicyAction.READ, Map.of(), null));

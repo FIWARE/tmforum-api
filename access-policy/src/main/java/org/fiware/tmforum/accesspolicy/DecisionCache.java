@@ -75,7 +75,7 @@ public class DecisionCache {
 				ValidationRequest.of(policy, action.value(), resource, subject, scope)));
 		DecisionKey key;
 		try {
-			key = DecisionKey.of(policyUid, policy, action.value(), resource, subject, scope);
+			key = DecisionKey.of(policy, action.value(), resource, subject, scope);
 		} catch (RuntimeException e) {
 			log.warn("No decision cache key for policy {}, asking the PDP uncached: {}", policyUid, e.toString());
 			return askPdp;

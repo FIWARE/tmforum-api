@@ -89,10 +89,9 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 	private static final String TERM_SCHEMA_LOCATION =
 			"http://localhost:3000/schemas/product-offering-term-policy-schema.json";
 	private static final String ENTITY_SCHEMA_LOCATION =
-			"http://localhost:3000/schemas/entity-access-policy-schema.json";
+			"http://localhost:3000/schemas/tmf-access-policy.json";
 
 	private static final String ACCESS_POLICY = "accessPolicy";
-	private static final String CONTRACT_POLICY = "contractPolicy";
 	private static final String OFFERING_TERM_POINTER = "/productOfferingTerm/0/";
 	private static final String TOP_LEVEL_POINTER = "/";
 	private static final String PRODUCT_SPEC_VALUE_POINTER =
@@ -183,7 +182,8 @@ public class ProductOfferingPolicyRoundTripIT extends AbstractApiIT {
 		ObjectNode verbatimTerm = (ObjectNode) fixture(UC1_TERM_FIXTURE);
 		ObjectNode termWithSchema = verbatimTerm.deepCopy();
 		termWithSchema.put("@schemaLocation", TERM_SCHEMA_LOCATION);
-		List<Probe> termProbes = List.of(termProbe(ACCESS_POLICY), termProbe(CONTRACT_POLICY));
+		// the fixture term's contractPolicy is not probed: no carrier reads a policy under that key any more
+		List<Probe> termProbes = List.of(termProbe(ACCESS_POLICY));
 		List<Probe> specProbes = List.of(new Probe("value", PRODUCT_SPEC_VALUE_POINTER,
 				ProductOfferingPolicyRoundTripIT::productSpecValue));
 		List<Probe> entityProbes = List.of(new Probe(ACCESS_POLICY, TOP_LEVEL_POINTER + ACCESS_POLICY,

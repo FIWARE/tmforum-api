@@ -253,7 +253,7 @@ public class PolicyCarriers {
 	private static <T> View view(PolicyCarrier<T> carrier, Object entity) {
 		T typed = carrier.carriedType().cast(entity);
 		Walked<CarriedPolicy> carried = walk(carrier, () -> carrier.carriedPolicies(typed),
-				ScopedPolicyResolution.NO_CARRIED_POLICIES);
+				PolicyResolution.NO_CARRIED_POLICIES);
 		Walked<ComposedReference> composed = walk(carrier, () -> carrier.composedOf(typed), NO_COMPOSITION);
 		List<UnreadablePolicy> unreadable = new ArrayList<>();
 		Stream.of(carried.failure(), composed.failure()).filter(Objects::nonNull).forEach(unreadable::add);
@@ -279,7 +279,7 @@ public class PolicyCarriers {
 			List<R> values = walk.get();
 			return values == null ? new Walked<>(List.of(), failure(carrier, nullReason)) : new Walked<>(values, null);
 		} catch (RuntimeException e) {
-			return new Walked<>(List.of(), failure(carrier, ScopedPolicyResolution.CARRIER_FAILED + e));
+			return new Walked<>(List.of(), failure(carrier, PolicyResolution.CARRIER_FAILED + e));
 		}
 	}
 

@@ -77,8 +77,6 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 	private static final String POLICY_ID = "@id";
 	private static final String POLICY_UID = "odrl:uid";
 	private static final String POLICY_CHARACTERISTIC_NAME = "access";
-	private static final String SERVICE_LOCATION = "#specCharacteristic[0].characteristicValueSpecification[0].value";
-	private static final String OFFERING_TERM_LOCATION = "productOfferingTerm[0].accessPolicy";
 	private static final String PROVIDER_ROLE = "provider";
 	private static final String PARTY_A = "urn:ngsi-ld:organization:provider-a";
 	private static final String PARTY_B = "urn:ngsi-ld:organization:provider-b";
@@ -192,23 +190,21 @@ public class AccessPolicyCompositionIT extends AbstractApiIT implements TestProp
 				"A new offering on the same service must be hidden on its first read.");
 	}
 
-	@Test
-	public void uidCollisionAcrossLevelsFailsClosedAndNamesBothSources() throws Throwable {
-		pdp().defaultAnswer(true);
+	@ParameterizedTest(name = "permitted: {0}")
+	@ValueSource(booleans = {true, false})
+	public void sharedUidAcrossLevelsIsOnlyALabel(boolean permitted) throws Throwable {
+		pdp().defaultAnswer(permitted);
 		Chain chain = chain(servicePolicy(UC1_ACCESS_POLICY_UID), true);
 
 		AtomicReference<HttpResponse<String>> read = new AtomicReference<>();
 		List<String> errors = errorsLogged(() -> read.set(getOffering(chain, Caller.A)));
 
-		assertEquals(HttpStatus.NOT_FOUND, read.get().getStatus(), "A uid collision must fail closed.");
-		assertEquals(0, pdp().requestCount(UC1_ACCESS_POLICY_UID, IDENTITY_A),
-				"A colliding uid must never reach the PDP.");
-		List<String> collisions = errors.stream().filter(message -> message.contains(UC1_ACCESS_POLICY_UID)).toList();
-		assertEquals(1, collisions.size(), "The collision must be logged once: " + errors);
-		assertTrue(collisions.getFirst().contains(OFFERING_TERM_LOCATION),
-				"The log must name the offering's term: " + collisions.getFirst());
-		assertTrue(collisions.getFirst().contains(chain.service().getId() + SERVICE_LOCATION),
-				"The log must name the service specification: " + collisions.getFirst());
+		assertEquals(permitted ? HttpStatus.OK : HttpStatus.NOT_FOUND, read.get().getStatus(),
+				"Two bodies sharing a uid must both be decided, and both must permit.");
+		// the first deny ends the read, so the second body is only asked when the first permits
+		assertEquals(permitted ? 2 : 1, pdp().requestCount(UC1_ACCESS_POLICY_UID, IDENTITY_A),
+				"Each distinct body must reach the PDP on its own.");
+		assertTrue(errors.isEmpty(), "A shared uid is no error: " + errors);
 	}
 
 	@Test

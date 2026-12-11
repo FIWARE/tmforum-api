@@ -89,7 +89,7 @@ class PolicyCarriersStartupTest {
 
 		assertTrue(carriers.isGoverned(type), type.getSimpleName() + " must be governed.");
 		ResolvedPolicies resolved = carriers.resolve(entity, PolicyAction.READ, true);
-		assertEquals(List.of(POLICY_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(POLICY_UID), resolved.labels());
 		assertEquals(List.of(), resolved.unreadable());
 	}
 

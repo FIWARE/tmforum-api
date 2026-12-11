@@ -140,12 +140,12 @@ class CompositionNodeSerializationTest {
 		CarriedPolicy root = node().carried().getFirst();
 		CarriedPolicy composed = roundTripped().carried().getFirst();
 
-		ResolvedPolicies resolved = ScopedPolicyResolution.resolve(
+		ResolvedPolicies resolved = PolicyResolution.resolve(
 				List.of(root, new CarriedPolicy(COMPOSED_ID + "#" + composed.location(), composed.value(),
 						composed.binding())),
 				PolicyAction.READ, true);
 
-		assertEquals(List.of(POLICY_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(POLICY_UID), resolved.labels());
 		assertTrue(resolved.unreadable().isEmpty(), resolved.unreadable().toString());
 	}
 }

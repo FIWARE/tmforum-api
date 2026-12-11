@@ -56,9 +56,8 @@ class PolicyDecider {
 		// unreadable first: they cost no PDP call and, failing closed, spare every other one
 		Flux<AccessDecision> unreadable = Flux.fromIterable(resolved.unreadable())
 				.map(policy -> policy.decision(properties.isFailOpen()));
-		Flux<AccessDecision> carried = Flux.fromIterable(resolved.policies().entrySet())
-				.concatMap(policy -> decisionCache.decide(policy.getKey(), policy.getValue(), action, rendered,
-						subject));
+		Flux<AccessDecision> carried = Flux.fromIterable(resolved.policies().values())
+				.concatMap(policy -> decisionCache.decide(policy.label(), policy.body(), action, rendered, subject));
 		// the first denial ends the check, so no further PDP call is made
 		return Flux.concat(unreadable, carried).takeUntil(decision -> !decision.permitted()).last();
 	}

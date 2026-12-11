@@ -42,7 +42,9 @@ class ValidationRequestSerializationTest {
 	private static final String ACCESS_TOKEN = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9"
 			+ ".eyJpc3MiOiJodHRwczovL3ZlcmlmaWVyLmV4YW1wbGUiLCJzdWIiOiJkaWQ6d2ViOmZhbmN5LW1hcmtldHBsYWNlLmJpeiJ9"
 			+ ".YWNjZXNzLXRva2VuLXNpZ25hdHVyZQ";
-	private static final String SCOPE = "catalog";
+	// a scope only an operator-configured access-policy.pdp.request-scopes entry sends
+	private static final String CONFIGURED_SCOPE = "catalog";
+	private static final String NO_SCOPE = null;
 	private static final String READ = "read";
 	private static final String UPDATE = "update";
 	private static final String OFFERING_TYPE = "ProductOffering";
@@ -122,7 +124,7 @@ class ValidationRequestSerializationTest {
 	/** The request {@link #FULL_FIXTURE} pins. */
 	static ValidationRequest fullRequest() {
 		return ValidationRequest.of(fullPolicy(), READ, fullResource(),
-				subjectPresenting(List.of(credential())), SCOPE);
+				subjectPresenting(List.of(credential())), NO_SCOPE);
 	}
 
 	private static Stream<Arguments> requests() {
@@ -130,18 +132,22 @@ class ValidationRequestSerializationTest {
 				Arguments.of(FULL_FIXTURE, fullRequest()),
 				Arguments.of(FULL_FIXTURE,
 						ValidationRequest.of(fullPolicy(), READ, fullResource(),
-								subjectPresenting(credential()), SCOPE)),
+								subjectPresenting(credential()), NO_SCOPE)),
 				Arguments.of("validation-request-null-credential.json",
 						ValidationRequest.of(fullPolicy(), READ, fullResource(),
-								subjectPresenting(Arrays.asList(null, credential())), SCOPE)),
+								subjectPresenting(Arrays.asList(null, credential())), NO_SCOPE)),
 				Arguments.of("validation-request-anonymous.json",
 						ValidationRequest.of(readAllPolicy(), READ,
 								new ValidationRequest.Resource("Category", "urn:ngsi-ld:Category:compute", null),
-								Subject.ANONYMOUS, SCOPE)),
+								Subject.ANONYMOUS, NO_SCOPE)),
+				Arguments.of("validation-request-configured-scope.json",
+						ValidationRequest.of(readAllPolicy(), READ,
+								new ValidationRequest.Resource("Category", "urn:ngsi-ld:Category:compute", null),
+								Subject.ANONYMOUS, CONFIGURED_SCOPE)),
 				Arguments.of("validation-request-jwt-credential.json",
 						ValidationRequest.of(policy(FULL_POLICY_UID, Map.of("action", UPDATE)), UPDATE,
 								new ValidationRequest.Resource(OFFERING_TYPE, OFFERING_ID, null),
-								subjectPresenting(JWT_CREDENTIAL), SCOPE)));
+								subjectPresenting(JWT_CREDENTIAL), NO_SCOPE)));
 	}
 
 	@ParameterizedTest(name = "{0}")
@@ -153,7 +159,7 @@ class ValidationRequestSerializationTest {
 	@Test
 	void fixesTheProtocol() throws IOException {
 		ValidationRequest request = ValidationRequest.of(readAllPolicy(), READ,
-				new ValidationRequest.Resource(OFFERING_TYPE, OFFERING_ID, null), Subject.ANONYMOUS, SCOPE);
+				new ValidationRequest.Resource(OFFERING_TYPE, OFFERING_ID, null), Subject.ANONYMOUS, NO_SCOPE);
 
 		Map<?, ?> payload = (Map<?, ?>) ((Map<?, ?>) toTree(request).get("jsonInput")).get("payload");
 		assertEquals(EXPECTED_PROTOCOL, payload.get("protocol"));
@@ -162,7 +168,7 @@ class ValidationRequestSerializationTest {
 	@Test
 	void leavesOutAnUnsetScope() throws IOException {
 		ValidationRequest request = ValidationRequest.of(readAllPolicy(), READ,
-				new ValidationRequest.Resource(OFFERING_TYPE, OFFERING_ID, null), Subject.ANONYMOUS, null);
+				new ValidationRequest.Resource(OFFERING_TYPE, OFFERING_ID, null), Subject.ANONYMOUS, NO_SCOPE);
 
 		Map<?, ?> payload = (Map<?, ?>) ((Map<?, ?>) toTree(request).get("jsonInput")).get("payload");
 		assertFalse(payload.containsKey("scope"), "A request without scope should send no scope key.");

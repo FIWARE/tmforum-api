@@ -132,7 +132,7 @@ class PolicyEnforcingEntityRepositoryContextTest {
 							PolicyAction.READ).block());
 
 			assertNull(hidden, "The decorator must deny the child, or this test proves nothing.");
-			assertEquals(Set.of(CHILD_UID), resolved.policies().keySet(),
+			assertEquals(Set.of(CHILD_UID), Set.copyOf(resolved.labels()),
 					"The restricted child's policy must reach the root.");
 			assertEquals(List.of(), resolved.unreadable());
 		}

@@ -23,15 +23,12 @@ final class JsonLdKeys {
 			"dspace", DSPACE_NAMESPACE,
 			"odrl", ODRL_NAMESPACE);
 	// Checked by hand: both bind odrl/dspace to the namespaces above, set no @vocab and alias none of the detector's
-	// resource keys. odrl.jsonld also binds bare ODRL terms and aliases uid/type to @id/@type: the resolver reads them
-	// through ScopedPolicyResolution.ODRL_CONTEXT_TERMS, and the DSP context's terms are not interpreted. A new entry
-	// must be checked against both readers.
+	// resource keys. odrl.jsonld also binds bare ODRL terms, which the detector reads by their local name. A new entry
+	// must be checked against the detector.
 	static final Set<String> TRUSTED_REMOTE_CONTEXTS = Set.of(ODRL_CONTEXT, DSPACE_CONTEXT);
 
 	static final String CONTEXT = "@context";
 	static final String ID = "@id";
-	static final String TYPE = "@type";
-	static final String VALUE = "@value";
 	static final String KEYWORD_MARKER = "@";
 
 	private static final List<String> ABSOLUTE_IRI_SCHEMES = List.of("http://", "https://");
@@ -48,7 +45,12 @@ final class JsonLdKeys {
 
 	/** The bindings of every inline context anywhere in {@code node}, merged regardless of scope. */
 	static Bindings collectContexts(Object node) {
-		Bindings bindings = new Bindings();
+		return collectContexts(node, DEFAULT_PREFIXES, TRUSTED_REMOTE_CONTEXTS);
+	}
+
+	/** {@link #collectContexts(Object)} with the given default prefixes and trusted remote contexts. */
+	static Bindings collectContexts(Object node, Map<String, String> prefixes, Set<String> trustedRemoteContexts) {
+		Bindings bindings = new Bindings(prefixes, trustedRemoteContexts);
 		collectContexts(node, bindings);
 		return bindings;
 	}
@@ -69,11 +71,7 @@ final class JsonLdKeys {
 
 	private static void readContext(Object context, Bindings bindings) {
 		if (context instanceof String remote) {
-			if (TRUSTED_REMOTE_CONTEXTS.contains(remote)) {
-				bindings.trustedRemoteContexts.add(remote);
-			} else {
-				bindings.untrustedRemoteContext = true;
-			}
+			bindings.untrustedRemoteContext |= !bindings.trustedRemoteContexts.contains(remote);
 		} else if (context instanceof List<?> list) {
 			list.forEach(element -> readContext(element, bindings));
 		} else if (context instanceof Map<?, ?> definitions) {
@@ -170,18 +168,9 @@ final class JsonLdKeys {
 			String namespace = expandKey(bindings.definition(prefix), bindings, depth + 1);
 			return namespace == null ? null : namespace + suffix;
 		}
-		String namespace = DEFAULT_PREFIXES.get(prefix);
+		String namespace = bindings.prefixes.get(prefix);
 		// An unbound, non-default prefix is an IRI scheme (urn:, did:), so the key is already absolute.
 		return namespace == null ? key : namespace + suffix;
-	}
-
-	/** True for an absolute IRI (or a compact one with an unknown prefix, which JSON-LD reads as a scheme). */
-	static boolean isAbsolute(String iri) {
-		return iri.indexOf(COMPACT_IRI_SEPARATOR) > 0;
-	}
-
-	static boolean isKeyword(String key) {
-		return key.startsWith(KEYWORD_MARKER);
 	}
 
 	static String localName(String key) {
@@ -196,9 +185,15 @@ final class JsonLdKeys {
 	static final class Bindings {
 		private final Map<String, String> terms = new HashMap<>();
 		private final Set<String> unresolvable = new HashSet<>();
-		private final Set<String> trustedRemoteContexts = new HashSet<>();
+		private final Map<String, String> prefixes;
+		private final Set<String> trustedRemoteContexts;
 		private boolean untrustedRemoteContext;
 		private boolean vocab;
+
+		private Bindings(Map<String, String> prefixes, Set<String> trustedRemoteContexts) {
+			this.prefixes = prefixes;
+			this.trustedRemoteContexts = trustedRemoteContexts;
+		}
 
 		void bind(String term, String iri) {
 			if (iri == null) {
@@ -224,7 +219,7 @@ final class JsonLdKeys {
 			if (unresolvable.contains(prefix)) {
 				return null;
 			}
-			return terms.getOrDefault(prefix, DEFAULT_PREFIXES.get(prefix));
+			return terms.getOrDefault(prefix, prefixes.get(prefix));
 		}
 
 		boolean untrustedRemoteContext() {
@@ -233,11 +228,6 @@ final class JsonLdKeys {
 
 		boolean vocab() {
 			return vocab;
-		}
-
-		/** True when the policy names this trusted remote context; its terms are not in {@link #definition}. */
-		boolean namesContext(String remoteContext) {
-			return trustedRemoteContexts.contains(remoteContext);
 		}
 	}
 }

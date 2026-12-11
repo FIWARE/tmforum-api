@@ -42,7 +42,7 @@ class PolicyCarriersTest {
 	private static final Map<String, Object> CATALOG_POLICY = Map.of(
 			"@context", "http://www.w3.org/ns/odrl.jsonld",
 			"odrl:uid", UID,
-			"permission", List.of(Map.of("action", "read", "dspace:scope", "catalog")));
+			"permission", List.of(Map.of("action", "read")));
 	private static final String GOVERNED_TYPE = "governed";
 	private static final URI ENTITY_ID = URI.create("urn:ngsi-ld:" + GOVERNED_TYPE + ":1");
 
@@ -112,12 +112,12 @@ class PolicyCarriersTest {
 
 	@ParameterizedTest
 	@EnumSource(PolicyAction.class)
-	void aSubclassResolvesThroughItsParentsCarrier(PolicyAction scope) {
+	void aSubclassResolvesThroughItsParentsCarrier(PolicyAction action) {
 		PolicyCarriers carriers = new PolicyCarriers(List.of(new FixedCarrier<>(Governed.class)));
 
 		assertTrue(carriers.isGoverned(GovernedChild.class));
-		ResolvedPolicies resolved = carriers.resolve(new GovernedChild(), scope, true);
-		assertEquals(scope == PolicyAction.READ ? Set.of(UID) : Set.of(), resolved.policies().keySet());
+		ResolvedPolicies resolved = carriers.resolve(new GovernedChild(), action, true);
+		assertEquals(List.of(UID), resolved.labels());
 		assertEquals(List.of(), resolved.unreadable());
 	}
 

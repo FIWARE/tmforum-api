@@ -42,6 +42,8 @@ class StubPolicyDecisionPointTest {
 	private static final String ENTITY_ID = "urn:ngsi-ld:product-offering:a";
 	private static final String OTHER_ENTITY_ID = "urn:ngsi-ld:product-specification:b";
 	private static final String TOKEN = "eyJhbGciOiJSUzI1NiJ9.e30.c2lnbmF0dXJl";
+	private static final String READ = PolicyAction.READ.value();
+	private static final String USE = PolicyAction.USE.value();
 	private static final int OK = 200;
 
 	private final HttpClient client = HttpClient.newHttpClient();
@@ -176,6 +178,33 @@ class StubPolicyDecisionPointTest {
 				.permitRelatedParty(POLICY_UID, PROVIDER, PROVIDER_PARTY, IDENTITY);
 
 		assertEquals(permitted(), post(ownedRequest(POLICY_UID, IDENTITY, List.of(party(PROVIDER_PARTY, PROVIDER)))));
+	}
+
+	private static Map<String, Object> actionRequest(String policyUid, String identity, String action) {
+		return Map.of("policy", Map.of("uid", policyUid), "jsonInput", Map.of(
+				"subject", Map.of("identity", identity, "claims", Map.of("vc", List.of())),
+				"payload", Map.of("action", action)));
+	}
+
+	private static Stream<Arguments> actionLookups() {
+		return Stream.of(
+				Arguments.of("read permitted", actionRequest(POLICY_UID, IDENTITY, READ), permitted()),
+				Arguments.of("use denied", actionRequest(POLICY_UID, IDENTITY, USE), denied(DENY_REASON)),
+				Arguments.of("other action falls back to the uid rule",
+						actionRequest(OTHER_POLICY_UID, IDENTITY, USE), permitted()),
+				Arguments.of("no action rule, no uid rule", actionRequest(POLICY_UID, OTHER_IDENTITY, READ),
+						denied(StubPolicyDecisionPoint.DEFAULT_DENY_REASON)));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("actionLookups")
+	void answersByAction(String name, Map<String, Object> request, Map<String, Object> expected) throws Exception {
+		stub.permit(POLICY_UID, IDENTITY)
+				.permit(POLICY_UID, IDENTITY, READ)
+				.deny(POLICY_UID, IDENTITY, USE, DENY_REASON)
+				.permit(OTHER_POLICY_UID, IDENTITY);
+
+		assertEquals(expected, post(request));
 	}
 
 	private static Stream<Arguments> entityLookups() {
