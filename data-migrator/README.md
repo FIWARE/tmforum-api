@@ -137,7 +137,8 @@ It works on one store, so a PostgreSQL-only deployment needs no broker:
   closed on, which is now sent to the PDP whole and may permit), `previously-ignored-rules` (a body the previous
   release could read, with rules it dropped at `read`, unscoped or scoped other than `catalog`; they now reach the
   PDP at `read` and may narrow or widen visibility) and `previously-not-read` (a top-level `accessPolicy` on an
-  offering or specification, a binding the previous release did not read there; it now governs `read` and `use`).
+  offering or specification, a binding the previous release did not read there; it now governs `read` and `use`;
+  not raised for a copy of a legacy body the entity still carries, as after an earlier `--apply`).
   The two `previously-*` checks of a body replay the previous release's policy reader with its fixed vocabulary:
   a missing or ambiguous `odrl:uid`/`@id`, an untrusted remote `@context`, `@vocab`, an uninterpreted or disallowed
   key, `odrl:inheritFrom`, a malformed rule and every `dspace:scope` error. The one reason they cannot replay is an

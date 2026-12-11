@@ -189,7 +189,8 @@ $MIGRATOR migrate-access-policies --storage <postgresql|broker> [$BROKER] \
   rules, and those scoped other than `catalog`, had no effect on visibility before and now reach the PDP at `read`,
   which can narrow access (a constraint or prohibition) or widen it (a `use` permission under ODRL's `includedIn`).
   A `previously-not-read` body is a top-level `accessPolicy` on an offering or specification that had no effect
-  before and governs both `read` and `use` from the deploy on.
+  before and governs both `read` and `use` from the deploy on. A top-level copy of a legacy body the entity still
+  carries (an earlier `--apply`) is not flagged, because the legacy binding already applied it at `read`.
 - Then `--apply`. `--apply --remove-legacy` needs a write freeze on product and service specifications, because it
   rewrites their characteristic list whole.
 - On the broker, the update reaches the broker's own NGSI-LD subscribers; TMForum hubs are not notified.

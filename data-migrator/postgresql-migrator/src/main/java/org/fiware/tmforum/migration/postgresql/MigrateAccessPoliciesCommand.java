@@ -37,6 +37,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * Moves each offering's and specification's single legacy policy (term {@code accessPolicy}, {@code authorizationPolicy}
@@ -161,7 +162,11 @@ class MigrateAccessPoliciesCommand {
 	private void migrateEntity(String type, Governed governedType, Object entity, MigrateAccessPoliciesReport report) {
 		String id = String.valueOf(((EntityWithId) entity).getId());
 		List<CarriedPolicy> carried = carriedPolicies(governedType.carrier(), entity);
-		carried.forEach(policy -> flagVisibility(type, id, governedType.migrated(), policy, report));
+		Set<String> legacyDigests = bound(carried, PolicyBinding.LEGACY_VISIBILITY).stream()
+				.filter(policy -> policy.value() instanceof Map<?, ?>)
+				.map(MigrateAccessPoliciesCommand::digest)
+				.collect(Collectors.toSet());
+		carried.forEach(policy -> flagVisibility(type, id, governedType.migrated(), legacyDigests, policy, report));
 		if (!governedType.migrated()) {
 			return;
 		}
@@ -242,13 +247,14 @@ class MigrateAccessPoliciesCommand {
 		}
 	}
 
-	private void flagVisibility(String type, String id, boolean migrated, CarriedPolicy policy,
-			MigrateAccessPoliciesReport report) {
+	private void flagVisibility(String type, String id, boolean migrated, Set<String> legacyDigests,
+			CarriedPolicy policy, MigrateAccessPoliciesReport report) {
 		if (!(policy.value() instanceof Map<?, ?> body)) {
 			return;
 		}
-		if (migrated && policy.binding() == PolicyBinding.ACCESS_POLICY) {
-			// the previous release read the top-level binding on catalogs and categories only
+		// the previous release read the top-level binding on catalogs and categories only; a top-level copy of a
+		// legacy body (written by an earlier --apply) was read through that legacy binding
+		if (migrated && policy.binding() == PolicyBinding.ACCESS_POLICY && !legacyDigests.contains(digest(policy))) {
 			report.add(new Entry(type, id, Outcome.PREVIOUSLY_NOT_READ, policy.location(), PREVIOUSLY_NOT_READ));
 		} else {
 			Optional<String> unreadable = LegacyPolicyReader.unreadable(body);

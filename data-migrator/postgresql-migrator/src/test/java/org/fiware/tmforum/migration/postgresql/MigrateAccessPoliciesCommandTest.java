@@ -176,6 +176,8 @@ class MigrateAccessPoliciesCommandTest {
 		assertTrue(store.updates.isEmpty(), printed(second));
 		assertTrue(second.entries(Outcome.MIGRATED).isEmpty(), printed(second));
 		assertEquals(2, second.entries(Outcome.SKIPPED_EQUAL).size(), printed(second));
+		// the top-level copy was read before, through the legacy binding it still has
+		assertTrue(second.entries(Outcome.PREVIOUSLY_NOT_READ).isEmpty(), printed(second));
 	}
 
 	@Test
