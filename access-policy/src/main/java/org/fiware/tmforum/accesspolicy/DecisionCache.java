@@ -88,8 +88,14 @@ public class DecisionCache {
 
 	private Mono<AccessDecision> coalesced(DecisionKey key, Mono<AccessDecision> lookup) {
 		AtomicReference<Mono<AccessDecision>> self = new AtomicReference<>();
-		// two-argument remove, so a late finish never drops a newer lookup of the same key
-		Mono<AccessDecision> shared = lookup.doFinally(signal -> inFlight.remove(key, self.get())).cache();
+		// Dropped on the verdict, before it reaches a subscriber: doFinally alone runs after the value was
+		// delivered, so a caller arriving in between would share a decision whose call had already answered -
+		// including one store() deliberately did not cache, such as a verdict on an expired token.
+		// Two-argument remove in both, so a late finish never drops a newer lookup of the same key.
+		Mono<AccessDecision> shared = lookup
+				.doOnNext(decision -> inFlight.remove(key, self.get()))
+				.doFinally(signal -> inFlight.remove(key, self.get()))
+				.cache();
 		self.set(shared);
 		return shared;
 	}

@@ -394,8 +394,14 @@ class DecisionCacheTest {
 
 	@Test
 	void anEnabledContextWithoutTheCacheFailsToStart() {
+		// every other eager cache holder is configured, so only this one can fail the startup: which @Context bean
+		// is built first is not fixed, and a context missing all of them fails on whichever came first
+		Map<String, Object> configuration = new HashMap<>(enabledConfiguration(false));
+		configuration.putAll(TestCaches.ENABLED_CACHES);
+		configuration.remove("micronaut.caches." + DecisionCache.CACHE_NAME + ".maximum-size");
+
 		Throwable thrown = assertThrows(Throwable.class, () -> {
-			try (ApplicationContext context = ApplicationContext.run(enabledConfiguration(false))) {
+			try (ApplicationContext context = ApplicationContext.run(configuration)) {
 				context.getBean(DecisionCache.class);
 			}
 		});
