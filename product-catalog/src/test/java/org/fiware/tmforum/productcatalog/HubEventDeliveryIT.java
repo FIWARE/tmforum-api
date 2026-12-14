@@ -61,6 +61,7 @@ public class HubEventDeliveryIT extends AbstractApiIT {
 	private static final String CATALOG_KEY = "catalog";
 	private static final String ID_KEY = "id";
 	private static final String EVENT_TYPE_QUERY = "eventType=";
+	private static final String TYPE_SEPARATOR = ",";
 	private static final Duration DELIVERY_TIMEOUT = Duration.ofSeconds(20);
 	private static final Duration QUIET_PERIOD = Duration.ofSeconds(5);
 	private static final String CLEAR_OUTBOX = "DELETE FROM " + PostgresStorage.QUALIFIED_OUTBOX_TABLE;
@@ -107,9 +108,14 @@ public class HubEventDeliveryIT extends AbstractApiIT {
 		this.connectionFactory = connectionFactory;
 	}
 
+	/**
+	 * The catalogs and every stored hub: an earlier IT class leaves its hubs behind, one of them takes a catalog
+	 * event and its callback is gone by now, and a callback that does not acknowledge makes the outbox redeliver the
+	 * row to all of its hubs, this test's included, since delivery is at least once.
+	 */
 	@Override
 	protected String getEntityType() {
-		return Catalog.TYPE_CATALOG;
+		return Catalog.TYPE_CATALOG + TYPE_SEPARATOR + TMForumSubscription.TYPE_TM_FORUM_SUBSCRIPTION;
 	}
 
 	/**
