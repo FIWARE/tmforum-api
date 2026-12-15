@@ -1,6 +1,7 @@
 package org.fiware.tmforum.common.querying;
 
 import org.fiware.tmforum.common.configuration.GeneralProperties;
+import org.fiware.tmforum.common.configuration.NgsiLdBrokerProperties;
 import org.fiware.tmforum.common.exception.QueryException;
 import org.fiware.tmforum.storage.query.AttributePath;
 import org.fiware.tmforum.storage.query.ComparisonOperator;
@@ -11,6 +12,7 @@ import org.fiware.tmforum.storage.query.QueryFilter.AnyOf;
 import org.fiware.tmforum.storage.query.QueryFilter.Comparison;
 import org.fiware.tmforum.storage.query.SortKey;
 import org.fiware.tmforum.storage.query.ValueType;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -19,6 +21,7 @@ import java.util.List;
 import java.util.stream.Stream;
 
 import static org.fiware.tmforum.storage.query.ComparisonOperator.EQUALS;
+import static org.fiware.tmforum.storage.query.ComparisonOperator.NOT_EQUALS;
 import static org.fiware.tmforum.storage.query.ComparisonOperator.GREATER_THAN;
 import static org.fiware.tmforum.storage.query.ComparisonOperator.REGEX;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -35,19 +38,20 @@ class NgsiLdQueryRendererTest {
 	private static final String ALL_SEPARATORS = "a,b;c|d&e";
 
 	// Orion-LD style: enclosed lists, "|" as OR, attribute repeated per value
-	private static final GeneralProperties ENCLOSED_ATTRIBUTE_IN_LIST = properties(true, PIPE, true, false);
-	private static final GeneralProperties ENCLOSED = properties(true, PIPE, false, false);
-	private static final GeneralProperties ENCLOSED_DOT = properties(true, PIPE, false, true);
+	private static final NgsiLdBrokerProperties ENCLOSED_ATTRIBUTE_IN_LIST = properties(true, PIPE, true, false);
+	private static final NgsiLdBrokerProperties ENCLOSED = properties(true, PIPE, false, false);
+	private static final NgsiLdBrokerProperties ENCLOSED_DOT = properties(true, PIPE, false, true);
 	// Scorpio style: plain "," lists
-	private static final GeneralProperties PLAIN = properties(false, COMMA, false, false);
-	private static final GeneralProperties PLAIN_DOT = properties(false, COMMA, false, true);
-	private static final GeneralProperties DEFAULTS = new GeneralProperties();
+	private static final NgsiLdBrokerProperties PLAIN = properties(false, COMMA, false, false);
+	private static final NgsiLdBrokerProperties PLAIN_DOT = properties(false, COMMA, false, true);
+	private static final NgsiLdBrokerProperties DEFAULTS = new NgsiLdBrokerProperties();
+	private static final GeneralProperties GENERAL_DEFAULTS = new GeneralProperties();
 	// the shipped orion-ld and scorpio profiles: both brokers take "|" between whole comparisons
-	private static final GeneralProperties BROKER_PROFILE = brokerProfile();
+	private static final NgsiLdBrokerProperties BROKER_PROFILE = brokerProfile();
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("filters")
-	void testRenderFilter(String expected, GeneralProperties properties, Class<?> queryClass, QueryFilter filter) {
+	void testRenderFilter(String expected, NgsiLdBrokerProperties properties, Class<?> queryClass, QueryFilter filter) {
 		NgsiLdQueryRenderer renderer = new NgsiLdQueryRenderer(properties);
 		assertEquals(expected, renderer.renderFilter(new EntityQuery(queryClass, filter, List.of())));
 	}
@@ -141,17 +145,19 @@ class NgsiLdQueryRendererTest {
 						declared(REGEX, ValueType.STRING, List.of("x2024-01"), "color")),
 				Arguments.of("color~=[0-9]{4}-01", DEFAULTS, MyPojo.class,
 						declared(REGEX, ValueType.STRING, List.of("[0-9]{4}-01"), "color")),
-				// deliberate change: the not-equals idiom keeps its value as one literal instead of splitting it
+				// the parser normalizes the not-equals idiom; the renderer only renders the model operator, and
+				// keeps the value as one literal instead of splitting it
 				Arguments.of("color!=\"a,b\"", DEFAULTS, MyPojo.class,
-						declared(REGEX, ValueType.STRING, List.of("^(?!a,b$).*$"), "color")),
+						declared(NOT_EQUALS, ValueType.STRING, List.of("a,b"), "color")),
 				Arguments.of("color!=\"a|b\"", ENCLOSED_ATTRIBUTE_IN_LIST, MyPojo.class,
-						declared(REGEX, ValueType.STRING, List.of("^(?!a|b$).*$"), "color")),
+						declared(NOT_EQUALS, ValueType.STRING, List.of("a|b"), "color")),
 				Arguments.of(null, DEFAULTS, MyPojo.class, null));
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("regexesHoldingQuerySyntax")
-	void testRegexHoldingQuerySyntaxIsRejected(String pattern, GeneralProperties properties) {
+	void testRegexHoldingQuerySyntaxIsRejected(String pattern, NgsiLdBrokerProperties properties,
+			GeneralProperties generalProperties) {
 		NgsiLdQueryRenderer renderer = new NgsiLdQueryRenderer(properties);
 		EntityQuery query = new EntityQuery(MyPojo.class,
 				declared(REGEX, ValueType.STRING, List.of(pattern), "color"), List.of());
@@ -160,38 +166,77 @@ class NgsiLdQueryRendererTest {
 
 	private static Stream<Arguments> regexesHoldingQuerySyntax() {
 		return Stream.of(
-				Arguments.of("alpha|beta", BROKER_PROFILE),
-				Arguments.of("a(bet)", BROKER_PROFILE),
-				Arguments.of("a,b", DEFAULTS),
-				Arguments.of("a;b", DEFAULTS),
-				Arguments.of("y \"h", BROKER_PROFILE),
-				Arguments.of("it's", BROKER_PROFILE),
-				Arguments.of("a<b", DEFAULTS),
-				Arguments.of("a>b", DEFAULTS),
-				Arguments.of("a!b", DEFAULTS),
-				Arguments.of(ALL_SEPARATORS, ENCLOSED),
-				Arguments.of("^(?!a$).*$", withoutRegexOptimization()));
+				Arguments.of("alpha|beta", BROKER_PROFILE, GENERAL_DEFAULTS),
+				Arguments.of("a(bet)", BROKER_PROFILE, GENERAL_DEFAULTS),
+				Arguments.of("a,b", DEFAULTS, GENERAL_DEFAULTS),
+				Arguments.of("a;b", DEFAULTS, GENERAL_DEFAULTS),
+				Arguments.of("y \"h", BROKER_PROFILE, GENERAL_DEFAULTS),
+				Arguments.of("it's", BROKER_PROFILE, GENERAL_DEFAULTS),
+				Arguments.of("a<b", DEFAULTS, GENERAL_DEFAULTS),
+				Arguments.of("a>b", DEFAULTS, GENERAL_DEFAULTS),
+				Arguments.of("a!b", DEFAULTS, GENERAL_DEFAULTS),
+				Arguments.of(ALL_SEPARATORS, ENCLOSED, GENERAL_DEFAULTS),
+				Arguments.of("^(?!a$).*$", DEFAULTS, withoutRegexOptimization()));
 	}
 
 	/**
-	 * A value split on a non-default {@code ngsildOrQueryValue} is rendered like any multi-value list now.
+	 * A string value is wrapped in quotes without an escape NGSI-LD's q honours, so a value holding one would close
+	 * the string and add a condition: {@code name=a"|description=="x} rendered as an OR with an extra comparison,
+	 * and the broker answered a query nobody asked for. Such a value is rejected, as the regex path rejects its own
+	 * syntax characters.
+	 */
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("valuesHoldingQuerySyntax")
+	void testStringValueHoldingQuerySyntaxIsRejected(String value, ValueType valueType) {
+		NgsiLdQueryRenderer renderer = new NgsiLdQueryRenderer(DEFAULTS);
+		EntityQuery query = new EntityQuery(MyPojo.class,
+				declared(EQUALS, valueType, List.of(value), "color"), List.of());
+		assertThrows(QueryException.class, () -> renderer.renderFilter(query));
+	}
+
+	private static Stream<Arguments> valuesHoldingQuerySyntax() {
+		return Stream.of(
+				Arguments.of("a\"", ValueType.STRING),
+				Arguments.of("a\"|description==\"x", ValueType.STRING),
+				// a DATE_TIME literal is validated by the model, so only a string can carry these
+				Arguments.of("a\\\\b", ValueType.STRING));
+	}
+
+	/**
+	 * The not-equals idiom takes its value out of the pattern and renders it as a string, so the same characters
+	 * have to be rejected there.
+	 */
+	@Test
+	void testNotEqualsValueHoldingQuerySyntaxIsRejected() {
+		NgsiLdQueryRenderer renderer = new NgsiLdQueryRenderer(DEFAULTS);
+		EntityQuery query = new EntityQuery(MyPojo.class,
+				declared(REGEX, ValueType.STRING, List.of("^(?!a\"b$).*$"), "color"), List.of());
+		assertThrows(QueryException.class, () -> renderer.renderFilter(query));
+	}
+
+	/**
+	 * The parser splits only on TMForum's {@code ,}: a {@code |} stays inside the one literal, and two values are
+	 * joined with the configured {@code ngsildOrQueryValue}.
 	 */
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("orValueSeparatorQueries")
-	void testOrValueSeparatorInsideValue(String expected, GeneralProperties properties) {
-		QueryFilter filter = new QueryParser(properties).parse(MyPojo.class, "color=a|b").filter();
-		assertEquals(expected, new NgsiLdQueryRenderer(properties).renderFilter(new EntityQuery(MyPojo.class, filter, List.of())));
+	void testOrValueSeparatorInsideValue(String expected, NgsiLdBrokerProperties properties, String tmForumQuery) {
+		QueryFilter filter = new QueryParser(new GeneralProperties()).parse(MyPojo.class, tmForumQuery).filter();
+		assertEquals(expected, new NgsiLdQueryRenderer(properties)
+				.renderFilter(new EntityQuery(MyPojo.class, filter, List.of())));
 	}
 
 	private static Stream<Arguments> orValueSeparatorQueries() {
 		return Stream.of(
-				Arguments.of("(color==\"a\"|color==\"b\")", ENCLOSED_ATTRIBUTE_IN_LIST),
-				Arguments.of("color==(\"a\"|\"b\")", ENCLOSED));
+				Arguments.of("color==\"a|b\"", ENCLOSED_ATTRIBUTE_IN_LIST, "color=a|b"),
+				Arguments.of("color==\"a|b\"", ENCLOSED, "color=a|b"),
+				Arguments.of("(color==\"a\"|color==\"b\")", ENCLOSED_ATTRIBUTE_IN_LIST, "color=a,b"),
+				Arguments.of("color==(\"a\"|\"b\")", ENCLOSED, "color=a,b"));
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("sorts")
-	void testRenderOrderBy(String expected, GeneralProperties properties, List<SortKey> sort) {
+	void testRenderOrderBy(String expected, NgsiLdBrokerProperties properties, List<SortKey> sort) {
 		NgsiLdQueryRenderer renderer = new NgsiLdQueryRenderer(properties);
 		assertEquals(expected, renderer.renderOrderBy(new EntityQuery(MyPojo.class, null, sort)));
 	}
@@ -216,9 +261,9 @@ class NgsiLdQueryRendererTest {
 				Arguments.of(null, DEFAULTS, List.of()));
 	}
 
-	private static GeneralProperties properties(boolean encloseQuery, String orSeparator,
+	private static NgsiLdBrokerProperties properties(boolean encloseQuery, String orSeparator,
 												boolean includeAttributeInList, boolean useDotSeparator) {
-		GeneralProperties properties = new GeneralProperties();
+		NgsiLdBrokerProperties properties = new NgsiLdBrokerProperties();
 		properties.setEncloseQuery(encloseQuery);
 		properties.setNgsildOrQueryKey(orSeparator);
 		properties.setNgsildOrQueryValue(orSeparator);
@@ -227,8 +272,8 @@ class NgsiLdQueryRendererTest {
 		return properties;
 	}
 
-	private static GeneralProperties brokerProfile() {
-		GeneralProperties properties = properties(true, COMMA, true, true);
+	private static NgsiLdBrokerProperties brokerProfile() {
+		NgsiLdBrokerProperties properties = properties(true, COMMA, true, true);
 		properties.setNgsildOrQueryKey(PIPE);
 		return properties;
 	}

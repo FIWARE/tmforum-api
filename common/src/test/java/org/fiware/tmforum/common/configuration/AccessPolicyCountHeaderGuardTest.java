@@ -48,7 +48,7 @@ class AccessPolicyCountHeaderGuardTest {
 	@NullSource
 	@ValueSource(strings = {"", BLANK, HEADER})
 	void checksTheHeader(String countHeader) {
-		GeneralProperties properties = new GeneralProperties();
+		NgsiLdBrokerProperties properties = new NgsiLdBrokerProperties();
 		properties.setCountHeader(countHeader);
 
 		if (countHeader == null || countHeader.isBlank()) {

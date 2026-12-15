@@ -2,7 +2,10 @@ package org.fiware.tmforum.common.domain.subscription;
 
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
@@ -49,5 +52,45 @@ class TMForumSubscriptionTest {
 
 		assertNull(subscription.getEscapedQuery());
 		assertNull(subscription.getEscapedRawQuery());
+	}
+
+	@Test
+	public void theRegistrationKeyIsDerivedFromTheCallbackAndTheRawQuery() {
+		TMForumSubscription subscription = new TMForumSubscription("urn:ngsi-ld:tm-forum-subscription:1");
+		subscription.setCallback(URI.create("https://listener.example.org/hub"));
+		subscription.setRawQuery("eventType=CatalogCreateEvent");
+
+		assertEquals(RegistrationKey.of(subscription.getCallback(), subscription.getRawQuery()),
+				subscription.getRegistrationKey());
+	}
+
+	@Test
+	public void theRegistrationKeyFollowsAChangedRawQuery() {
+		TMForumSubscription subscription = new TMForumSubscription("urn:ngsi-ld:tm-forum-subscription:1");
+		subscription.setCallback(URI.create("https://listener.example.org/hub"));
+		subscription.setRawQuery("eventType=CatalogCreateEvent");
+		String before = subscription.getRegistrationKey();
+
+		subscription.setRawQuery("eventType=CatalogDeleteEvent");
+
+		assertNotEquals(before, subscription.getRegistrationKey());
+	}
+
+	/** The stored key is derived again on read, so taking one in must not change what the hub identifies. */
+	@Test
+	public void aStoredRegistrationKeyIsDiscarded() {
+		TMForumSubscription subscription = new TMForumSubscription("urn:ngsi-ld:tm-forum-subscription:1");
+		subscription.setCallback(URI.create("https://listener.example.org/hub"));
+		subscription.setRawQuery("eventType=CatalogCreateEvent");
+		String derived = subscription.getRegistrationKey();
+
+		subscription.setRegistrationKey("0123456789abcdef");
+
+		assertEquals(derived, subscription.getRegistrationKey());
+	}
+
+	@Test
+	public void aHubWithoutACallbackHasNoRegistrationKey() {
+		assertNull(new TMForumSubscription("urn:ngsi-ld:tm-forum-subscription:1").getRegistrationKey());
 	}
 }

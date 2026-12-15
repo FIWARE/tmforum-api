@@ -145,7 +145,7 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 
 	@Override
 	public Mono<HttpResponse<Object>> deleteQuote(@NonNull String id) {
-		return delete(id, Quote.class);
+		return delete(id, Quote.class, Quote.TYPE_QUOTE);
 	}
 
 	@Override

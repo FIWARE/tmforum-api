@@ -33,7 +33,8 @@ import static org.mockito.Mockito.when;
 
 class DirectEntityEventPublisherTest {
 
-	private static final String ENTITY_ID = "urn:ngsi-ld:characterization-entity:1";
+	private static final String ENTITY_TYPE = "characterization-entity";
+	private static final String ENTITY_ID = "urn:ngsi-ld:" + ENTITY_TYPE + ":1";
 	private static final URI ENTITY_URI = URI.create(ENTITY_ID);
 
 	private EntityRepository repository;
@@ -116,7 +117,7 @@ class DirectEntityEventPublisherTest {
 	void deleteFiresNoEventBecauseTheBrokerSubscriptionsDeliverIt() {
 		when(repository.deleteDomainEntity(ENTITY_URI)).thenReturn(Mono.empty());
 
-		publisher.deleteWithEvent(ENTITY_URI).block();
+		publisher.deleteWithEvent(ENTITY_URI, List.of(ENTITY_TYPE)).block();
 
 		InOrder order = inOrder(repository, changeListener);
 		order.verify(repository).deleteDomainEntity(ENTITY_URI);
@@ -133,7 +134,7 @@ class DirectEntityEventPublisherTest {
 				Arguments.of("update", (Function<DirectEntityEventPublisher, Mono<?>>) publisher ->
 						publisher.updateWithEvent(ENTITY_ID, patch, CharacterizationEntity.class)),
 				Arguments.of("delete", (Function<DirectEntityEventPublisher, Mono<?>>) publisher ->
-						publisher.deleteWithEvent(ENTITY_URI)));
+						publisher.deleteWithEvent(ENTITY_URI, List.of(ENTITY_TYPE))));
 	}
 
 	@ParameterizedTest(name = "{0}")

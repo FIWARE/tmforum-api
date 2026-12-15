@@ -5,8 +5,10 @@ import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
 import io.micronaut.http.context.ServerRequestContext;
+import org.fiware.tmforum.common.CommonConstants;
 import org.fiware.tmforum.common.configuration.GeneralProperties;
 import org.fiware.tmforum.common.exception.TmForumException;
+import org.fiware.tmforum.common.notification.EntityEventPublisher;
 import org.fiware.tmforum.common.exception.TmForumExceptionReason;
 import org.fiware.tmforum.common.querying.MyPojo;
 import org.fiware.tmforum.common.querying.ParsedQuery;
@@ -52,6 +54,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AbstractApiControllerTest {
@@ -79,7 +82,7 @@ class AbstractApiControllerTest {
 		// was correctly parsed into ParsedQuery.ids(). The non-polymorphic list() already forwarded
 		// it; listPolymorphic must do the same.
 		GeneralProperties properties = new GeneralProperties();
-		QueryParser queryParser = new QueryParser(properties);
+		QueryParser queryParser = new QueryParser(new GeneralProperties());
 		EntityRepository repository = mock(EntityRepository.class);
 		TestController controller = new TestController(queryParser, repository);
 
@@ -163,6 +166,111 @@ class AbstractApiControllerTest {
 		});
 
 		verify(repository).findEntities(eq(10), eq(5), any(), any(), any(), any());
+	}
+
+	/**
+	 * DELETE used to check only that the id is an NGSI-LD id, so an id of another type deleted that other entity
+	 * through this endpoint and answered 204, while GET and PATCH on the same URL answered 404.
+	 */
+	@ParameterizedTest
+	@MethodSource("provideForeignIds")
+	public void deleteRejectsAnIdOfAnotherType(String message, String id) {
+		EntityEventPublisher publisher = mock(EntityEventPublisher.class);
+		TestController controller = new TestController(new QueryParser(new GeneralProperties()),
+				mock(EntityRepository.class));
+		controller.setEventPublisher(publisher);
+
+		TmForumException exception = assertThrows(TmForumException.class,
+				() -> controller.delete(id, MyPojo.class, LIST_TYPE), message);
+
+		assertEquals(TmForumExceptionReason.NOT_FOUND, exception.getExceptionReason(), message);
+		verifyNoInteractions(publisher);
+	}
+
+	private static Stream<Arguments> provideForeignIds() {
+		return Stream.of(
+				Arguments.of("An id of another type should not be deleted.", "urn:ngsi-ld:category:1"),
+				Arguments.of("A non-ngsi-ld id should not be deleted.", "not-an-id"),
+				Arguments.of("An id without a type segment should not be deleted.", "urn:ngsi-ld"));
+	}
+
+	@ParameterizedTest
+	@MethodSource("provideOwnedIds")
+	public void deletePassesAnIdOfAnAcceptedTypeToThePublisher(String acceptedTypes, String id,
+			List<String> expectedTypes) {
+		EntityEventPublisher publisher = mock(EntityEventPublisher.class);
+		when(publisher.deleteWithEvent(any(), any())).thenReturn(Mono.empty());
+		EntityRepository repository = mock(EntityRepository.class);
+		// the gated read precedes the delete, so the entity has to be readable
+		when(repository.get(any(), any())).thenReturn(Mono.just(new MyPojo(id)));
+		TestController controller = new TestController(new QueryParser(new GeneralProperties()), repository);
+		controller.setEventPublisher(publisher);
+
+		controller.delete(id, MyPojo.class, acceptedTypes).block();
+
+		verify(publisher).deleteWithEvent(URI.create(id), expectedTypes);
+	}
+
+	private static Stream<Arguments> provideOwnedIds() {
+		return Stream.of(
+				Arguments.of(LIST_TYPE, "urn:ngsi-ld:" + LIST_TYPE + ":1", List.of(LIST_TYPE)),
+				// a polymorphic endpoint owns every registered sub-type, so each of them stays deletable
+				Arguments.of(LIST_TYPE + ",sub-pojo", "urn:ngsi-ld:sub-pojo:1", List.of(LIST_TYPE, "sub-pojo")),
+				Arguments.of(LIST_TYPE + ", sub-pojo", "urn:ngsi-ld:" + LIST_TYPE + ":1",
+						List.of(LIST_TYPE, "sub-pojo")));
+	}
+
+	/**
+	 * An unbounded limit would make the storage read, count and map every stored entity of the requested types in
+	 * one request, so anything above the maximum is clamped to it instead of being served.
+	 */
+	@ParameterizedTest
+	@MethodSource("provideLimits")
+	public void listClampsTheLimitToTheMaximum(Integer requestedLimit, int expectedLimit) {
+		EntityRepository repository = mock(EntityRepository.class);
+		TestController controller = new TestController(new QueryParser(new GeneralProperties()), repository);
+		when(repository.findEntities(any(), any(), any(), any(), any(), any()))
+				.thenReturn(Mono.just(new PagedResult<>(List.of(), 0, expectedLimit, null)));
+		when(repository.findEntitiesPolymorphic(any(), any(), any(), any(), any(), any()))
+				.thenReturn(Mono.just(new PagedResult<>(List.of(), 0, expectedLimit, null)));
+
+		ServerRequestContext.with(HttpRequest.GET("/resource"), () -> {
+			controller.list(0, requestedLimit, LIST_TYPE, MyPojo.class).block();
+			controller.listPolymorphic(0, requestedLimit, LIST_TYPE, MyPojo.class, type -> MyPojo.class).block();
+		});
+
+		verify(repository).findEntities(any(), eq(expectedLimit), any(), any(), any(), any());
+		verify(repository).findEntitiesPolymorphic(any(), eq(expectedLimit), any(), any(), any(), any());
+	}
+
+	private static Stream<Arguments> provideLimits() {
+		return Stream.of(
+				Arguments.of(null, CommonConstants.DEFAULT_LIMIT),
+				Arguments.of(1, 1),
+				Arguments.of(CommonConstants.MAX_LIMIT - 1, CommonConstants.MAX_LIMIT - 1),
+				Arguments.of(CommonConstants.MAX_LIMIT, CommonConstants.MAX_LIMIT),
+				Arguments.of(CommonConstants.MAX_LIMIT + 1, CommonConstants.MAX_LIMIT),
+				Arguments.of(Integer.MAX_VALUE, CommonConstants.MAX_LIMIT));
+	}
+
+	@ParameterizedTest
+	@MethodSource("provideInvalidPagination")
+	public void listRejectsAnOutOfRangePaginationParameter(String message, Integer offset, Integer limit) {
+		TestController controller = new TestController(new QueryParser(new GeneralProperties()),
+				mock(EntityRepository.class));
+
+		Supplier<TmForumException> assertion = () -> assertThrows(TmForumException.class,
+				() -> controller.list(offset, limit, LIST_TYPE, MyPojo.class), message);
+		TmForumException exception = ServerRequestContext.with(HttpRequest.GET("/resource"), assertion);
+
+		assertEquals(TmForumExceptionReason.INVALID_DATA, exception.getExceptionReason(), message);
+	}
+
+	private static Stream<Arguments> provideInvalidPagination() {
+		return Stream.of(
+				Arguments.of("A limit below one should be rejected.", 0, 0),
+				Arguments.of("A negative limit should be rejected.", 0, -1),
+				Arguments.of("A negative offset should be rejected.", -1, 10));
 	}
 
 	@ParameterizedTest
@@ -392,14 +500,14 @@ class AbstractApiControllerTest {
 		EntityEventPublisher publisher = mock(EntityEventPublisher.class);
 		TestController controller = controllerWithPublisher(repository, publisher);
 		when(repository.get(PATCH_URI, MyPojo.class)).thenReturn(Mono.just(new MyPojo(PATCH_ID)));
-		when(publisher.deleteWithEvent(PATCH_URI)).thenReturn(Mono.empty());
+		when(publisher.deleteWithEvent(PATCH_URI, List.of(LIST_TYPE))).thenReturn(Mono.empty());
 
-		HttpResponse<Object> response = controller.delete(PATCH_ID, MyPojo.class).block();
+		HttpResponse<Object> response = controller.delete(PATCH_ID, MyPojo.class, LIST_TYPE).block();
 
 		assertEquals(HttpStatus.NO_CONTENT, response.getStatus());
 		InOrder order = inOrder(repository, publisher);
 		order.verify(repository).get(PATCH_URI, MyPojo.class);
-		order.verify(publisher).deleteWithEvent(PATCH_URI);
+		order.verify(publisher).deleteWithEvent(PATCH_URI, List.of(LIST_TYPE));
 	}
 
 	@ParameterizedTest(name = "{0}")
@@ -412,12 +520,12 @@ class AbstractApiControllerTest {
 		when(repository.get(any(), any())).thenReturn(Mono.empty());
 
 		TmForumException error = assertThrows(TmForumException.class,
-				() -> controller.delete(id, MyPojo.class).block());
+				() -> controller.delete(id, MyPojo.class, LIST_TYPE).block());
 
 		assertEquals(TmForumExceptionReason.NOT_FOUND, error.getExceptionReason());
 		verify(repository, times(read ? 1 : 0)).get(any(), any());
 		// never called, not only never subscribed: an eager .then(deleteWithEvent(...)) fails this
-		verify(publisher, never()).deleteWithEvent(any());
+		verify(publisher, never()).deleteWithEvent(any(), any());
 	}
 
 	private static Stream<Arguments> provideUndeletableIds() {

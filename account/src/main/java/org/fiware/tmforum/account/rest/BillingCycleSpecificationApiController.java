@@ -58,7 +58,7 @@ public class BillingCycleSpecificationApiController extends AbstractApiControlle
 
     @Override
     public Mono<HttpResponse<Object>> deleteBillingCycleSpecification(String id) {
-        return delete(id, BillingCycleSpecification.class);
+        return delete(id, BillingCycleSpecification.class, BillingCycleSpecification.TYPE_BILLCL);
     }
 
     @Override

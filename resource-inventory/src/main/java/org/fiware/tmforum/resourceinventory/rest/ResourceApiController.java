@@ -279,7 +279,7 @@ public class ResourceApiController extends AbstractApiController<Resource> imple
 		Class<? extends Resource> entityClass = IdHelper.isNgsiLdId(id)
 				? ResourceTypeRegistry.getResourceClass(ResourceTypeRegistry.extractTypeFromId(id))
 				: Resource.class;
-		return delete(id, entityClass);
+		return delete(id, entityClass, ResourceTypeRegistry.ALL_RESOURCE_TYPES);
 	}
 
 	@Override

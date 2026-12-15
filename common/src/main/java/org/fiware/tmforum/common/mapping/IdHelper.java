@@ -6,6 +6,7 @@ import org.mapstruct.Context;
 import org.mapstruct.Named;
 
 import java.net.URI;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;

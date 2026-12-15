@@ -43,7 +43,11 @@ public class OutboxDispatcher {
     private static final Logger LOGGER = LoggerFactory.getLogger(OutboxDispatcher.class);
 
     static final String DISCARDED_METRIC = "tmforum.outbox.discarded";
+    static final String DISCARD_REASON_TAG = "reason";
+    static final String REASON_EXPIRED = "expired";
+    static final String REASON_UNDELIVERABLE = "undeliverable";
     static final String PENDING_METRIC = "tmforum.outbox.pending";
+    static final String UNOWNED_METRIC = "tmforum.outbox.unowned";
     static final String OLDEST_AGE_METRIC = "tmforum.outbox.oldest.age";
     static final String ENTITY_TYPE_TAG = "entity_type";
     static final String EVENT_KIND_TAG = "event_kind";
@@ -57,6 +61,7 @@ public class OutboxDispatcher {
     private static final String CREATED_AT = "created_at";
     private static final String ATTEMPTS = "attempts";
     private static final String PENDING = "pending";
+    private static final String UNOWNED_COUNT = "unowned";
     private static final String OLDEST_AGE = "oldest_age";
     private static final String MILLISECONDS = " * interval '1 millisecond'";
 
@@ -75,6 +80,9 @@ public class OutboxDispatcher {
     private static final String STATISTICS = "SELECT count(*) AS pending,"
             + " COALESCE(EXTRACT(EPOCH FROM now() - min(created_at)), 0)::double precision AS oldest_age FROM "
             + QUALIFIED_OUTBOX_TABLE + " WHERE entity_type = ANY($1)";
+    // rows no dispatcher of this deployment claims: a type dropped from EventTypes leaves them behind
+    private static final String UNOWNED = "SELECT count(*) AS unowned FROM " + QUALIFIED_OUTBOX_TABLE
+            + " WHERE entity_type <> ALL($1)";
 
     private final ConnectionFactory connectionFactory;
     private final DocumentMapper eventDocuments;
@@ -85,6 +93,7 @@ public class OutboxDispatcher {
     private final OutboxBackoff backoff;
     private final MeterRegistry meterRegistry;
     private final AtomicLong pending = new AtomicLong();
+    private final AtomicLong unowned = new AtomicLong();
     private final AtomicLong oldestAgeSeconds = new AtomicLong();
     private final FailureStreak dispatchFailures = new FailureStreak();
     private final FailureStreak housekeepingFailures = new FailureStreak();
@@ -103,6 +112,7 @@ public class OutboxDispatcher {
         // without metrics enabled, a registry without children drops every measurement
         this.meterRegistry = meterRegistry == null ? new CompositeMeterRegistry() : meterRegistry;
         Gauge.builder(PENDING_METRIC, pending, AtomicLong::get).register(this.meterRegistry);
+        Gauge.builder(UNOWNED_METRIC, unowned, AtomicLong::get).register(this.meterRegistry);
         Gauge.builder(OLDEST_AGE_METRIC, oldestAgeSeconds, AtomicLong::get).baseUnit("seconds")
                 .register(this.meterRegistry);
     }
@@ -157,7 +167,14 @@ public class OutboxDispatcher {
 
     /**
      * Discards the owned rows older than {@code retention} without delivering them (WARN log, counter
-     * {@value #DISCARDED_METRIC}), then refreshes the gauges {@value #PENDING_METRIC} and {@value #OLDEST_AGE_METRIC}.
+     * {@value #DISCARDED_METRIC}), then refreshes the gauges {@value #PENDING_METRIC}, {@value #OLDEST_AGE_METRIC}
+     * and {@value #UNOWNED_METRIC}.
+     * <p>
+     * Only owned rows are discarded: another deployment's rows are its to deliver, and a retention sweep across
+     * types would drop events it is still retrying. Rows of a type <em>no</em> deployment owns any more are
+     * therefore not discarded here either - they are reported through {@value #UNOWNED_METRIC}, with one WARN when
+     * the count first becomes non-zero, so that they are removed deliberately rather than silently.
+     * </p>
      */
     public Mono<Void> housekeeping() {
         return PostgresStatements.execute(connectionFactory, DISCARD_EXPIRED, statement -> statement
@@ -172,21 +189,40 @@ public class OutboxDispatcher {
                                     oldestAgeSeconds.set(Math.round(row.get(OLDEST_AGE, Double.class)));
                                     return row;
                                 }))
+                        .then())
+                .then(PostgresStatements.execute(connectionFactory, UNOWNED,
+                                statement -> statement.bind(0, ownedTypes()),
+                                result -> result.map(row -> row.get(UNOWNED_COUNT, Long.class)))
+                        .doOnNext(this::reportUnowned)
                         .then());
+    }
+
+    // one WARN per transition to non-zero: the count does not change by itself, so repeating it every run is noise
+    private void reportUnowned(long count) {
+        if (count > 0 && unowned.get() == 0) {
+            LOGGER.warn("The outbox holds {} rows of types this deployment does not record events for. They are "
+                    + "never claimed, delivered or discarded; remove them once no deployment owns their type.",
+                    count);
+        }
+        unowned.set(count);
     }
 
     // a failing settle statement must not cancel the other rows of the batch; the lease covers its row
     private Mono<Void> deliverAndSettle(ClaimedRow row) {
         return deliver(row)
-                .then(Mono.just(true))
+                .thenReturn(Settlement.DELIVERED)
                 .onErrorResume(failure -> {
+                    if (isUndeliverable(failure)) {
+                        reportUndeliverable(row, failure);
+                        return Mono.just(Settlement.UNDELIVERABLE);
+                    }
                     reportFailedDelivery(row, failure);
-                    return Mono.just(false);
+                    return Mono.just(Settlement.RETRY);
                 })
-                .flatMap(delivered -> delivered
-                        ? settle(SETTLE_DELIVERED, statement -> statement.bind(0, row.id()))
-                        : settle(SETTLE_FAILED, statement -> statement.bind(0, row.id())
-                                .bind(1, (double) backoff.delay(row.attempts()).toMillis())))
+                .flatMap(settlement -> settlement == Settlement.RETRY
+                        ? settle(SETTLE_FAILED, statement -> statement.bind(0, row.id())
+                                .bind(1, (double) backoff.delay(row.attempts()).toMillis()))
+                        : settle(SETTLE_DELIVERED, statement -> statement.bind(0, row.id())))
                 .onErrorResume(failure -> {
                     LOGGER.warn("Was not able to settle outbox row {}, it is due again once its lease of {} expired.",
                             row.id(), properties.lease(), failure);
@@ -210,13 +246,27 @@ public class OutboxDispatcher {
     private Class<?> rawClass(String entityType) {
         EventMapping eventMapping = eventMapper.getEntityClassMapping().get(entityType);
         if (eventMapping == null) {
-            throw new IllegalStateException(String.format("No event mapping for type %s.", entityType));
+            throw new UndeliverableRow(String.format("no event mapping for type %s", entityType), null);
         }
         return eventMapping.rawClass();
     }
 
     private Object read(String document, Class<?> rawClass) {
-        return eventDocuments.fromDocument(document, rawClass, StorageOperation.READ);
+        try {
+            return eventDocuments.fromDocument(document, rawClass, StorageOperation.READ);
+        } catch (RuntimeException e) {
+            throw new UndeliverableRow(String.format("the stored document does not read as %s",
+                    rawClass.getSimpleName()), e);
+        }
+    }
+
+    private static boolean isUndeliverable(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof UndeliverableRow) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Mono<Void> settle(String sql, Function<Statement, Statement> binder) {
@@ -235,18 +285,57 @@ public class OutboxDispatcher {
         }
     }
 
+    // no retry can change the outcome, so the row is dropped instead of being retried until the retention
+    private void reportUndeliverable(ClaimedRow row, Throwable failure) {
+        LOGGER.warn("Dropped outbox row {} ({} of {}): {}. No retry can deliver it.", row.id(), row.kind(),
+                row.entityType(), rootMessage(failure), failure);
+        countDiscarded(row.entityType(), row.kind().name(), REASON_UNDELIVERABLE);
+    }
+
+    private static String rootMessage(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof UndeliverableRow) {
+                return cause.getMessage();
+            }
+        }
+        return failure.getMessage();
+    }
+
     private void reportDiscarded(DiscardedRow row) {
         LOGGER.warn("Discarded outbox row {} ({} of {} {}) after {} attempts, it is older than the retention of {}.",
                 row.id(), row.kind(), row.entityType(), row.entityId(), row.attempts(), properties.retention());
+        countDiscarded(row.entityType(), row.kind(), REASON_EXPIRED);
+    }
+
+    private void countDiscarded(String entityType, String eventKind, String reason) {
         Counter.builder(DISCARDED_METRIC)
-                .tag(ENTITY_TYPE_TAG, row.entityType())
-                .tag(EVENT_KIND_TAG, row.kind())
+                .tag(ENTITY_TYPE_TAG, entityType)
+                .tag(EVENT_KIND_TAG, eventKind)
+                .tag(DISCARD_REASON_TAG, reason)
                 .register(meterRegistry)
                 .increment();
     }
 
     private String[] ownedTypes() {
         return eventTypes.types().toArray(String[]::new);
+    }
+
+    /** How a claimed row ends: delivered, dropped undelivered, or due again after the backoff. */
+    private enum Settlement {
+        DELIVERED,
+        UNDELIVERABLE,
+        RETRY
+    }
+
+    /**
+     * A row no retry can deliver: its type has no event mapping, or its stored document does not read back.
+     * Both only change with a deployment, never with another attempt.
+     */
+    private static final class UndeliverableRow extends RuntimeException {
+
+        private UndeliverableRow(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     private record ClaimedRow(long id, EventKind kind, String entityType, String newState, String oldState,

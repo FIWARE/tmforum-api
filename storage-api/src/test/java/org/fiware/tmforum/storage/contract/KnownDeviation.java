@@ -65,7 +65,7 @@ public enum KnownDeviation {
      * A regex anchored with {@code ^} or {@code $} matches nothing, while an unanchored one matches (the contract's
      * {@code REGEX_UNANCHORED} case). Observed on
      * Scorpio 5.0.3, quoted and unquoted. The not-equals idiom still works where {@code optimizeRegexNotEquals}
-     * rewrites it to {@code !=}. Pending acceptance (ticket 0).
+     * lets {@code QueryParser} normalize it into a NOT_EQUALS comparison. Pending acceptance (ticket 0).
      */
     ANCHORED_REGEX_NEVER_MATCHES,
 
@@ -102,7 +102,8 @@ public enum KnownDeviation {
     NUMBER_AND_BOOLEAN_FILTER_FAILS,
 
     /**
-     * {@code findEntitiesPolymorphic} with several ids and several types fails with (LIST, UNKNOWN).
+     * {@code findEntitiesPolymorphic} with several ids and several types fails: the broker answers 400, which the
+     * adapter reports as (LIST, INVALID_DATA). Observed on Orion-LD 1.9.0.
      */
     SEVERAL_IDS_WITH_SEVERAL_TYPES_FAIL
 }

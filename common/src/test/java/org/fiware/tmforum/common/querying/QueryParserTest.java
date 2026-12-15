@@ -1,8 +1,14 @@
 package org.fiware.tmforum.common.querying;
 
 import org.fiware.tmforum.common.configuration.GeneralProperties;
+import org.fiware.tmforum.common.configuration.NgsiLdBrokerProperties;
 import org.fiware.tmforum.common.exception.QueryException;
+import org.fiware.tmforum.storage.query.AttributePath;
+import org.fiware.tmforum.storage.query.ComparisonOperator;
 import org.fiware.tmforum.storage.query.EntityQuery;
+import org.fiware.tmforum.storage.query.QueryFilter;
+import org.fiware.tmforum.storage.query.QueryFilter.Comparison;
+import org.fiware.tmforum.storage.query.ValueType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -22,7 +28,7 @@ class QueryParserTest {
 	@ParameterizedTest
 	@MethodSource("queriesAttributeIncluded")
 	public void testQueryParsingAttributeIncluded(String tmForumQuery, QueryParams ngsiLdQuery, Class<?> targetClass) {
-		GeneralProperties properties = new GeneralProperties();
+		NgsiLdBrokerProperties properties = new NgsiLdBrokerProperties();
 		properties.setEncloseQuery(true);
 		properties.setNgsildOrQueryKey("|");
 		properties.setNgsildOrQueryValue("|");
@@ -37,7 +43,7 @@ class QueryParserTest {
 	@ParameterizedTest
 	@MethodSource("queriesAttributeNotIncluded")
 	public void testQueryParsingAttributeNotIncluded(String tmForumQuery, QueryParams ngsiLdQuery, Class<?> targetClass) {
-		GeneralProperties properties = new GeneralProperties();
+		NgsiLdBrokerProperties properties = new NgsiLdBrokerProperties();
 		properties.setEncloseQuery(true);
 		properties.setNgsildOrQueryKey("|");
 		properties.setNgsildOrQueryValue("|");
@@ -52,7 +58,7 @@ class QueryParserTest {
 	@ParameterizedTest
 	@MethodSource("queriesAttributesWithDotPath")
 	public void testQueryParsingWithDotPath(String tmForumQuery, QueryParams ngsiLdQuery, Class<?> targetClass) {
-		GeneralProperties properties = new GeneralProperties();
+		NgsiLdBrokerProperties properties = new NgsiLdBrokerProperties();
 		properties.setEncloseQuery(true);
 		properties.setNgsildOrQueryKey("|");
 		properties.setNgsildOrQueryValue("|");
@@ -144,7 +150,7 @@ class QueryParserTest {
 	@ParameterizedTest
 	@MethodSource("reservedNameQueries")
 	public void testReservedAttributeNamesAreEscaped(String tmForumQuery, QueryParams ngsiLdQuery) {
-		GeneralProperties properties = new GeneralProperties();
+		NgsiLdBrokerProperties properties = new NgsiLdBrokerProperties();
 		properties.setEncloseQuery(false);
 		properties.setNgsildOrQueryKey(",");
 		properties.setNgsildOrQueryValue(",");
@@ -173,7 +179,7 @@ class QueryParserTest {
 	@ParameterizedTest
 	@MethodSource("reservedNameDotQueries")
 	public void testReservedAttributeNamesAreEscapedWithDotSeparator(String tmForumQuery, QueryParams ngsiLdQuery) {
-		GeneralProperties properties = new GeneralProperties();
+		NgsiLdBrokerProperties properties = new NgsiLdBrokerProperties();
 		properties.setEncloseQuery(false);
 		properties.setNgsildOrQueryKey(",");
 		properties.setNgsildOrQueryValue(",");
@@ -193,7 +199,7 @@ class QueryParserTest {
 	@ParameterizedTest
 	@MethodSource("scorpioQueries")
 	public void testScorpioQueryParsing(String tmForumQuery, QueryParams ngsiLdQuery, Class<?> targetClass) {
-		GeneralProperties properties = new GeneralProperties();
+		NgsiLdBrokerProperties properties = new NgsiLdBrokerProperties();
 		properties.setNgsildOrQueryKey(",");
 		properties.setNgsildOrQueryValue(",");
 		properties.setEncloseQuery(false);
@@ -226,7 +232,7 @@ class QueryParserTest {
 	@ParameterizedTest
 	@MethodSource("jsonLdReservedTokenQueries")
 	public void testJsonLdReservedTokenTranslation(String tmForumQuery, QueryParams ngsiLdQuery, Class<?> targetClass) {
-		GeneralProperties properties = new GeneralProperties();
+		NgsiLdBrokerProperties properties = new NgsiLdBrokerProperties();
 		properties.setEncloseQuery(true);
 		properties.setNgsildOrQueryKey("|");
 		properties.setNgsildOrQueryValue("|");
@@ -276,7 +282,7 @@ class QueryParserTest {
 	@MethodSource("sortToOrderByQueries")
 	public void testSortToOrderByTranslation(Map<String, List<String>> parameters, String expectedOrderBy,
 			Class<?> targetClass) {
-		GeneralProperties properties = new GeneralProperties();
+		NgsiLdBrokerProperties properties = new NgsiLdBrokerProperties();
 		properties.setUseDotSeperator(true);
 
 		NgsiLdTranslator qp = new NgsiLdTranslator(properties);
@@ -310,7 +316,7 @@ class QueryParserTest {
 
 	@Test
 	public void testSortToOrderByReturnsNullWhenSortValueIsBlank() {
-		GeneralProperties properties = new GeneralProperties();
+		NgsiLdBrokerProperties properties = new NgsiLdBrokerProperties();
 		NgsiLdTranslator qp = new NgsiLdTranslator(properties);
 		assertNull(qp.toOrderBy(MyPojo.class, Map.of(QueryParser.SORT_KEY, List.of(""))),
 				"A blank sort value should not produce an orderBy.");
@@ -327,7 +333,7 @@ class QueryParserTest {
 	@ParameterizedTest
 	@MethodSource("invalidTypedValueQueries")
 	public void testInvalidTypedValuesAreRejected(String message, String tmForumQuery) {
-		NgsiLdTranslator qp = new NgsiLdTranslator(new GeneralProperties());
+		NgsiLdTranslator qp = new NgsiLdTranslator(new NgsiLdBrokerProperties());
 		assertThrows(QueryException.class, () -> qp.toNgsiLdQuery(MyPojo.class, tmForumQuery), message);
 	}
 
@@ -362,7 +368,7 @@ class QueryParserTest {
 	@ParameterizedTest
 	@MethodSource("orderedBooleanQueries")
 	public void testOrderingOperatorsAreRejectedForBooleans(String message, String tmForumQuery) {
-		NgsiLdTranslator qp = new NgsiLdTranslator(new GeneralProperties());
+		NgsiLdTranslator qp = new NgsiLdTranslator(new NgsiLdBrokerProperties());
 		assertThrows(QueryException.class, () -> qp.toNgsiLdQuery(MyPojo.class, tmForumQuery), message);
 	}
 
@@ -389,7 +395,7 @@ class QueryParserTest {
 	@MethodSource("orderedNonBooleanQueries")
 	public void testOrderingOperatorsAreKeptForOrderedTypes(String message, String tmForumQuery,
 			QueryParams ngsiLdQuery) {
-		NgsiLdTranslator qp = new NgsiLdTranslator(new GeneralProperties());
+		NgsiLdTranslator qp = new NgsiLdTranslator(new NgsiLdBrokerProperties());
 		assertEquals(ngsiLdQuery, qp.toNgsiLdQuery(MyPojo.class, tmForumQuery), message);
 	}
 
@@ -416,7 +422,7 @@ class QueryParserTest {
 	@ParameterizedTest
 	@MethodSource("validTypedValueQueries")
 	public void testValidTypedValuesAreTranslated(String message, String tmForumQuery, QueryParams ngsiLdQuery) {
-		NgsiLdTranslator qp = new NgsiLdTranslator(new GeneralProperties());
+		NgsiLdTranslator qp = new NgsiLdTranslator(new NgsiLdBrokerProperties());
 		assertEquals(ngsiLdQuery, qp.toNgsiLdQuery(MyPojo.class, tmForumQuery), message);
 	}
 
@@ -431,7 +437,7 @@ class QueryParserTest {
 	@ParameterizedTest
 	@MethodSource("regexQueries")
 	public void testRegexQueries(String message, String tmForumQuery, QueryParams ngsiLdQuery) {
-		NgsiLdTranslator qp = new NgsiLdTranslator(new GeneralProperties());
+		NgsiLdTranslator qp = new NgsiLdTranslator(new NgsiLdBrokerProperties());
 		assertEquals(ngsiLdQuery, qp.toNgsiLdQuery(MyPojo.class, tmForumQuery), message);
 	}
 
@@ -448,6 +454,37 @@ class QueryParserTest {
 	}
 
 	/**
+	 * Two regex filters on one attribute used to be joined into the single pattern {@code ^a,^b}: the broker then
+	 * answered 400 (it reads the comma as syntax) and PostgreSQL matched it as one POSIX regex, so the result was
+	 * silently wrong. Each pattern has to stay its own comparison, OR-ed with the others.
+	 */
+	@ParameterizedTest
+	@MethodSource("regexFiltersOnOneAttribute")
+	public void regexFiltersOnOneAttributeStayApart(String message, String tmForumQuery, QueryFilter expected) {
+		QueryParser queryParser = new QueryParser(new GeneralProperties());
+
+		ParsedQuery parsed = queryParser.parse(MyPojo.class, tmForumQuery);
+
+		assertEquals(expected, parsed.filter(), message);
+	}
+
+	private static Stream<Arguments> regexFiltersOnOneAttribute() {
+		AttributePath color = new AttributePath(List.of("color"), true);
+		Comparison first = new Comparison(color, ComparisonOperator.REGEX, ValueType.STRING, List.of("^a"));
+		Comparison second = new Comparison(color, ComparisonOperator.REGEX, ValueType.STRING, List.of("^b"));
+		return Stream.of(
+				Arguments.of("Two patterns on one attribute should stay two comparisons.",
+						"color.regex=^a;color.regex=^b", new QueryFilter.AnyOf(List.of(first, second))),
+				Arguments.of("A single pattern should stay a single comparison.",
+						"color.regex=^a", first),
+				// an exact-match OR list is still one comparison carrying both literals
+				Arguments.of("Exact matches on one attribute should still be combined.",
+						"color=red;color=blue",
+						new Comparison(color, ComparisonOperator.EQUALS, ValueType.STRING,
+								List.of("red", "blue"))));
+	}
+
+	/**
 	 * The not-equal idiom optimization can be disabled. The idiom is then a genuine pattern whose parentheses
 	 * NGSI-LD's q reads as syntax, so it is rejected, as is a comma inside a pattern.
 	 */
@@ -456,7 +493,7 @@ class QueryParserTest {
 	public void testRegexHoldingQuerySyntaxIsRejected(String tmForumQuery) {
 		GeneralProperties properties = new GeneralProperties();
 		properties.setOptimizeRegexNotEquals(false);
-		NgsiLdTranslator qp = new NgsiLdTranslator(properties);
+		NgsiLdTranslator qp = new NgsiLdTranslator(properties, new NgsiLdBrokerProperties());
 		assertThrows(QueryException.class, () -> qp.toNgsiLdQuery(MyPojo.class, tmForumQuery));
 	}
 
@@ -470,7 +507,7 @@ class QueryParserTest {
 	@ParameterizedTest
 	@MethodSource("regexOnNonStringQueries")
 	public void testRegexIsRejectedForNonStringTypes(String message, String tmForumQuery) {
-		NgsiLdTranslator qp = new NgsiLdTranslator(new GeneralProperties());
+		NgsiLdTranslator qp = new NgsiLdTranslator(new NgsiLdBrokerProperties());
 		assertThrows(QueryException.class, () -> qp.toNgsiLdQuery(MyPojo.class, tmForumQuery), message);
 	}
 
@@ -512,9 +549,13 @@ class QueryParserTest {
 		private final QueryParser parser;
 		private final NgsiLdQueryRenderer renderer;
 
-		NgsiLdTranslator(GeneralProperties properties) {
-			this.parser = new QueryParser(properties);
-			this.renderer = new NgsiLdQueryRenderer(properties);
+		NgsiLdTranslator(NgsiLdBrokerProperties brokerProperties) {
+			this(new GeneralProperties(), brokerProperties);
+		}
+
+		NgsiLdTranslator(GeneralProperties generalProperties, NgsiLdBrokerProperties brokerProperties) {
+			this.parser = new QueryParser(generalProperties);
+			this.renderer = new NgsiLdQueryRenderer(brokerProperties);
 		}
 
 		QueryParams toNgsiLdQuery(Class<?> queryClass, String queryString) {

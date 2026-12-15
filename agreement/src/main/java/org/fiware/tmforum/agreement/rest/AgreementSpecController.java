@@ -65,7 +65,7 @@ public class AgreementSpecController extends AbstractApiController<AgreementSpec
 
         @Override
         public Mono<HttpResponse<Object>> deleteAgreementSpecification(@NonNull String id) {
-                return delete(id, AgreementSpecification.class);
+                return delete(id, AgreementSpecification.class, AgreementSpecification.TYPE_AGREEMENT_SPECIFICATION);
         }
 
         @Override

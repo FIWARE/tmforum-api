@@ -31,6 +31,7 @@ class OutboxEntityEventPublisherTest {
 
     private static final String ID = "urn:ngsi-ld:" + DocumentTestEntities.TestCatalog.TYPE + ":1";
     private static final URI ID_URI = URI.create(ID);
+    private static final List<String> TYPES = List.of(DocumentTestEntities.TestCatalog.TYPE);
     private static final Object PATCH = new Object();
     private static final Object UPDATED = new Object();
     private static final DocumentTestEntities.TestCatalog CREATED = new DocumentTestEntities.TestCatalog(ID);
@@ -67,8 +68,8 @@ class OutboxEntityEventPublisherTest {
                         repository -> repository.updateWithEvent(eq(ID), eq(PATCH), eq(Object.class), any()),
                         publisher -> publisher.updateWithEvent(ID, PATCH, Object.class), UPDATED)),
                 Arguments.of(new Write("delete",
-                        repository -> repository.deleteWithEvent(eq(ID_URI), any()),
-                        publisher -> publisher.deleteWithEvent(ID_URI), null)));
+                        repository -> repository.deleteWithEvent(eq(ID_URI), eq(TYPES), any()),
+                        publisher -> publisher.deleteWithEvent(ID_URI, TYPES), null)));
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

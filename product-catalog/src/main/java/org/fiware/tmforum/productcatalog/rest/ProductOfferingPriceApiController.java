@@ -109,7 +109,7 @@ public class ProductOfferingPriceApiController extends AbstractProductCatalogApi
 
 	@Override
 	public Mono<HttpResponse<Object>> deleteProductOfferingPrice(String id) {
-		return delete(id, ProductOfferingPrice.class);
+		return delete(id, ProductOfferingPrice.class, ProductOfferingPrice.TYPE_PRODUCT_OFFERING_PRICE);
 	}
 
 	@Override

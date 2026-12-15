@@ -12,6 +12,7 @@ import org.fiware.tmforum.storage.StorageOperation;
 import reactor.core.publisher.Mono;
 
 import java.net.URI;
+import java.util.List;
 
 /**
  * Broker path: writes, then fires the event without waiting for it. DeleteEvents are not fired here, the broker's
@@ -55,8 +56,12 @@ public class DirectEntityEventPublisher implements EntityEventPublisher {
 								fireAndForget(eventHandler.handleUpdateEvent(newState, oldState), "update")));
 	}
 
+	/**
+	 * The broker deletes by id alone, so {@code acceptedTypes} cannot be enforced here; the controller has already
+	 * rejected an id of another type.
+	 */
 	@Override
-	public Mono<Void> deleteWithEvent(URI id) {
+	public Mono<Void> deleteWithEvent(URI id, List<String> acceptedTypes) {
 		return repository.deleteDomainEntity(id).then(changeNotifier.changed(id));
 	}
 

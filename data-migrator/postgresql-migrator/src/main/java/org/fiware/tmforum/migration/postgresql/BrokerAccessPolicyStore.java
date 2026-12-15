@@ -3,7 +3,7 @@ package org.fiware.tmforum.migration.postgresql;
 import io.micronaut.context.ApplicationContext;
 import lombok.extern.slf4j.Slf4j;
 import org.fiware.ngsi.model.EntityVO;
-import org.fiware.tmforum.common.configuration.GeneralProperties;
+import org.fiware.tmforum.common.configuration.NgsiLdBrokerProperties;
 import org.fiware.tmforum.common.repository.NgsiLdEntityRepository;
 
 import java.net.URI;
@@ -28,7 +28,7 @@ class BrokerAccessPolicyStore implements AccessPolicyStore {
 	BrokerAccessPolicyStore(ApplicationContext sourceContext, EntityTypeRegistry registry) {
 		// with replaceOnUpdate the PATCH removes the other instances itself; Scorpio < 6.0.0 replaces on append
 		this(new BrokerSource(sourceContext, registry), sourceContext.getBean(NgsiLdEntityRepository.class),
-				!sourceContext.getBean(GeneralProperties.class).isReplaceOnUpdate()
+				!sourceContext.getBean(NgsiLdBrokerProperties.class).isReplaceOnUpdate()
 						&& !sourceContext.getEnvironment().getActiveNames().contains(BrokerType.SCORPIO.getEnvironment()));
 	}
 

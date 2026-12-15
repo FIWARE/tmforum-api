@@ -6,7 +6,7 @@ import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.PolicyEnforcingEntityRepository;
 import org.fiware.tmforum.accesspolicy.StubPolicyDecisionPoint;
 import org.fiware.tmforum.accesspolicy.Subject;
-import org.fiware.tmforum.common.configuration.GeneralProperties;
+import org.fiware.tmforum.common.configuration.NgsiLdBrokerProperties;
 import org.fiware.tmforum.common.exception.QueryException;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.product.Category;
@@ -109,7 +109,7 @@ public class PolicyEnforcingEntityRepositoryContractIT extends AbstractEntityRep
 	@Override
 	protected Set<KnownDeviation> knownDeviations() {
 		return StorageContractDeviations.of(context.getEnvironment().getActiveNames(),
-				context.getBean(GeneralProperties.class).isReplaceOnUpdate());
+				context.getBean(NgsiLdBrokerProperties.class).isReplaceOnUpdate());
 	}
 
 	@Override

@@ -20,8 +20,8 @@ public class AccessPolicyCountHeaderGuard {
 			+ "the broker's total count. Set general.countHeader (environment variable GENERAL_COUNT_HEADER) to the "
 			+ "header your broker sends, NGSILD-Results-Count for Orion-LD and Scorpio.";
 
-	public AccessPolicyCountHeaderGuard(GeneralProperties generalProperties) {
-		String countHeader = generalProperties.getCountHeader();
+	public AccessPolicyCountHeaderGuard(NgsiLdBrokerProperties brokerProperties) {
+		String countHeader = brokerProperties.getCountHeader();
 		if (countHeader == null || countHeader.isBlank()) {
 			throw new ConfigurationException(NO_COUNT_HEADER);
 		}

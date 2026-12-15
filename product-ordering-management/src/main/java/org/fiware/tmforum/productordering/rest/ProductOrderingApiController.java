@@ -73,7 +73,7 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 
 	@Override
 	public Mono<HttpResponse<Object>> deleteProductOrder(@NonNull String id) {
-		return delete(id, ProductOrder.class);
+		return delete(id, ProductOrder.class, ProductOrder.TYPE_PRODUCT_ORDER);
 	}
 
 	@Override

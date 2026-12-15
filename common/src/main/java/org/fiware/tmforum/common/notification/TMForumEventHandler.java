@@ -42,6 +42,12 @@ public class TMForumEventHandler extends EventHandler {
 
 	public static final int SUBSCRIPTION_PAGE_SIZE = 100;
 
+	/**
+	 * Pages a lookup reads at most, so a backend that keeps answering with a full page cannot spin forever. At the
+	 * page size that is {@value #SUBSCRIPTION_PAGE_SIZE} x {@value #MAX_SUBSCRIPTION_PAGES} hubs of one event.
+	 */
+	static final int MAX_SUBSCRIPTION_PAGES = 100;
+
 	private static final String ENTITIES_ATTRIBUTE = "entities";
 	private static final String EVENT_TYPES_ATTRIBUTE = "eventTypes";
 
@@ -56,9 +62,24 @@ public class TMForumEventHandler extends EventHandler {
 		this.repository = repository;
 	}
 
-	@Cacheable(CommonConstants.TMFORUM_SUBSCRIPTIONS_CACHE_NAME)
+	/**
+	 * The hubs taking the event, from the cache when the same kind of event was looked up before.
+	 * <p>
+	 * The lookup only depends on the event's entity type and event type, so only those are the cache key. Keying on
+	 * the whole {@link EventDetails} made every call a miss, since it carries the event time.
+	 * </p>
+	 */
 	public Mono<List<TMForumSubscription>> getSubscriptions(EventDetails eventDetails) {
-		return findSubscriptions(eventDetails);
+		return getSubscriptions(eventDetails.entityType(), eventDetails.eventType());
+	}
+
+	/**
+	 * Cached lookup of the hubs taking an event of {@code entityType} and {@code eventType}; invalidated whole
+	 * whenever a hub is written or deleted.
+	 */
+	@Cacheable(CommonConstants.TMFORUM_SUBSCRIPTIONS_CACHE_NAME)
+	public Mono<List<TMForumSubscription>> getSubscriptions(String entityType, String eventType) {
+		return findSubscriptions(entityType, eventType);
 	}
 
 	/**
@@ -66,19 +87,41 @@ public class TMForumEventHandler extends EventHandler {
 	 * event time, so a cached list would outlive hubs registered or deleted since the row's first attempt.
 	 */
 	public Mono<List<TMForumSubscription>> findSubscriptions(EventDetails eventDetails) {
+		return findSubscriptions(eventDetails.entityType(), eventDetails.eventType());
+	}
+
+	/**
+	 * As {@link #findSubscriptions(EventDetails)}, for the two attributes the lookup depends on.
+	 * <p>
+	 * Reads page after page until one comes back short: a deployment with more than {@value #SUBSCRIPTION_PAGE_SIZE}
+	 * hubs on one event would otherwise never notify the ones past the first page, and the outbox would delete the
+	 * row as delivered.
+	 * </p>
+	 */
+	public Mono<List<TMForumSubscription>> findSubscriptions(String entityType, String eventType) {
+		return subscriptionPage(entityType, eventType, DEFAULT_OFFSET)
+				.expand(page -> page.items().size() < SUBSCRIPTION_PAGE_SIZE
+						? Mono.empty()
+						: subscriptionPage(entityType, eventType, page.offset() + page.items().size()))
+				.take(MAX_SUBSCRIPTION_PAGES)
+				.map(PagedResult::items)
+				.collectList()
+				.map(pages -> pages.stream().flatMap(List::stream).toList());
+	}
+
+	private Mono<PagedResult<TMForumSubscription>> subscriptionPage(String entityType, String eventType, int offset) {
 		return repository.findEntities(
-				DEFAULT_OFFSET,
+				offset,
 				SUBSCRIPTION_PAGE_SIZE,
 				TMForumSubscription.TYPE_TM_FORUM_SUBSCRIPTION,
 				TMForumSubscription.class,
-				subscriptionsTaking(eventDetails)
-		).map(PagedResult::items);
+				subscriptionsTaking(entityType, eventType));
 	}
 
-	private static EntityQuery subscriptionsTaking(EventDetails eventDetails) {
+	private static EntityQuery subscriptionsTaking(String entityType, String eventType) {
 		QueryFilter filter = new QueryFilter.AllOf(List.of(
-				listContains(ENTITIES_ATTRIBUTE, eventDetails.entityType()),
-				listContains(EVENT_TYPES_ATTRIBUTE, eventDetails.eventType())));
+				listContains(ENTITIES_ATTRIBUTE, entityType),
+				listContains(EVENT_TYPES_ATTRIBUTE, eventType)));
 		return new EntityQuery(TMForumSubscription.class, filter, List.of());
 	}
 

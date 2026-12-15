@@ -2,7 +2,7 @@ package org.fiware.tmforum.productcatalog.storage;
 
 import io.micronaut.context.env.Environment;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
-import org.fiware.tmforum.common.configuration.GeneralProperties;
+import org.fiware.tmforum.common.configuration.NgsiLdBrokerProperties;
 import org.fiware.tmforum.common.exception.QueryException;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
 import org.fiware.tmforum.common.test.BrokerOnly;
@@ -28,19 +28,19 @@ import java.util.Set;
 public class NgsiLdEntityRepositoryContractIT extends AbstractEntityRepositoryContractTest<Catalog, Category> {
 
 	private final EntityRepository repository;
-	private final GeneralProperties generalProperties;
+	private final NgsiLdBrokerProperties brokerProperties;
 	private final Environment environment;
 
-	public NgsiLdEntityRepositoryContractIT(EntityRepository repository, GeneralProperties generalProperties,
+	public NgsiLdEntityRepositoryContractIT(EntityRepository repository, NgsiLdBrokerProperties brokerProperties,
 			Environment environment) {
 		this.repository = repository;
-		this.generalProperties = generalProperties;
+		this.brokerProperties = brokerProperties;
 		this.environment = environment;
 	}
 
 	@Override
 	protected Set<KnownDeviation> knownDeviations() {
-		return StorageContractDeviations.of(environment.getActiveNames(), generalProperties.isReplaceOnUpdate());
+		return StorageContractDeviations.of(environment.getActiveNames(), brokerProperties.isReplaceOnUpdate());
 	}
 
 	@Override

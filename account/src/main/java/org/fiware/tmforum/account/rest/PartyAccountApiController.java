@@ -63,7 +63,7 @@ public class PartyAccountApiController extends AbstractApiController<PartyAccoun
 
     @Override
     public Mono<HttpResponse<Object>> deletePartyAccount(String id) {
-        return delete(id, PartyAccount.class);
+        return delete(id, PartyAccount.class, PartyAccount.TYPE_PARTYAC);
     }
 
     @Override

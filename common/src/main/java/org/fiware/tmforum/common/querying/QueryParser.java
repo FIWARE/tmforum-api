@@ -15,6 +15,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.fiware.tmforum.common.configuration.GeneralProperties;
 import org.fiware.tmforum.common.exception.QueryException;
 import org.fiware.tmforum.storage.query.AttributePath;
+import org.fiware.tmforum.storage.query.ComparisonOperator;
 import org.fiware.tmforum.storage.query.DateTimeLiterals;
 import org.fiware.tmforum.storage.query.Literals;
 import org.fiware.tmforum.storage.query.QueryFilter;
@@ -41,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -87,6 +89,16 @@ public class QueryParser {
                 .toList();
     }
 
+    /**
+     * Idiom TMForum clients write "not equal to X" with, since the API has no not-equals parameter:
+     * {@code ^(?!X$).*$}. {@link #normalizeNotEquals} turns it into {@link ComparisonOperator#NOT_EQUALS} so that
+     * every backend reads it alike, instead of each running the pattern through its own regex engine.
+     */
+    private static final Pattern NOT_EQUALS_REGEX_IDIOM = Pattern.compile("^\\^\\(\\?!(.+?)\\$\\)\\.\\*\\$$");
+    /** Characters that make the captured fragment a pattern rather than the literal the idiom compares to. */
+    private static final Pattern REGEX_METACHARACTERS = Pattern.compile("[\\\\.\\[\\]{}()*+?^$|]");
+
+    /** Read by {@link #normalizeNotEquals}: whether the not-equals idiom is normalized at all. */
     protected final GeneralProperties generalProperties;
 
     // Keys for the "well-known" fields
@@ -101,6 +113,8 @@ public class QueryParser {
     // the ";" in tm-forum parameters is an or
     public static final String TMFORUM_OR_KEY = ";";
     public static final String TMFORUM_AND = "&";
+
+
 
     // TMForum marks a sort field as descending by prefixing it with "-", e.g. sort=name,-billDate
     private static final String SORT_DESCENDING_PREFIX = "-";
@@ -121,10 +135,6 @@ public class QueryParser {
 
     private static final Set<Class<?>> DATE_TIME_CLASSES = Set.of(
             Instant.class, OffsetDateTime.class, ZonedDateTime.class, Date.class);
-
-    public QueryParser(GeneralProperties generalProperties) {
-        this.generalProperties = generalProperties;
-    }
 
     /**
      * Parses the TMForum {@code sort} parameter (comma-separated properties, each optionally prefixed with "-" for
@@ -291,13 +301,44 @@ public class QueryParser {
             // the model always points at the referenced entity's id
             path = Stream.concat(path.stream(), Stream.of(ID)).toList();
         }
-        return Optional.of(new Comparison(new AttributePath(path, declared), operator.getComparisonOperator(),
-                valueType, values));
+        return Optional.of(normalizeNotEquals(new Comparison(new AttributePath(path, declared),
+                operator.getComparisonOperator(), valueType, values)));
+    }
+
+    public QueryParser(GeneralProperties generalProperties) {
+        this.generalProperties = generalProperties;
     }
 
     /**
-     * Splits the (combined) value into exact literals: on {@code ,}, and for strings also on the configured
-     * {@code ngsildOrQueryValue}. A regex is never split. Numbers and booleans are trimmed and validated.
+     * Rewrites the {@code ^(?!X$).*$} "not equal" idiom into {@link ComparisonOperator#NOT_EQUALS} when X is a
+     * literal.
+     * <p>
+     * Only then do the two readings agree: as a comparison every backend excludes exactly X, while as a pattern each
+     * backend runs it through its own regex engine - NGSI-LD's {@code q} would receive the fragment as a string, so
+     * {@code ^(?!a\.b$).*$} excluded the four characters {@code a\.b} on the broker and the three characters
+     * {@code a.b} on PostgreSQL, the opposite answers for a stored {@code a.b}. A fragment holding a metacharacter
+     * is therefore left as the regex it is, and both backends run it as one.
+     * </p>
+     */
+    private Comparison normalizeNotEquals(Comparison comparison) {
+        if (comparison.operator() != ComparisonOperator.REGEX || !generalProperties.isOptimizeRegexNotEquals()) {
+            return comparison;
+        }
+        Matcher idiom = NOT_EQUALS_REGEX_IDIOM.matcher(comparison.values().getFirst());
+        if (!idiom.matches()) {
+            return comparison;
+        }
+        String literal = idiom.group(1);
+        if (REGEX_METACHARACTERS.matcher(literal).find()) {
+            return comparison;
+        }
+        return new Comparison(comparison.attribute(), ComparisonOperator.NOT_EQUALS, comparison.valueType(),
+                List.of(literal));
+    }
+
+    /**
+     * Splits the (combined) value into exact literals on {@link #TMFORUM_OR_VALUE}. A regex is never split.
+     * Numbers and booleans are trimmed and validated.
      */
     private List<String> toValues(QueryPart qp, Operator operator, QueryAttributeType type) {
         if (operator == REGEX) {
@@ -305,9 +346,7 @@ public class QueryParser {
         }
         Stream<String> values = Arrays.stream(qp.value().split(TMFORUM_OR_VALUE));
         List<String> literals = switch (type) {
-            case STRING -> values
-                    .flatMap(value -> Arrays.stream(value.split(Pattern.quote(generalProperties.getNgsildOrQueryValue()))))
-                    .toList();
+            case STRING -> values.toList();
             case BOOLEAN -> values.map(value -> validateLiteral(qp.attribute(), value, Literals.BOOLEAN, "boolean"))
                     .toList();
             case NUMBER -> values.map(value -> validateLiteral(qp.attribute(), value, Literals.NUMBER, "number"))
@@ -503,15 +542,27 @@ public class QueryParser {
         return trimmedValue;
     }
 
+    /**
+     * Joins the OR-ed values of one attribute and operator into the comma-separated value an exact-match comparison
+     * takes, so {@code name=a;name=b} becomes one part with {@code a,b}.
+     * <p>
+     * Regex parts are never joined. A pattern is taken whole ({@link #toValues} does not split it), so a joined
+     * {@code ^a,^b} would be matched as one pattern: a 400 on the broker, which reads the comma as syntax, and a
+     * silently wrong result set on PostgreSQL, which matches it as a POSIX regex. Each regex therefore stays its
+     * own part and becomes its own comparison, OR-ed with the others like any other filter.
+     * </p>
+     */
     private List<QueryPart> combineParts(String attribute, List<QueryPart> uncombinedParts) {
+        List<QueryPart> regexParts = uncombinedParts.stream().filter(QueryParser::isRegex).toList();
         Map<String, List<QueryPart>> collectedParts = uncombinedParts.stream()
+                .filter(queryPart -> !isRegex(queryPart))
                 .collect(
                         Collectors.toMap(QueryPart::operator, qp -> new ArrayList<>(List.of(qp)),
                                 (qp1, qp2) -> {
                                     qp1.addAll(qp2);
                                     return qp1;
                                 }));
-        return collectedParts
+        List<QueryPart> combined = collectedParts
                 .entrySet()
                 .stream()
                 .map(entry -> {
@@ -523,6 +574,12 @@ public class QueryParser {
                     return new QueryPart(attribute, entry.getKey(), value);
                 })
                 .collect(Collectors.toList());
+        combined.addAll(regexParts);
+        return combined;
+    }
+
+    private static boolean isRegex(QueryPart queryPart) {
+        return REGEX.getNgsiLdOperator().equals(queryPart.operator());
     }
 
     private QueryPart paramsToQueryPart(String parameter, Operator operator) {

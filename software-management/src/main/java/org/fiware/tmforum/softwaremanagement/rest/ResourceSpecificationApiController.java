@@ -320,7 +320,7 @@ public class ResourceSpecificationApiController extends AbstractApiController<Re
 		Class<? extends ResourceSpecification> entityClass = IdHelper.isNgsiLdId(id)
 				? ResourceTypeRegistry.getSpecClass(ResourceTypeRegistry.extractTypeFromId(id))
 				: ResourceSpecification.class;
-		return delete(id, entityClass);
+		return delete(id, entityClass, ResourceTypeRegistry.ALL_SPEC_TYPES);
 	}
 
 	/**

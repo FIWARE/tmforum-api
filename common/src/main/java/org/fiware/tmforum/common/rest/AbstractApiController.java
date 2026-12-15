@@ -42,6 +42,7 @@ import java.util.stream.Stream;
 
 import static org.fiware.tmforum.common.CommonConstants.DEFAULT_LIMIT;
 import static org.fiware.tmforum.common.CommonConstants.DEFAULT_OFFSET;
+import static org.fiware.tmforum.common.CommonConstants.MAX_LIMIT;
 
 @Slf4j
 @RequiredArgsConstructor
@@ -49,6 +50,7 @@ public abstract class AbstractApiController<T> {
 
 	protected static final String NO_SUCH_ENTITY = "No such entity exists.";
 	private static final String FOREIGN_TYPE_MESSAGE = "Type %s cannot be listed through this endpoint; it lists %s.";
+	private static final String TYPE_SEPARATOR = ",";
 
 	protected final QueryParser queryParser;
 	protected final ReferenceValidationService validationService;
@@ -85,11 +87,57 @@ public abstract class AbstractApiController<T> {
 				.cast(entityClass);
 	}
 
-	/** Deletes after the gated read, so an entity the subject cannot read answers 404 and stays (AP-23). */
-	protected Mono<HttpResponse<Object>> delete(String id, Class<?> entityClass) {
+	/**
+	 * Deletes the entity the id names, if its type is one the endpoint serves.
+	 * <p>
+	 * The delete follows the gated read, so an entity the subject cannot read answers 404 and stays (AP-23).
+	 * </p>
+	 *
+	 * @param id            the id of the entity to delete
+	 * @param entityClass   the class the gated read maps the stored entity to
+	 * @param acceptedTypes the comma-separated NGSI-LD types this endpoint owns, the same ones it lists; an id whose
+	 *                      type segment is none of them names an entity of another endpoint and is answered with 404,
+	 *                      so that DELETE, GET and PATCH agree on the same URL
+	 * @return 204, once the entity and its event are committed
+	 * @throws TmForumException if the id is not an NGSI-LD id or carries a type segment of another endpoint
+	 */
+	protected Mono<HttpResponse<Object>> delete(String id, Class<?> entityClass, String acceptedTypes) {
+		List<String> types = acceptedTypes(acceptedTypes);
+		URI entityId = ownedEntityId(id, types);
 		return readForWrite(id, entityClass)
-				.flatMap(entity -> eventPublisher.deleteWithEvent(URI.create(id)))
+				.flatMap(entity -> eventPublisher.deleteWithEvent(entityId, types))
 				.thenReturn(HttpResponse.noContent());
+	}
+
+	/**
+	 * The id of an entity this endpoint could hold.
+	 *
+	 * @param id    the received id
+	 * @param types the NGSI-LD types this endpoint serves
+	 * @return the id as a URI
+	 * @throws TmForumException if the id is not an NGSI-LD id or its type segment is not one of {@code types}
+	 */
+	protected static URI ownedEntityId(String id, List<String> types) {
+		// non-ngsi-ld ids cannot exist.
+		if (!IdHelper.isNgsiLdId(id)) {
+			throw new TmForumException("Did not receive a valid id, such entity cannot exist.",
+					TmForumExceptionReason.NOT_FOUND);
+		}
+		URI entityId = URI.create(id);
+		// an id of another type names an entity of another endpoint, which this one must not touch
+		if (IdHelper.typeSegment(entityId).filter(types::contains).isEmpty()) {
+			throw new TmForumException("Did not receive a valid id, such entity cannot exist.",
+					TmForumExceptionReason.NOT_FOUND);
+		}
+		return entityId;
+	}
+
+	/** The individual NGSI-LD types of a comma-separated list, as the list endpoints take them. */
+	protected static List<String> acceptedTypes(String commaSeparatedTypes) {
+		return Arrays.stream(Optional.ofNullable(commaSeparatedTypes).orElse("").split(TYPE_SEPARATOR))
+				.map(String::trim)
+				.filter(type -> !type.isEmpty())
+				.toList();
 	}
 
 	/** Reads the entity a write targets; empty fails with 404, since a subject that cannot read it cannot write it (D6). */
@@ -184,17 +232,48 @@ public abstract class AbstractApiController<T> {
 				: Arrays.stream(types.split(QueryParser.TMFORUM_OR_VALUE)).map(String::trim);
 	}
 
+
+	/**
+	 * Applies the default and the upper bound to a requested page size.
+	 * <p>
+	 * An unbounded limit would make the storage read, count and map every stored entity of the requested types in
+	 * one request, so a larger value is clamped to {@link org.fiware.tmforum.common.CommonConstants#MAX_LIMIT}
+	 * instead of being served. The applied value is reported back through the pagination headers.
+	 * </p>
+	 *
+	 * @param limit the requested limit, null when the request carries none
+	 * @return the limit to query the storage with
+	 * @throws TmForumException if the requested limit is below one
+	 */
+	private static int boundedLimit(Integer limit) {
+		int requestedLimit = Optional.ofNullable(limit).orElse(DEFAULT_LIMIT);
+		if (requestedLimit < 1) {
+			throw new TmForumException(String.format("Invalid limit %s.", requestedLimit),
+					TmForumExceptionReason.INVALID_DATA);
+		}
+		if (requestedLimit > MAX_LIMIT) {
+			log.debug("The requested limit {} exceeds the maximum of {}, the page is limited to it.", requestedLimit,
+					MAX_LIMIT);
+			return MAX_LIMIT;
+		}
+		return requestedLimit;
+	}
+
+	private static int validOffset(Integer offset) {
+		int requestedOffset = Optional.ofNullable(offset).orElse(DEFAULT_OFFSET);
+		if (requestedOffset < 0) {
+			throw new TmForumException(String.format("Invalid offset %s.", requestedOffset),
+					TmForumExceptionReason.INVALID_DATA);
+		}
+		return requestedOffset;
+	}
+
 	protected <R> Mono<Stream<R>> list(Integer offset, Integer limit, String type, Class<R> entityClass) {
 
 		Optional<HttpRequest<Object>> optionalHttpRequest = ServerRequestContext.currentRequest();
 		ListRequest listRequest = toListRequest(optionalHttpRequest, entityClass, type);
-		offset = Optional.ofNullable(offset).orElse(DEFAULT_OFFSET);
-		limit = Optional.ofNullable(limit).orElse(DEFAULT_LIMIT);
-
-		if (offset < 0 || limit < 1) {
-			throw new TmForumException(String.format("Invalid offset %s or limit %s.", offset, limit),
-					TmForumExceptionReason.INVALID_DATA);
-		}
+		offset = validOffset(offset);
+		limit = boundedLimit(limit);
 
 		return repository
 				.findEntities(offset, limit, entityClass, listRequest.query(), listRequest.ids(), listRequest.types())
@@ -227,13 +306,8 @@ public abstract class AbstractApiController<T> {
 
 		Optional<HttpRequest<Object>> optionalHttpRequest = ServerRequestContext.currentRequest();
 		ListRequest listRequest = toListRequest(optionalHttpRequest, queryClass, types);
-		offset = Optional.ofNullable(offset).orElse(DEFAULT_OFFSET);
-		limit = Optional.ofNullable(limit).orElse(DEFAULT_LIMIT);
-
-		if (offset < 0 || limit < 1) {
-			throw new TmForumException(String.format("Invalid offset %s or limit %s.", offset, limit),
-					TmForumExceptionReason.INVALID_DATA);
-		}
+		offset = validOffset(offset);
+		limit = boundedLimit(limit);
 
 		return repository
 				.findEntitiesPolymorphic(offset, limit, listRequest.types(), listRequest.query(), listRequest.ids(),

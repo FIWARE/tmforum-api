@@ -105,9 +105,9 @@ public class DocumentSpecificationApiController extends AbstractApiController<Do
                     Mono<Void> deletionStep = attachmentService != null
                             ? attachmentService.deleteAttachments(docSpec.getAttachment())
                             : Mono.empty();
-                    return deletionStep.then(delete(id, DocumentSpecification.class));
+                    return deletionStep.then(delete(id, DocumentSpecification.class, DocumentSpecification.TYPE_DOCUMENT_SPECIFICATION));
                 })
-                .switchIfEmpty(Mono.defer(() -> delete(id, DocumentSpecification.class)));
+                .switchIfEmpty(Mono.defer(() -> delete(id, DocumentSpecification.class, DocumentSpecification.TYPE_DOCUMENT_SPECIFICATION)));
     }
 
     @Override
