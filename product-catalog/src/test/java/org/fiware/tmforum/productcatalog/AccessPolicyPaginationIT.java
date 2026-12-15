@@ -433,10 +433,9 @@ public class AccessPolicyPaginationIT extends AbstractApiIT {
 				});
 	}
 
-	// the UC-1 term under a policy both identities are permitted, the contract policy dropped
+	// the UC-1 term under a policy both identities are permitted
 	private static ObjectNode openTerm() {
 		ObjectNode term = uc1Term();
-		term.remove(ProductOfferingPolicyCarrier.CONTRACT_POLICY);
 		((ObjectNode) term.get(ProductOfferingPolicyCarrier.ACCESS_POLICY)).put(POLICY_UID, OPEN_POLICY_UID);
 		return term;
 	}

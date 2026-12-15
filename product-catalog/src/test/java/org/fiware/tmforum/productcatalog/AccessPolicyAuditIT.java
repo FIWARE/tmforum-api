@@ -24,7 +24,7 @@ import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.ListDetail;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties.Mode;
 import org.fiware.tmforum.accesspolicy.DecisionCache;
-import org.fiware.tmforum.accesspolicy.PolicyScope;
+import org.fiware.tmforum.accesspolicy.PolicyAction;
 import org.fiware.tmforum.accesspolicy.StubPolicyDecisionPoint;
 import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import org.fiware.tmforum.common.test.AbstractApiIT;
@@ -247,7 +247,7 @@ public class AccessPolicyAuditIT extends AbstractApiIT implements TestPropertyPr
 		assertEquals(AccessAuditReason.POLICY, decision.reason());
 		assertNull(decision.detail(), "A PDP's reason may echo claims and must not be recorded.");
 		assertEquals(UC1_ACCESS_POLICY_UID, decision.policyUid());
-		assertEquals(PolicyScope.CATALOG.value(), decision.scope());
+		assertEquals(PolicyAction.READ.value(), decision.action());
 		assertEquals(ProductOffering.TYPE_PRODUCT_OFFERING, decision.resourceType());
 		assertEquals(id, decision.resourceId());
 		assertEquals(caller.identity, decision.subject());
@@ -481,7 +481,7 @@ public class AccessPolicyAuditIT extends AbstractApiIT implements TestPropertyPr
 		Decision decision = specificationDecisions.getFirst();
 		assertFalse(decision.permitted());
 		assertEquals(specification, decision.resourceId());
-		assertEquals(PolicyScope.CATALOG.value(), decision.scope());
+		assertEquals(PolicyAction.READ.value(), decision.action());
 		assertEquals(HttpMethod.POST.name(), decision.method());
 		assertEquals(IDENTITY_B, decision.subject());
 	}
@@ -553,7 +553,7 @@ public class AccessPolicyAuditIT extends AbstractApiIT implements TestPropertyPr
 
 	private static Decision copy(Decision decision, String requestId) {
 		return new Decision(Instant.EPOCH, decision.permitted(), decision.reason(), decision.detail(),
-				decision.policyUid(), decision.scope(), decision.resourceType(), decision.resourceId(),
+				decision.policyUid(), decision.action(), decision.resourceType(), decision.resourceId(),
 				decision.subject(), decision.method(), decision.path(), requestId, decision.writtenType(),
 				decision.writtenId());
 	}

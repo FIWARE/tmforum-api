@@ -19,7 +19,6 @@
             "@type": "odrl:Policy",
             "odrl:permission": {
               "odrl:assigner": { "@id": "did:web:mp-operations.org" },
-              "dspace:scope": "catalog",
               "odrl:action": { "@id": "odrl:read" },
               "odrl:constraint": {
                 "@type": "odrl:Constraint",

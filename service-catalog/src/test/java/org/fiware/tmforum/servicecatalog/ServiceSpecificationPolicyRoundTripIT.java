@@ -1,5 +1,6 @@
 package org.fiware.tmforum.servicecatalog;
 
+import io.github.wistefan.mapping.UnmappedProperty;
 import io.micronaut.cache.CacheManager;
 import io.micronaut.context.env.Environment;
 import io.micronaut.http.HttpRequest;
@@ -25,6 +26,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import reactor.core.publisher.Mono;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -63,7 +65,9 @@ public class ServiceSpecificationPolicyRoundTripIT extends AbstractApiIT {
 	// postgresql does not read through the entities cache, so it gets no redis run
 	private static final List<String> NGSI_LD_RUNS = List.of(ORION_LD, SCORPIO, ORION_LD + REDIS_SUFFIX,
 			SCORPIO + REDIS_SUFFIX);
-	private static final List<String> ALL_RUNS = Stream.concat(NGSI_LD_RUNS.stream(), Stream.of(POSTGRESQL))
+	// redis caches the decisions, not the entities, so a postgresql run keeps its outcomes with either cache
+	private static final List<String> POSTGRESQL_RUNS = List.of(POSTGRESQL, POSTGRESQL + REDIS_SUFFIX);
+	private static final List<String> ALL_RUNS = Stream.concat(NGSI_LD_RUNS.stream(), POSTGRESQL_RUNS.stream())
 			.toList();
 
 	private static final String SERVICE_SPECIFICATION_PATH = "/serviceSpecification";
@@ -79,6 +83,11 @@ public class ServiceSpecificationPolicyRoundTripIT extends AbstractApiIT {
 	private static final String PRODUCT_CHARACTERISTIC = "productSpecCharacteristic";
 	private static final String PRODUCT_CONTAINER = "productSpecCharacteristicValue";
 	private static final String VALUE_POINTER = "/specCharacteristic/0/characteristicValueSpecification/0/value";
+	private static final String ACCESS_POLICY = "accessPolicy";
+	private static final String TOP_LEVEL_POINTER = "/" + ACCESS_POLICY;
+	private static final String SCHEMA_LOCATION = "@schemaLocation";
+	private static final String ACCESS_POLICY_SCHEMA_LOCATION = "http://localhost:3000/schemas/tmf-access-policy.json";
+	private static final String NAME = "name";
 	private static final String UNKNOWN_PROPERTY_REJECTION =
 			"No additional properties are allowed without a @schemaLocation";
 	// observed: a nested unknown key answers "Invalid JSON" with Jackson's reference chain, not the key name
@@ -129,11 +138,13 @@ public class ServiceSpecificationPolicyRoundTripIT extends AbstractApiIT {
 	}
 
 	/**
-	 * One request and its pinned outcomes. {@code expected} holds, per level, the outcome per run key
+	 * One request, where its policy sits ({@code pointer} in the body, {@code stored} on the domain object) and its
+	 * pinned outcomes. {@code expected} holds, per level, the outcome per run key
 	 * ({@code <storage>[+redis]}); a level without the current run is not checked. A rejection must answer
 	 * {@code rejectedWith} with every {@code rejectedBecause} fragment in its body.
 	 */
-	record RoundTripCase(String name, ObjectNode body, HttpStatus rejectedWith, List<String> rejectedBecause,
+	record RoundTripCase(String name, ObjectNode body, String pointer, Function<ServiceSpecification, Object> stored,
+						 HttpStatus rejectedWith, List<String> rejectedBecause,
 						 Map<Level, Map<String, Outcome>> expected) {
 		@Override
 		public String toString() {
@@ -147,15 +158,24 @@ public class ServiceSpecificationPolicyRoundTripIT extends AbstractApiIT {
 		rename(characteristic(productValueContainer), SERVICE_CONTAINER, PRODUCT_CONTAINER);
 		ObjectNode productContainers = productValueContainer.deepCopy();
 		rename(productContainers, SERVICE_CHARACTERISTIC, PRODUCT_CHARACTERISTIC);
+		ObjectNode topLevel = JsonNodeFactory.instance.objectNode();
+		topLevel.set(NAME, verbatim.get(NAME));
+		topLevel.put(SCHEMA_LOCATION, ACCESS_POLICY_SCHEMA_LOCATION);
+		topLevel.set(ACCESS_POLICY, verbatim.at(VALUE_POINTER).deepCopy());
+		Function<ServiceSpecification, Object> specValue = ServiceSpecificationPolicyRoundTripIT::specValue;
 		return Stream.of(
-				new RoundTripCase("SERVICE_SPEC_CHARACTERISTIC_VALUE", verbatim, null, null,
+				new RoundTripCase("SERVICE_SPEC_CHARACTERISTIC_VALUE", verbatim, VALUE_POINTER, specValue, null, null,
+						stored(Outcome.PRESERVED, Map.of())),
+				new RoundTripCase("SERVICE_SPEC_TOP_LEVEL_ACCESS_POLICY", topLevel, TOP_LEVEL_POINTER,
+						ServiceSpecificationPolicyRoundTripIT::topLevelPolicy, null, null,
 						stored(Outcome.PRESERVED, Map.of())),
 				// the characteristic has a @schemaLocation property, so the unknown value container is rejected
-				new RoundTripCase("SERVICE_SPEC_WRONG_CONTAINER", productValueContainer, HttpStatus.BAD_REQUEST,
-						List.of(UNKNOWN_PROPERTY_REJECTION, CHARACTERISTIC_CHAIN), rejected()),
+				new RoundTripCase("SERVICE_SPEC_WRONG_CONTAINER", productValueContainer, VALUE_POINTER, specValue,
+						HttpStatus.BAD_REQUEST, List.of(UNKNOWN_PROPERTY_REJECTION, CHARACTERISTIC_CHAIN), rejected()),
 				// the specification has a @schemaLocation property, so the unknown characteristic container is rejected
-				new RoundTripCase("SERVICE_SPEC_WRONG_CHARACTERISTIC_CONTAINER", productContainers,
-						HttpStatus.BAD_REQUEST, List.of(UNKNOWN_PROPERTY_REJECTION, TOP_LEVEL_KEY_REJECTION), rejected()));
+				new RoundTripCase("SERVICE_SPEC_WRONG_CHARACTERISTIC_CONTAINER", productContainers, VALUE_POINTER,
+						specValue, HttpStatus.BAD_REQUEST, List.of(UNKNOWN_PROPERTY_REJECTION, TOP_LEVEL_KEY_REJECTION),
+						rejected()));
 	}
 
 	@ParameterizedTest(name = "{0}")
@@ -185,30 +205,30 @@ public class ServiceSpecificationPolicyRoundTripIT extends AbstractApiIT {
 		JsonNode apiBody = objectMapper.readTree(read.body());
 		// every level is reported, so one run shows all that needs pinning
 		List<Executable> checks = new ArrayList<>();
-		checks.addAll(check(roundTripCase, Level.API, run, apiBody.at(VALUE_POINTER)));
+		checks.addAll(check(roundTripCase, Level.API, run, apiBody.at(roundTripCase.pointer())));
 
 		URI entityId = URI.create(id);
 		invalidateEntityCache(entityId);
 		ServiceSpecification stored = entityReadRepository.get(entityId, ServiceSpecification.class).block();
 		assertNotNull(stored, "The created entity should be readable through the port.");
-		checks.addAll(check(roundTripCase, Level.STORE_READ, run, domainTree(stored)));
+		checks.addAll(check(roundTripCase, Level.STORE_READ, run, domainTree(roundTripCase, stored)));
 
 		if (isNgsiLd()) {
 			assertTrue(cacheManager.getCache(CommonConstants.ENTITIES_CACHE_NAME).get(entityId, EntityVO.class)
 					.isPresent(), "The store read should have filled the entities cache.");
 			ServiceSpecification cached = entityReadRepository.get(entityId, ServiceSpecification.class).block();
 			assertNotNull(cached, "The cached entity should be readable through the port.");
-			checks.addAll(check(roundTripCase, Level.CACHED_READ, run, domainTree(cached)));
+			checks.addAll(check(roundTripCase, Level.CACHED_READ, run, domainTree(roundTripCase, cached)));
 		}
 
 		// a list never reads through the entities cache, so it has no cached level
 		ServiceSpecification listed = onlyItem(entityReadRepository.findEntities(FIRST_PAGE, SINGLE_ITEM,
 				ServiceSpecification.class, null, id, ServiceSpecification.TYPE_SERVICE_SPECIFICATION), Level.LIST_READ);
-		checks.addAll(check(roundTripCase, Level.LIST_READ, run, domainTree(listed)));
+		checks.addAll(check(roundTripCase, Level.LIST_READ, run, domainTree(roundTripCase, listed)));
 		ServiceSpecification listedPolymorphic = onlyItem(entityReadRepository.findEntitiesPolymorphic(FIRST_PAGE,
 				SINGLE_ITEM, ServiceSpecification.TYPE_SERVICE_SPECIFICATION, null, id,
 				type -> ServiceSpecification.class), Level.POLYMORPHIC_LIST_READ);
-		checks.addAll(check(roundTripCase, Level.POLYMORPHIC_LIST_READ, run, domainTree(listedPolymorphic)));
+		checks.addAll(check(roundTripCase, Level.POLYMORPHIC_LIST_READ, run, domainTree(roundTripCase, listedPolymorphic)));
 		assertAll(checks);
 	}
 
@@ -221,7 +241,7 @@ public class ServiceSpecificationPolicyRoundTripIT extends AbstractApiIT {
 
 	private List<Executable> check(RoundTripCase roundTripCase, Level level, String run, JsonNode actual) {
 		Outcome expected = expected(roundTripCase, level, run);
-		Outcome observed = outcome(roundTripCase.body().at(VALUE_POINTER), actual);
+		Outcome observed = outcome(roundTripCase.body().at(roundTripCase.pointer()), actual);
 		String context = String.format("%s at %s on %s", roundTripCase, level, run);
 		List<Executable> checks = new ArrayList<>();
 		checks.add(() -> assertEquals(expected, observed, context + ", observed: " + actual));
@@ -248,8 +268,8 @@ public class ServiceSpecificationPolicyRoundTripIT extends AbstractApiIT {
 		return requested.equals(actual) ? Outcome.PRESERVED : Outcome.LOSSY;
 	}
 
-	private JsonNode domainTree(ServiceSpecification specification) {
-		Object value = specValue(specification);
+	private JsonNode domainTree(RoundTripCase roundTripCase, ServiceSpecification specification) {
+		Object value = roundTripCase.stored().apply(specification);
 		return value == null ? null : objectMapper.valueToTree(value);
 	}
 
@@ -313,6 +333,15 @@ public class ServiceSpecificationPolicyRoundTripIT extends AbstractApiIT {
 		}
 		List<CharacteristicValueSpecification> values = characteristics.getFirst().getCharacteristicValueSpecification();
 		return values == null || values.isEmpty() ? null : values.getFirst().getTmfValue();
+	}
+
+	private static Object topLevelPolicy(ServiceSpecification specification) {
+		List<UnmappedProperty> properties = specification.getAdditionalProperties();
+		return properties == null ? null : properties.stream()
+				.filter(property -> ACCESS_POLICY.equals(property.getName()))
+				.map(UnmappedProperty::getValue)
+				.findFirst()
+				.orElse(null);
 	}
 
 	private static ObjectNode characteristic(ObjectNode specification) {

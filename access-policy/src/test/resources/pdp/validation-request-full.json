@@ -12,7 +12,6 @@
   },
   "jsonInput": {
     "payload": {
-      "scope": "catalog",
       "protocol": "tmf",
       "action": "read",
       "resource": {

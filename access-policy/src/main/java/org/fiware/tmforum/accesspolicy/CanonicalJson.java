@@ -16,7 +16,7 @@ import java.util.stream.IntStream;
  * SHA-256 digests of JSON-shaped maps that ignore key order at every depth while keeping list order; arrays count as
  * lists. Values must be what JSON parsing yields (maps, lists, strings, numbers, booleans, null), never records or beans.
  */
-final class CanonicalJson {
+public final class CanonicalJson {
 
 	private static final String DIGEST_ALGORITHM = "SHA-256";
 
@@ -28,8 +28,8 @@ final class CanonicalJson {
 		return sha256(JSONObjectUtils.toJSONString(canonicalMap(value, false)));
 	}
 
-	/** Lower-case hex SHA-256 of {@link #canonicalPolicy}. */
-	static String policyDigest(Map<String, ?> policy) {
+	/** Lower-case hex SHA-256 of {@link #canonicalPolicy}; the key equal policy bodies collapse on. */
+	public static String policyDigest(Map<String, ?> policy) {
 		return sha256(canonicalPolicy(policy));
 	}
 

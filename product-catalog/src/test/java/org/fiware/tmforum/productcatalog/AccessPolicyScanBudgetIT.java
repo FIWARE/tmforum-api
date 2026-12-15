@@ -54,6 +54,7 @@ public class AccessPolicyScanBudgetIT extends AbstractApiIT implements TestPrope
 	private static final String DESCRIPTION = "description";
 	private static final String NAME_FORMAT = "ap12-budget-%03d";
 	private static final String ID = "id";
+	private static final String TOTAL_COUNT_HEADER = "X-Total-Count";
 
 	private final String largeTag = runTag();
 	private final String exactTag = runTag();
@@ -120,12 +121,17 @@ public class AccessPolicyScanBudgetIT extends AbstractApiIT implements TestPrope
 				details.message(), "The error must tell the caller why the page was not served.");
 	}
 
-	/** The budget runs out exactly at the end of the match set, which the probe detects. */
+	/**
+	 * The budget runs out exactly at the end of the match set, which the probe detects: the page is served instead
+	 * of refused, and empty. Its exact total is known within the budget, so {@code PaginationFilter} answers
+	 * {@code 206} for a page past the match set, as it does for any offset beyond it.
+	 */
 	@Test
 	public void pagePastAMatchSetEndingAtTheBudgetIsEmpty() throws Exception {
 		HttpResponse<String> page = list(exactTag, EXACT_FIXTURE_COUNT);
 
-		assertEquals(HttpStatus.OK, page.getStatus(), page.body());
+		assertEquals(HttpStatus.PARTIAL_CONTENT, page.getStatus(), page.body());
+		assertEquals(String.valueOf(EXACT_FIXTURE_COUNT), page.header(TOTAL_COUNT_HEADER), page.body());
 		assertEquals(List.of(), ids(page));
 	}
 

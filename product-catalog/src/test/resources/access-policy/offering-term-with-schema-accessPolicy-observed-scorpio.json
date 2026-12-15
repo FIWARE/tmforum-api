@@ -1,7 +1,6 @@
 {
   "assigner": "did:web:mp-operations.org",
   "permission": {
-    "dspace:scope": "catalog",
     "action": "read",
     "constraint": {
       "leftOperand": "vc:country",

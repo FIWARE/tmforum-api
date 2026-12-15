@@ -39,7 +39,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Tests the composition walk of {@link PolicyResolver}: the union over composed entities, uid collisions across them,
+ * Tests the composition walk of {@link PolicyResolver}: the union over composed entities, a uid shared across them,
  * the depth limit, cycles and diamonds, how missing or failing composed entities count, and the per-node cache.
  */
 class PolicyResolverTest {
@@ -101,8 +101,11 @@ class PolicyResolverTest {
 
 		@Override
 		public List<CarriedPolicy> carriedPolicies(Node entity) {
+			// a CarriedPolicy element keeps its own binding, so a legacy one can be composed
 			return IntStream.range(0, entity.policies().size())
-					.mapToObj(i -> new CarriedPolicy("accessPolicy[" + i + "]", entity.policies().get(i)))
+					.mapToObj(i -> entity.policies().get(i) instanceof CarriedPolicy carried ? carried
+							: new CarriedPolicy("accessPolicy[" + i + "]", entity.policies().get(i),
+									PolicyBinding.ACCESS_POLICY))
 					.toList();
 		}
 
@@ -156,6 +159,7 @@ class PolicyResolverTest {
 	private CompositionCache compositionCache;
 	private EntityRepository delegate;
 	private PolicyResolver resolver;
+	private AccessPolicyProperties properties;
 	private Logger logger;
 	private ListAppender<ILoggingEvent> appender;
 
@@ -170,8 +174,9 @@ class PolicyResolverTest {
 			return stored instanceof Throwable error ? Mono.error(error) : Mono.justOrEmpty(stored);
 		});
 		compositionCache = TestCaches.compositionCache(cached);
+		properties = new AccessPolicyProperties();
 		resolver = new PolicyResolver(delegate, new PolicyCarriers(List.of(new NodeCarrier(), new BrokenCarrier())),
-				compositionCache, new AccessPolicyProperties());
+				compositionCache, properties);
 		logger = (Logger) LoggerFactory.getLogger(PolicyResolver.class);
 		appender = new ListAppender<>();
 		appender.start();
@@ -215,11 +220,44 @@ class PolicyResolverTest {
 			case Broken broken -> broken.id();
 			default -> throw new IllegalArgumentException("unknown fixture " + entity);
 		}, entity));
-		return resolver.resolve(root, URI.create(id), PolicyScope.CATALOG).block();
+		return resolver.resolve(root, URI.create(id), PolicyAction.READ).block();
 	}
 
 	private ResolvedPolicies resolve(Node root, List<?> stored) {
 		return resolve(root, root.id(), stored);
+	}
+
+	/** A policy with a rule for each action. */
+	private static Map<String, Object> forBothActions(String uid) {
+		Map<String, Object> constraint = Map.of("leftOperand", "vc:country", "operator", "eq", "rightOperand", BODY);
+		return Map.of("@context", "http://www.w3.org/ns/odrl.jsonld", "odrl:uid", uid,
+				"permission", List.of(
+						Map.of("action", "read", "dspace:scope", "catalog", "constraint", constraint),
+						Map.of("action", "use", "dspace:scope", "contract.negotiation", "constraint", constraint)));
+	}
+
+	private static Stream<Arguments> composedLegacyBinding() {
+		return Stream.of(
+				Arguments.of(PolicyAction.READ, true, Set.of(ROOT_UID, A_UID)),
+				Arguments.of(PolicyAction.USE, true, Set.of(ROOT_UID)),
+				Arguments.of(PolicyAction.READ, false, Set.of(ROOT_UID)),
+				Arguments.of(PolicyAction.USE, false, Set.of(ROOT_UID)));
+	}
+
+	/** Like a specification's {@code authorizationPolicy} characteristic below an offering. */
+	@ParameterizedTest(name = "{0}, legacy-bindings {1}")
+	@MethodSource("composedLegacyBinding")
+	void aComposedLegacyBindingKeepsItsBindingThroughTheWalk(PolicyAction action, boolean legacyBindings,
+			Set<String> expected) {
+		properties.setLegacyBindings(legacyBindings);
+		store.put(A, node(A, List.of(new CarriedPolicy(POLICY_LOCATION, forBothActions(A_UID),
+				PolicyBinding.LEGACY_VISIBILITY))));
+		Node root = node(ROOT, List.of(forBothActions(ROOT_UID)), A);
+
+		ResolvedPolicies resolved = resolver.resolve(root, URI.create(ROOT), action).block();
+
+		assertEquals(List.of(), resolved.unreadable());
+		assertEquals(expected, Set.copyOf(resolved.labels()));
 	}
 
 	private List<String> logged(Level level) {
@@ -258,7 +296,7 @@ class PolicyResolverTest {
 	void theCompositionUnionsEveryLevel(String name, Node root, List<Node> stored, List<String> expectedUids) {
 		ResolvedPolicies resolved = resolve(root, stored);
 
-		assertEquals(expectedUids, List.copyOf(resolved.policies().keySet()));
+		assertEquals(expectedUids, resolved.labels());
 		assertEquals(List.of(), resolved.unreadable());
 		stored.forEach(node -> verify(delegate, times(1)).get(eq(URI.create(node.id())), eq(Node.class)));
 		verify(delegate, never()).get(eq(URI.create(ROOT)), any());
@@ -268,27 +306,22 @@ class PolicyResolverTest {
 		return Stream.of(
 				Arguments.of("root and child", node(ROOT, List.of(policy(SHARED_UID, BODY)), A),
 						List.of(node(A, List.of(policy(SHARED_UID, OTHER_BODY)))),
-						POLICY_LOCATION + ", " + composed(A, POLICY_LOCATION)),
+						List.of(POLICY_LOCATION, composed(A, POLICY_LOCATION))),
 				Arguments.of("two siblings", node(ROOT, A, B),
 						List.of(node(A, List.of(policy(SHARED_UID, BODY))),
 								node(B, List.of(policy(SHARED_UID, OTHER_BODY)))),
-						composed(A, POLICY_LOCATION) + ", " + composed(B, POLICY_LOCATION)));
+						List.of(composed(A, POLICY_LOCATION), composed(B, POLICY_LOCATION))));
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("collisions")
-	void aUidCollisionAcrossEntitiesDeniesEvenUnderFailOpenAndIsLogged(String name, Node root, List<Node> stored,
-			String locations) {
+	void aSharedUidOnDifferentBodiesKeepsBoth(String name, Node root, List<Node> stored, List<String> locations) {
 		ResolvedPolicies resolved = resolve(root, stored);
 
-		assertEquals(Map.of(), resolved.policies());
-		assertEquals(List.of(new UnreadablePolicy(locations, SHARED_UID, ScopedPolicyResolution.CONFLICTING_UID,
-						true)),
-				resolved.unreadable());
-		List<String> errors = logged(Level.ERROR);
-		assertEquals(1, errors.size(), errors.toString());
-		assertTrue(errors.getFirst().contains(SHARED_UID) && errors.getFirst().contains(locations), errors.getFirst());
-		assertFalse(errors.getFirst().contains(BODY) || errors.getFirst().contains(OTHER_BODY), errors.getFirst());
+		assertEquals(List.of(SHARED_UID, SHARED_UID), resolved.labels());
+		assertEquals(locations, resolved.policies().values().stream().map(ResolvedPolicy::location).toList());
+		assertEquals(List.of(), resolved.unreadable());
+		assertEquals(List.of(), logged(Level.ERROR));
 	}
 
 	/** A chain of {@code length} composed nodes below the root; only the last carries a policy. */
@@ -306,7 +339,7 @@ class PolicyResolverTest {
 	void aChainWithinTheLimitResolvesFully(int length) {
 		ResolvedPolicies resolved = resolveChain(length);
 
-		assertEquals(List.of(LEAF_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(LEAF_UID), resolved.labels());
 		assertEquals(List.of(), resolved.unreadable());
 	}
 
@@ -321,7 +354,7 @@ class PolicyResolverTest {
 
 		ResolvedPolicies resolved = resolve(node(ROOT, CHAIN_PREFIX + 1, CHAIN_PREFIX + MAX_COMPOSITION_DEPTH), stored);
 
-		assertEquals(List.of(LEAF_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(LEAF_UID), resolved.labels());
 		assertEquals(List.of(), resolved.unreadable(), "The long path's depth must not make C too deep.");
 	}
 
@@ -353,9 +386,9 @@ class PolicyResolverTest {
 						Map.of(), composed(ROOT, PolicyResolver.COMPOSED_OF + "not a uri"),
 						PolicyResolver.COMPOSED_UNREADABLE),
 				Arguments.of("carrier throws in carriedPolicies", List.of(new ComposedReference(B, Broken.class)),
-						Map.of(B, new Broken(B, false)), brokenCarrier, ScopedPolicyResolution.CARRIER_FAILED),
+						Map.of(B, new Broken(B, false)), brokenCarrier, PolicyResolution.CARRIER_FAILED),
 				Arguments.of("carrier throws in composedOf", List.of(new ComposedReference(B, Broken.class)),
-						Map.of(B, new Broken(B, true)), brokenCarrier, ScopedPolicyResolution.CARRIER_FAILED),
+						Map.of(B, new Broken(B, true)), brokenCarrier, PolicyResolution.CARRIER_FAILED),
 				Arguments.of("a reference without id", List.of(new ComposedReference(null, Node.class)),
 						Map.of(), Node.class.getName(), "the carrier returned a composed reference"));
 	}
@@ -367,9 +400,9 @@ class PolicyResolverTest {
 		store.putAll(stored);
 		Node root = new Node(ROOT, List.of(policy(ROOT_UID)), references);
 
-		ResolvedPolicies resolved = resolver.resolve(root, URI.create(ROOT), PolicyScope.CATALOG).block();
+		ResolvedPolicies resolved = resolver.resolve(root, URI.create(ROOT), PolicyAction.READ).block();
 
-		assertEquals(List.of(ROOT_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(ROOT_UID), resolved.labels());
 		assertEquals(1, resolved.unreadable().size(), resolved.unreadable().toString());
 		UnreadablePolicy unreadable = resolved.unreadable().getFirst();
 		assertEquals(location, unreadable.location());
@@ -392,7 +425,7 @@ class PolicyResolverTest {
 
 		ResolvedPolicies resolved = resolve(root, List.of());
 
-		assertEquals(List.of(ROOT_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(ROOT_UID), resolved.labels());
 		assertEquals(List.of(), resolved.unreadable());
 		verify(delegate, never()).get(any(), any());
 	}
@@ -402,7 +435,7 @@ class PolicyResolverTest {
 		ResolvedPolicies resolved = resolve(node(ROOT, List.of(policy(ROOT_UID)), A, B),
 				List.of(node(B, List.of(policy(B_UID)))));
 
-		assertEquals(List.of(ROOT_UID, B_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(ROOT_UID, B_UID), resolved.labels());
 		assertEquals(List.of(), resolved.unreadable());
 		List<String> warnings = logged(Level.WARN);
 		assertEquals(1, warnings.size(), warnings.toString());
@@ -411,9 +444,9 @@ class PolicyResolverTest {
 
 	@Test
 	void aNullOrUngovernedRootResolvesToNone() {
-		assertSame(ResolvedPolicies.NONE, resolver.resolve(null, URI.create(ROOT), PolicyScope.CATALOG).block());
+		assertSame(ResolvedPolicies.NONE, resolver.resolve(null, URI.create(ROOT), PolicyAction.READ).block());
 		assertSame(ResolvedPolicies.NONE,
-				resolver.resolve(new Ungoverned(ROOT), URI.create(ROOT), PolicyScope.CATALOG).block());
+				resolver.resolve(new Ungoverned(ROOT), URI.create(ROOT), PolicyAction.READ).block());
 		verify(delegate, never()).get(any(), any());
 	}
 
@@ -422,16 +455,16 @@ class PolicyResolverTest {
 		Node root = node(ROOT, A);
 		List<Node> stored = List.of(node(A, List.of(policy(A_UID)), B), node(B, List.of(policy(B_UID))));
 
-		assertEquals(List.of(A_UID, B_UID), List.copyOf(resolve(root, stored).policies().keySet()));
+		assertEquals(List.of(A_UID, B_UID), resolve(root, stored).labels());
 		store.put(B, node(B, List.of(policy(C_UID))));
-		assertEquals(List.of(A_UID, B_UID), List.copyOf(resolve(root, List.of()).policies().keySet()),
+		assertEquals(List.of(A_UID, B_UID), resolve(root, List.of()).labels(),
 				"The second resolve is served from the cache.");
 		verify(delegate, times(1)).get(eq(URI.create(A)), any());
 		verify(delegate, times(1)).get(eq(URI.create(B)), any());
 
 		compositionCache.evict(B).block();
 
-		assertEquals(List.of(A_UID, C_UID), List.copyOf(resolve(root, List.of()).policies().keySet()));
+		assertEquals(List.of(A_UID, C_UID), resolve(root, List.of()).labels());
 		verify(delegate, times(1)).get(eq(URI.create(A)), any());
 		verify(delegate, times(2)).get(eq(URI.create(B)), any());
 	}
@@ -455,19 +488,19 @@ class PolicyResolverTest {
 
 		ResolvedPolicies second = resolve(root, List.of(node(A, List.of(policy(A_UID)))));
 
-		assertEquals(List.of(A_UID), List.copyOf(second.policies().keySet()));
+		assertEquals(List.of(A_UID), second.labels());
 		assertEquals(List.of(), second.unreadable());
 	}
 
 	@Test
 	void aCachedReferenceToAnUnknownTypeAddsNothing() {
-		cached.put(A, new CompositionNode(List.of(), List.of(),
+		cached.put(CompositionCache.nodeKey(A), new CompositionNode(List.of(), List.of(),
 				List.of(new CompositionNode.Reference(B, "org.fiware.tmforum.accesspolicy.NoSuchType"),
 						new CompositionNode.Reference(C, Ungoverned.class.getName()))));
 
 		ResolvedPolicies resolved = resolve(node(ROOT, List.of(policy(ROOT_UID)), A), List.of());
 
-		assertEquals(List.of(ROOT_UID), List.copyOf(resolved.policies().keySet()));
+		assertEquals(List.of(ROOT_UID), resolved.labels());
 		assertEquals(List.of(), resolved.unreadable());
 		verify(delegate, never()).get(any(), any());
 	}

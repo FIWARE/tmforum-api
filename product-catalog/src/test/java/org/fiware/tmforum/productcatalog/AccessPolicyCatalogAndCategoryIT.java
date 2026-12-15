@@ -19,6 +19,7 @@ import org.fiware.tmforum.common.test.TestEntityCleaner;
 import org.fiware.tmforum.product.Category;
 import org.fiware.tmforum.product.ProductOffering;
 import org.fiware.tmforum.product.ProductOfferingPolicyCarrier;
+import org.fiware.tmforum.product.ProductSpecification;
 import org.fiware.tmforum.productcatalog.domain.Catalog;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,9 +46,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * AP-14: a catalog or category is decided by the {@code accessPolicy} it carries as a top-level extension, and an
- * offering or sub-category also by the policies of its categories and their parents; a denied subject gets a 404 and
- * does not see it listed. Runs on every storage backend.
+ * AP-14/AP-24: a catalog, category, offering or specification is decided by the {@code accessPolicy} it carries as a
+ * top-level extension, and an offering or sub-category also by the policies of its categories and their parents; a
+ * denied subject gets a 404 and does not see it listed. Runs on every storage backend.
  */
 @MicronautTest(packages = {"org.fiware.tmforum.productcatalog"}, contextBuilder = FirstMatchConfigContextBuilder.class)
 @Property(name = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
@@ -56,8 +57,9 @@ public class AccessPolicyCatalogAndCategoryIT extends AbstractApiIT implements T
 
 	private static final String CATALOG_PATH = "/catalog";
 	private static final String CATEGORY_PATH = "/category";
+	private static final String PRODUCT_SPECIFICATION_PATH = "/productSpecification";
 	private static final String ENTITY_SCHEMA_LOCATION =
-			"http://localhost:3000/schemas/entity-access-policy-schema.json";
+			"http://localhost:3000/schemas/tmf-access-policy.json";
 	private static final String SCHEMA_LOCATION = "@schemaLocation";
 	private static final String IDENTITY_A = "did:web:a.example.org";
 	private static final String IDENTITY_B = "did:web:b.example.org";
@@ -65,7 +67,7 @@ public class AccessPolicyCatalogAndCategoryIT extends AbstractApiIT implements T
 	private static final String TOKEN_B = AccessPolicyTestSupport.token(IDENTITY_B);
 	private static final String STUB_DENY_REASON = "stub: denied by the IT";
 	private static final String CLEANED_TYPES = String.join(",", Catalog.TYPE_CATALOG, Category.TYPE_CATEGORY,
-			ProductOffering.TYPE_PRODUCT_OFFERING);
+			ProductOffering.TYPE_PRODUCT_OFFERING, ProductSpecification.TYPE_PRODUCT_SPECIFICATION);
 	private static final String OTHER_POLICY_UID = "urn:policy:ap-14:category-for-everyone";
 	private static final String ODRL_UID = "odrl:uid";
 	private static final String CATEGORY = "category";
@@ -134,7 +136,7 @@ public class AccessPolicyCatalogAndCategoryIT extends AbstractApiIT implements T
 	}
 
 	static Stream<Arguments> pathsAndCallers() {
-		return Stream.of(CATALOG_PATH, CATEGORY_PATH)
+		return Stream.of(CATALOG_PATH, CATEGORY_PATH, PRODUCT_OFFERING_PATH, PRODUCT_SPECIFICATION_PATH)
 				.flatMap(path -> Stream.of(Caller.values()).map(caller -> Arguments.of(path, caller)));
 	}
 

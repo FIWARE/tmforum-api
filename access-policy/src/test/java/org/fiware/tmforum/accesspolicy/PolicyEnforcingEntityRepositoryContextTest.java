@@ -64,7 +64,8 @@ class PolicyEnforcingEntityRepositoryContextTest {
 	/** Configuration-properties definitions, which Micronaut registers ungated; they carry no behaviour. */
 	private static final Set<String> PROPERTIES_BEANS = Set.of(AccessPolicyProperties.class.getName(),
 			AccessPolicyProperties.Jwt.class.getName(), AccessPolicyProperties.Pdp.class.getName(),
-			AccessPolicyProperties.Audit.class.getName(), AccessPolicyProperties.CursorMemoSettings.class.getName());
+			AccessPolicyProperties.Audit.class.getName(), AccessPolicyProperties.CursorMemoSettings.class.getName(),
+			AccessPolicyProperties.ResourceConstraints.class.getName());
 	/** Joins once {@code access-policy.*} is configured at all, so it can reject a non-canonical {@code enabled}. */
 	private static final Set<String> CONFIGURED_BEANS = Stream.concat(PROPERTIES_BEANS.stream(),
 			Stream.of(AccessPolicyConfigurationGuard.class.getName())).collect(Collectors.toSet());
@@ -129,10 +130,10 @@ class PolicyEnforcingEntityRepositoryContextTest {
 					(Supplier<WiringNode>) () -> decorator.get(URI.create(CHILD_ID), WiringNode.class).block());
 			ResolvedPolicies resolved = ServerRequestContext.with(request,
 					(Supplier<ResolvedPolicies>) () -> resolver.resolve(NODES.get(ROOT_ID), URI.create(ROOT_ID),
-							PolicyScope.CATALOG).block());
+							PolicyAction.READ).block());
 
 			assertNull(hidden, "The decorator must deny the child, or this test proves nothing.");
-			assertEquals(Set.of(CHILD_UID), resolved.policies().keySet(),
+			assertEquals(Set.of(CHILD_UID), Set.copyOf(resolved.labels()),
 					"The restricted child's policy must reach the root.");
 			assertEquals(List.of(), resolved.unreadable());
 		}
@@ -201,7 +202,8 @@ class PolicyEnforcingEntityRepositoryContextTest {
 
 		@Override
 		public List<CarriedPolicy> carriedPolicies(WiringNode entity) {
-			return entity.policies().stream().map(policy -> new CarriedPolicy("accessPolicy", policy)).toList();
+			return entity.policies().stream().map(policy -> new CarriedPolicy("accessPolicy", policy,
+					PolicyBinding.ACCESS_POLICY)).toList();
 		}
 
 		@Override

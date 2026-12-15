@@ -20,12 +20,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Fails the startup on a removed access-policy key, on a refill bound below 1, on a value that does not convert, since
  * Micronaut binds any unknown boolean string as {@code false} and the default would win silently, and on an enabled
  * feature without the token settings, without exactly one PDP endpoint, or with a PDP path or timeout every call would
- * fail on, an index load timeout every load would fail on, or a cursor-memo ttl that stores nothing. Warns about an
+ * fail on, an index load timeout every load would fail on, or a cursor-memo ttl that stores nothing, and on a
+ * resource-constraints IRI that is not absolute http(s), which the detector would never match. Warns about an
  * enabled {@code total-count: upstream}, which leaks the size of the hidden set, an unset audience and a JWKS URI that
  * is not https.
  */
@@ -49,6 +51,18 @@ public class AccessPolicyConfigurationGuard {
 	private static final String UPSTREAM_TOTAL_LOG = TOTAL_COUNT_KEY + " is upstream: every enforced list reports the "
 			+ "storage's unfiltered total and links to its last page, which tells any caller how many entities it "
 			+ "may not see. Use exact or omit unless that count is not confidential.";
+	private static final String LEGACY_BINDINGS_KEY = AccessPolicyProperties.PREFIX + ".legacy-bindings";
+	private static final String REQUEST_SCOPES_KEY = AccessPolicyProperties.PREFIX + ".pdp.request-scopes";
+	private static final Set<String> ACTION_VALUES = Arrays.stream(PolicyAction.values()).map(PolicyAction::value)
+			.collect(Collectors.toUnmodifiableSet());
+	private static final String LEGACY_BINDINGS_LOG = LEGACY_BINDINGS_KEY + " is on (deprecated): a term's "
+			+ "accessPolicy and an authorizationPolicy characteristic are still read as visibility policies. Move them "
+			+ "into the entity's top-level accessPolicy and set it to false.";
+	private static final String RESOURCE_CONSTRAINTS_PREFIX = AccessPolicyProperties.PREFIX + ".resource-constraints";
+	private static final String PREFIXES_KEY = RESOURCE_CONSTRAINTS_PREFIX + ".prefixes";
+	private static final List<String> IRI_LIST_KEYS = List.of(RESOURCE_CONSTRAINTS_PREFIX + ".subject-side-operands",
+			RESOURCE_CONSTRAINTS_PREFIX + ".subject-side-namespaces",
+			RESOURCE_CONSTRAINTS_PREFIX + ".trusted-remote-contexts");
 	private static final String PDP_SERVICE_URL_KEY = PolicyDecisionPoint.SERVICE_PREFIX + ".url";
 	private static final String PDP_SERVICE_URLS_KEY = PolicyDecisionPoint.SERVICE_PREFIX + ".urls";
 	private static final String PDP_SERVICE_PATH_KEY = PolicyDecisionPoint.SERVICE_PREFIX + ".path";
@@ -65,6 +79,7 @@ public class AccessPolicyConfigurationGuard {
 			typedKey("enabled", Boolean.class),
 			typedKey("mode", Mode.class),
 			typedKey("default-decision", Decision.class),
+			typedKey("default-decision-use", Decision.class),
 			typedKey("total-count", TotalCount.class),
 			typedKey("max-scan", Integer.class),
 			typedKey("overfetch-factor", Integer.class),
@@ -77,7 +92,9 @@ public class AccessPolicyConfigurationGuard {
 			typedKey("decision-ttl", Duration.class),
 			Map.entry(INDEX_LOAD_TIMEOUT_KEY, Duration.class),
 			typedKey("fail-open", Boolean.class),
+			typedKey("legacy-bindings", Boolean.class),
 			Map.entry(PDP_TIMEOUT_KEY, Duration.class),
+			typedKey("pdp.matches-action", Boolean.class),
 			typedKey("audit.enabled", Boolean.class),
 			typedKey("audit.list-detail", ListDetail.class),
 			typedKey("audit.queue-capacity", Integer.class),
@@ -121,6 +138,8 @@ public class AccessPolicyConfigurationGuard {
 		enabled.ifPresent(AccessPolicyConfigurationGuard::checkEnabled);
 		TYPED_KEYS.forEach((key, type) -> environment.getProperty(key, String.class)
 				.ifPresent(raw -> check(environment, key, raw, type)));
+		checkResourceConstraints(environment);
+		checkRequestScopes(environment);
 		if (enabled.filter(TRUE::equals).isPresent()) {
 			checkJwt(environment);
 			checkPdpEndpoint(environment);
@@ -129,6 +148,37 @@ public class AccessPolicyConfigurationGuard {
 			checkPositive(environment, INDEX_LOAD_TIMEOUT_KEY);
 			checkPositive(environment, CURSOR_MEMO_TTL_KEY);
 			warnUpstreamTotal(environment);
+			warnLegacyBindings(environment);
+		}
+	}
+
+	// an IRI that is not absolute never equals an expanded operand or context, so the entry would silently do nothing
+	private static void checkResourceConstraints(Environment environment) {
+		environment.getProperty(PREFIXES_KEY, Argument.mapOf(String.class, String.class))
+				.ifPresent(prefixes -> prefixes.forEach((prefix, iri) -> checkIri(PREFIXES_KEY + "." + prefix, iri)));
+		IRI_LIST_KEYS.forEach(key -> environment.getProperty(key, Argument.listOf(String.class))
+				.ifPresent(iris -> iris.forEach(iri -> checkIri(key, iri))));
+	}
+
+	// a misspelt action is never looked up, so that action would silently go to the PDP without its scope
+	private static void checkRequestScopes(Environment environment) {
+		environment.getProperty(REQUEST_SCOPES_KEY, Argument.mapOf(String.class, String.class))
+				.ifPresent(scopes -> scopes.keySet().stream().filter(action -> !ACTION_VALUES.contains(action))
+						.findFirst().ifPresent(action -> {
+							throw invalid(REQUEST_SCOPES_KEY + "." + action, action,
+									"is not an action, must be one of " + ACTION_VALUES);
+						}));
+	}
+
+	private static void checkIri(String key, String iri) {
+		if (iri == null || !isAbsoluteHttpUri(iri)) {
+			throw invalid(key, iri, "must be an absolute http(s) IRI");
+		}
+	}
+
+	private static void warnLegacyBindings(Environment environment) {
+		if (environment.getProperty(LEGACY_BINDINGS_KEY, Boolean.class).orElse(AccessPolicyProperties.DEFAULT_LEGACY_BINDINGS)) {
+			log.warn(LEGACY_BINDINGS_LOG);
 		}
 	}
 

@@ -25,6 +25,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -50,6 +51,9 @@ class AccessPolicyPropertiesTest {
 		return AccessPolicyProperties.PREFIX + "." + suffix;
 	}
 
+	private static final String CLAIMS_NAMESPACE = "https://example.org/claims#";
+	private static final String CLAIMS_TIER = CLAIMS_NAMESPACE + "tier";
+
 	private static Stream<Arguments> defaults() {
 		return Stream.of(
 				Arguments.of("enabled", (Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isEnabled,
@@ -59,6 +63,8 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("default-decision",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDefaultDecision,
 						Decision.ALLOW),
+				Arguments.of("default-decision-use",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDefaultDecisionUse, null),
 				Arguments.of("total-count",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getTotalCount,
 						TotalCount.EXACT),
@@ -84,6 +90,8 @@ class AccessPolicyPropertiesTest {
 						Duration.ofSeconds(60)),
 				Arguments.of("fail-open",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isFailOpen, false),
+				Arguments.of("legacy-bindings",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isLegacyBindings, true),
 				Arguments.of("pdp.url",
 						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().getUrl(), null),
 				Arguments.of("pdp.path",
@@ -91,6 +99,8 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("pdp.timeout",
 						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().getTimeout(),
 						Duration.ofSeconds(2)),
+				Arguments.of("pdp.matches-action",
+						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().isMatchesAction(), true),
 				Arguments.of("jwt.jwks-uri",
 						(Function<AccessPolicyProperties, Object>) p -> p.getJwt().getJwksUri(), null),
 				Arguments.of("jwt.issuer",
@@ -106,7 +116,19 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) p -> p.getCursorMemo().isEnabled(), true),
 				Arguments.of("cursor-memo.ttl",
 						(Function<AccessPolicyProperties, Object>) p -> p.getCursorMemo().getTtl(),
-						Duration.ofSeconds(60)));
+						Duration.ofSeconds(60)),
+				Arguments.of("resource-constraints.subject-side-operands",
+						(Function<AccessPolicyProperties, Object>) p -> p.getResourceConstraints()
+								.getSubjectSideOperands(), AccessPolicyProperties.DEFAULT_SUBJECT_SIDE_OPERANDS),
+				Arguments.of("resource-constraints.subject-side-namespaces",
+						(Function<AccessPolicyProperties, Object>) p -> p.getResourceConstraints()
+								.getSubjectSideNamespaces(), AccessPolicyProperties.DEFAULT_SUBJECT_SIDE_NAMESPACES),
+				Arguments.of("resource-constraints.prefixes",
+						(Function<AccessPolicyProperties, Object>) p -> p.getResourceConstraints().getPrefixes(),
+						AccessPolicyProperties.DEFAULT_PREFIXES),
+				Arguments.of("resource-constraints.trusted-remote-contexts",
+						(Function<AccessPolicyProperties, Object>) p -> p.getResourceConstraints()
+								.getTrustedRemoteContexts(), AccessPolicyProperties.DEFAULT_TRUSTED_REMOTE_CONTEXTS));
 	}
 
 	@DisplayName("The defaults are applied if nothing is configured.")
@@ -178,6 +200,18 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isFailOpen, true),
 				Arguments.of("fail-open", "false",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isFailOpen, false),
+				Arguments.of("legacy-bindings", "false",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isLegacyBindings, false),
+				Arguments.of("default-decision-use", "deny",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDefaultDecisionUse,
+						Decision.DENY),
+				Arguments.of("pdp.matches-action", "false",
+						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().isMatchesAction(), false),
+				Arguments.of("pdp.request-scopes.use", "contract.negotiation",
+						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().getRequestScopes(),
+						Map.of("use", "contract.negotiation")),
+				Arguments.of("legacy-bindings", "TRUE",
+						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::isLegacyBindings, true),
 				Arguments.of("audit.enabled", "true",
 						(Function<AccessPolicyProperties, Object>) p -> p.getAudit().isEnabled(), true),
 				Arguments.of("audit.list-detail", "denied",
@@ -192,7 +226,13 @@ class AccessPolicyPropertiesTest {
 						(Function<AccessPolicyProperties, Object>) p -> p.getCursorMemo().getTtl(),
 						Duration.ofSeconds(30)),
 				Arguments.of("pdp.url", "http://odrl-pap:8080",
-						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().getUrl(), "http://odrl-pap:8080"));
+						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().getUrl(), "http://odrl-pap:8080"),
+				Arguments.of("resource-constraints.subject-side-operands", CLAIMS_TIER,
+						(Function<AccessPolicyProperties, Object>) p -> p.getResourceConstraints()
+								.getSubjectSideOperands(), Set.of(CLAIMS_TIER)),
+				Arguments.of("resource-constraints.prefixes.claims", CLAIMS_NAMESPACE,
+						(Function<AccessPolicyProperties, Object>) p -> p.getResourceConstraints().getPrefixes(),
+						Map.of("claims", CLAIMS_NAMESPACE)));
 	}
 
 	@DisplayName("Valid values are bound.")
@@ -222,6 +262,8 @@ class AccessPolicyPropertiesTest {
 		return Stream.concat(belowOne, Stream.of(
 				Arguments.of(Map.of(key("mode"), "audit"), "mode"),
 				Arguments.of(Map.of(key("default-decision"), "permit"), "default-decision"),
+				Arguments.of(Map.of(key("default-decision-use"), "permit"), "default-decision-use"),
+				Arguments.of(Map.of(key("pdp.matches-action"), "ture"), "pdp.matches-action"),
 				Arguments.of(Map.of(key("total-count"), "approximate"), "total-count"),
 				Arguments.of(Map.of(key("decision-ttl"), "60"), "decision-ttl"),
 				Arguments.of(Map.of(key("pdp.timeout"), "2"), "pdp.timeout"),
@@ -231,6 +273,8 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("fail-open"), 1), "fail-open"),
 				Arguments.of(Map.of(key("max-scan"), "many"), "max-scan"),
 				Arguments.of(Map.of(key("fail-open"), "ture"), "fail-open"),
+				Arguments.of(Map.of(key("legacy-bindings"), "ture"), "legacy-bindings"),
+				Arguments.of(Map.of(key("legacy-bindings"), 1), "legacy-bindings"),
 				Arguments.of(Map.of(key("audit.enabled"), "yes"), "audit.enabled"),
 				Arguments.of(Map.of(key("audit.queue-capacity"), "many"), "audit.queue-capacity"),
 				Arguments.of(Map.of(key("max-window"), "many"), "max-window"),
@@ -241,7 +285,20 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("max-references"), "many"), "max-references"),
 				Arguments.of(Map.of(key("cursor-memo.enabled"), "yes"), "cursor-memo.enabled"),
 				Arguments.of(Map.of(key("cursor-memo.ttl"), "60"), "cursor-memo.ttl"),
-				Arguments.of(Map.of(key("enabled"), "false", key("decision-ttl"), "60"), "decision-ttl")));
+				Arguments.of(Map.of(key("enabled"), "false", key("decision-ttl"), "60"), "decision-ttl"),
+				Arguments.of(Map.of(key("resource-constraints.prefixes.claims"), "claims#"),
+						"resource-constraints.prefixes.claims"),
+				Arguments.of(Map.of(key("resource-constraints.prefixes.claims"), "urn:example:claims#"),
+						"resource-constraints.prefixes.claims"),
+				Arguments.of(Map.of(key("resource-constraints.subject-side-operands"), "vc:country"),
+						"resource-constraints.subject-side-operands"),
+				Arguments.of(Map.of(key("resource-constraints.subject-side-namespaces"),
+						List.of(CLAIMS_NAMESPACE, "claims#")), "resource-constraints.subject-side-namespaces"),
+				Arguments.of(Map.of(key("resource-constraints.trusted-remote-contexts"), "/context.jsonld"),
+						"resource-constraints.trusted-remote-contexts"),
+				Arguments.of(Map.of(key("pdp.request-scopes.reed"), "catalog"), "pdp.request-scopes.reed"),
+				Arguments.of(Map.of(key("pdp.request-scopes.negotiate"), "contract.negotiation"),
+						"pdp.request-scopes.negotiate")));
 	}
 
 	@DisplayName("A value that does not convert, or a refill bound below 1, fails the startup instead of falling back to the default.")
@@ -505,6 +562,28 @@ class AccessPolicyPropertiesTest {
 		}
 		assertEquals(warns, appender.list.stream().anyMatch(event -> event.getLevel() == Level.WARN
 				&& event.getFormattedMessage().contains(key("total-count"))), appender.list.toString());
+	}
+
+	@DisplayName("Legacy bindings warn at startup while the feature is enabled and they are not switched off, since they are deprecated.")
+	@ParameterizedTest(name = "enabled {0}, legacy-bindings {1}: warns {2}")
+	@CsvSource({"true, , true", "true, true, true", "true, false, false", "false, , false", "false, true, false"})
+	void legacyBindingsWarnWhenEnabled(boolean enabled, String legacyBindings, boolean warns) {
+		Map<String, Object> configuration = new HashMap<>(enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL)));
+		configuration.put(key("enabled"), Boolean.toString(enabled));
+		if (legacyBindings != null) {
+			configuration.put(key("legacy-bindings"), legacyBindings);
+		}
+		Logger logger = (Logger) LoggerFactory.getLogger(AccessPolicyConfigurationGuard.class);
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		logger.addAppender(appender);
+		try (ApplicationContext context = withCaches(configuration)) {
+			assertTrue(context.containsBean(AccessPolicyConfigurationGuard.class), "The guard should accept it.");
+		} finally {
+			logger.detachAppender(appender);
+		}
+		assertEquals(warns, appender.list.stream().anyMatch(event -> event.getLevel() == Level.WARN
+				&& event.getFormattedMessage().contains(key("legacy-bindings"))), appender.list.toString());
 	}
 
 	// an enabled context also starts the eager DecisionCache and CompositionCache, which need their caches configured

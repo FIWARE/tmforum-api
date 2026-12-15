@@ -58,6 +58,9 @@ final class AccessPolicyTestSupport implements AutoCloseable {
 	private static final String TERM_SCHEMA_LOCATION =
 			"http://localhost:3000/schemas/product-offering-term-policy-schema.json";
 	private static final String SCHEMA_LOCATION = "@schemaLocation";
+	private static final String ACCESS_POLICY_SCHEMA_LOCATION = "http://localhost:3000/schemas/tmf-access-policy.json";
+	/** The fixture term's contract rules, no longer read on a term; they move to the offering's own accessPolicy. */
+	private static final String FIXTURE_CONTRACT_POLICY = "contractPolicy";
 	private static final String NAME = "name";
 	private static final String ID = "id";
 
@@ -219,12 +222,9 @@ final class AccessPolicyTestSupport implements AutoCloseable {
 		ProductOfferingTerm term = new ProductOfferingTerm();
 		term.setName(json.get(NAME).asString());
 		term.setAtSchemaLocation(URI.create(TERM_SCHEMA_LOCATION));
-		List<UnmappedProperty> policies = new ArrayList<>();
-		for (String policy : List.of(ProductOfferingPolicyCarrier.ACCESS_POLICY,
-				ProductOfferingPolicyCarrier.CONTRACT_POLICY)) {
-			policies.add(new UnmappedProperty(policy, jsonMapper.convertValue(json.get(policy), Map.class)));
-		}
-		term.setAdditionalProperties(policies);
+		term.setAdditionalProperties(new ArrayList<>(List.of(new UnmappedProperty(
+				ProductOfferingPolicyCarrier.ACCESS_POLICY,
+				jsonMapper.convertValue(json.get(ProductOfferingPolicyCarrier.ACCESS_POLICY), Map.class)))));
 		return term;
 	}
 
@@ -243,6 +243,13 @@ final class AccessPolicyTestSupport implements AutoCloseable {
 	/** Adds {@link #uc1Term()} to an offering body. */
 	static ObjectNode withUc1Term(ObjectNode offering) {
 		offering.putArray(PRODUCT_OFFERING_TERM).add(uc1Term());
+		return offering;
+	}
+
+	/** Sets the UC-1 contract rules as the offering body's own top-level {@code accessPolicy}. */
+	static ObjectNode withUc1ContractPolicy(ObjectNode offering) {
+		offering.put(SCHEMA_LOCATION, ACCESS_POLICY_SCHEMA_LOCATION);
+		offering.set(ProductOfferingPolicyCarrier.ACCESS_POLICY, fixture(UC1_TERM_FIXTURE).get(FIXTURE_CONTRACT_POLICY));
 		return offering;
 	}
 }

@@ -23,7 +23,7 @@ public sealed interface AccessAuditRecord permits AccessAuditRecord.Decision, Ac
 
 	Instant timestamp();
 
-	String scope();
+	String action();
 
 	String subject();
 
@@ -37,21 +37,21 @@ public sealed interface AccessAuditRecord permits AccessAuditRecord.Decision, Ac
 	String requestId();
 
 	/** The record of one decision on a single entity, for the given request or none. */
-	static Decision decision(AccessDecision decision, PolicyScope scope, String type, @Nullable URI id,
+	static Decision decision(AccessDecision decision, PolicyAction action, String type, @Nullable URI id,
 			@Nullable Subject subject, @Nullable HttpRequest<?> request) {
-		return decision(decision, scope, type, id, subject, request, detailOf(decision), null, null);
+		return decision(decision, action, type, id, subject, request, detailOf(decision), null, null);
 	}
 
 	/**
 	 * The record of a contract check on the offering {@code id}, made while writing {@code writtenType}
 	 * {@code writtenId}. An {@code ENTITY_UNRENDERABLE} decision is about the written resource, and its detail says so.
 	 */
-	static Decision decision(AccessDecision decision, PolicyScope scope, String type, @Nullable URI id,
+	static Decision decision(AccessDecision decision, PolicyAction action, String type, @Nullable URI id,
 			@Nullable Subject subject, @Nullable HttpRequest<?> request, String writtenType, @Nullable URI writtenId) {
 		String detail = decision.source() == AccessDecision.Source.ENTITY_UNRENDERABLE
 				? String.format(Decision.WRITTEN_UNRENDERABLE, writtenType, writtenId, decision.reason())
 				: detailOf(decision);
-		return decision(decision, scope, type, id, subject, request, detail, writtenType, writtenId);
+		return decision(decision, action, type, id, subject, request, detail, writtenType, writtenId);
 	}
 
 	/** The identity of {@code subject}, or {@link #ANONYMOUS_SUBJECT}; never anything else of the subject. */
@@ -59,11 +59,11 @@ public sealed interface AccessAuditRecord permits AccessAuditRecord.Decision, Ac
 		return subject == null || subject.isAnonymous() ? ANONYMOUS_SUBJECT : subject.identity();
 	}
 
-	private static Decision decision(AccessDecision decision, PolicyScope scope, String type, @Nullable URI id,
+	private static Decision decision(AccessDecision decision, PolicyAction action, String type, @Nullable URI id,
 			@Nullable Subject subject, @Nullable HttpRequest<?> request, @Nullable String detail,
 			@Nullable String writtenType, @Nullable URI writtenId) {
 		return new Decision(Instant.now(), decision.permitted(), AccessAuditReason.of(decision.source()), detail,
-				decision.policyUid(), scope.value(), type, id == null ? null : id.toString(), subjectOf(subject),
+				decision.policyUid(), action.value(), type, id == null ? null : id.toString(), subjectOf(subject),
 				request == null ? null : request.getMethodName(), request == null ? null : request.getPath(),
 				request == null ? null : AccessAuditRequestId.of(request), writtenType,
 				writtenId == null ? null : writtenId.toString());
@@ -76,10 +76,10 @@ public sealed interface AccessAuditRecord permits AccessAuditRecord.Decision, Ac
 
 	/**
 	 * One decision. {@code resourceType}/{@code resourceId} name the entity whose policy was evaluated;
-	 * {@code writtenType}/{@code writtenId} the order or quote being written, on {@code contract.negotiation} only.
+	 * {@code writtenType}/{@code writtenId} the order or quote being written, on {@code use} only.
 	 */
 	record Decision(Instant timestamp, boolean permitted, AccessAuditReason reason, @Nullable String detail,
-			@Nullable String policyUid, String scope, String resourceType, @Nullable String resourceId,
+			@Nullable String policyUid, String action, String resourceType, @Nullable String resourceId,
 			String subject, @Nullable String method, @Nullable String path, @Nullable String requestId,
 			@Nullable String writtenType, @Nullable String writtenId) implements AccessAuditRecord {
 
@@ -92,7 +92,7 @@ public sealed interface AccessAuditRecord permits AccessAuditRecord.Decision, Ac
 	 * The aggregate of one list's decisions. {@code undecided} counts returned items no decision was made for, which
 	 * only {@code observe} leaves; {@code deniedByPolicy} holds at most {@link #MAX_SUMMARY_POLICIES} uids.
 	 */
-	record ListSummary(Instant timestamp, String scope, String resourceTypes, String subject, @Nullable String method,
+	record ListSummary(Instant timestamp, String action, String resourceTypes, String subject, @Nullable String method,
 			@Nullable String path, @Nullable String requestId, long decided, long permitted, long denied,
 			long undecided, Map<AccessAuditReason, Long> deniedByReason, Map<String, Long> deniedByPolicy,
 			boolean policiesTruncated, Outcome outcome) implements AccessAuditRecord {

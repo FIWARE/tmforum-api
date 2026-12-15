@@ -52,7 +52,7 @@ class AccessAuditPublisherTest {
 	}
 
 	private static AccessAuditRecord record(int index) {
-		return AccessAuditRecord.decision(AccessDecision.defaultDecision(true), PolicyScope.CATALOG,
+		return AccessAuditRecord.decision(AccessDecision.defaultDecision(true), PolicyAction.READ,
 				"ProductOffering", URI.create("urn:ngsi-ld:product-offering:" + index), Subject.ANONYMOUS, null);
 	}
 

@@ -50,6 +50,7 @@ all-in-one/                one app containing all APIs (24 codegen executions)
 ui/                        read-only browser for all-in-one; Node server + static page, jib-only, no Java
 data-migrator/             update-writer, migrator (picocli, separate classloaders); legacy-loader (old mapping lib 1.2.11) is NOT in this build, it is built from the frozen tag in `legacy.loader.ref`
                            postgresql-migrator (ticket 91): broker -> PostgreSQL import/backfill/verify CLI, depends on all-in-one, two ApplicationContexts (broker env + postgresql env)
+extension-schemas/         hosted JSON schemas for @schemaLocation extensions (e.g. related-party-extension.json)
 k3s/                       manifests for orion-ld, scorpio, minio, schema-provider used by ITs/dev
 .github/workflows/         CI (Java 25; check.yml still on 11)
 ```

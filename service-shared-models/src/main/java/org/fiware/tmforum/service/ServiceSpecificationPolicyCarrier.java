@@ -5,6 +5,7 @@ import jakarta.inject.Singleton;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.CarriedPolicy;
 import org.fiware.tmforum.accesspolicy.PolicyCarrier;
+import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import org.fiware.tmforum.common.mapping.IdHelper;
 import org.fiware.tmforum.servicecatalog.domain.ServiceSpecification;
 import tools.jackson.databind.ObjectMapper;
@@ -14,7 +15,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
-/** Reads the policies a {@link ServiceSpecification} carries in its {@code authorizationPolicy} characteristics. */
+/**
+ * Reads the top-level {@code accessPolicy} of a {@link ServiceSpecification} and the legacy policies in its
+ * {@code authorizationPolicy} characteristics.
+ */
 @Singleton
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
 public class ServiceSpecificationPolicyCarrier implements PolicyCarrier<ServiceSpecification> {
@@ -49,11 +53,12 @@ public class ServiceSpecificationPolicyCarrier implements PolicyCarrier<ServiceS
 
 	@Override
 	public List<CarriedPolicy> carriedPolicies(ServiceSpecification entity) {
+		List<CarriedPolicy> carried = new ArrayList<>(
+				PolicyValues.ownAccessPolicies(entity.getAdditionalProperties(), objectMapper));
 		List<CharacteristicSpecification> characteristics = entity.getSpecCharacteristic();
 		if (characteristics == null) {
-			return List.of();
+			return carried;
 		}
-		List<CarriedPolicy> carried = new ArrayList<>();
 		for (int i = 0; i < characteristics.size(); i++) {
 			CharacteristicSpecification characteristic = characteristics.get(i);
 			if (characteristic != null && CharacteristicPolicyValues.AUTHORIZATION_POLICY_VALUE_TYPE.equals(

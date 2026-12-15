@@ -50,11 +50,11 @@ class LoggingAccessAuditSinkTest {
 		HttpRequest<?> request = HttpRequest.GET(PATH).header(AccessAuditRequestId.REQUEST_ID_HEADER, REQUEST_ID);
 		AccessAuditRecord.Decision contract = AccessAuditRecord.decision(
 				AccessDecision.policy(false, "claim " + CLAIM_VALUE + " rejected", POLICY_UID),
-				PolicyScope.CONTRACT_NEGOTIATION, OFFERING_TYPE, OFFERING_ID, SUBJECT, request, ORDER_TYPE, ORDER_ID);
+				PolicyAction.USE, OFFERING_TYPE, OFFERING_ID, SUBJECT, request, ORDER_TYPE, ORDER_ID);
 		Map<String, Object> contractPairs = new LinkedHashMap<>();
 		contractPairs.put(LoggingAccessAuditSink.KIND_KEY, LoggingAccessAuditSink.KIND_DECISION);
 		contractPairs.put("audit.timestamp", contract.timestamp().toString());
-		contractPairs.put("audit.scope", PolicyScope.CONTRACT_NEGOTIATION.value());
+		contractPairs.put("audit.action", PolicyAction.USE.value());
 		contractPairs.put("audit.subject", IDENTITY);
 		contractPairs.put("audit.method", "GET");
 		contractPairs.put("audit.path", PATH);
@@ -66,7 +66,7 @@ class LoggingAccessAuditSinkTest {
 		contractPairs.put("audit.resourceId", OFFERING_ID.toString());
 		contractPairs.put("audit.writtenType", ORDER_TYPE);
 		contractPairs.put("audit.writtenId", ORDER_ID.toString());
-		String contractMessage = "access deny on contract.negotiation ProductOffering " + OFFERING_ID + " for "
+		String contractMessage = "access deny to use ProductOffering " + OFFERING_ID + " for "
 				+ IDENTITY + ": POLICY policyUid=" + POLICY_UID + " requestId=" + REQUEST_ID
 				+ " method=GET path=" + PATH + " writtenType=" + ORDER_TYPE + " writtenId=" + ORDER_ID;
 
@@ -76,13 +76,13 @@ class LoggingAccessAuditSinkTest {
 		String deniedByPolicyValue = POLICY_UID + "=" + (DENIED - DENIED_BY_OTHER)
 				+ LoggingAccessAuditSink.COUNT_SEPARATOR + OTHER_POLICY_UID + "=" + DENIED_BY_OTHER;
 		AccessAuditRecord.ListSummary summary = new AccessAuditRecord.ListSummary(TIMESTAMP,
-				PolicyScope.CATALOG.value(), OFFERING_TYPE, IDENTITY, "GET", PATH, REQUEST_ID, DECIDED, PERMITTED,
+				PolicyAction.READ.value(), OFFERING_TYPE, IDENTITY, "GET", PATH, REQUEST_ID, DECIDED, PERMITTED,
 				DENIED, UNDECIDED, Map.of(AccessAuditReason.POLICY, DENIED), deniedByPolicy, true,
 				AccessAuditRecord.ListSummary.Outcome.COMPLETED);
 		Map<String, Object> summaryPairs = new LinkedHashMap<>();
 		summaryPairs.put(LoggingAccessAuditSink.KIND_KEY, LoggingAccessAuditSink.KIND_LIST_SUMMARY);
 		summaryPairs.put("audit.timestamp", TIMESTAMP.toString());
-		summaryPairs.put("audit.scope", PolicyScope.CATALOG.value());
+		summaryPairs.put("audit.action", PolicyAction.READ.value());
 		summaryPairs.put("audit.subject", IDENTITY);
 		summaryPairs.put("audit.method", "GET");
 		summaryPairs.put("audit.path", PATH);
@@ -96,7 +96,7 @@ class LoggingAccessAuditSinkTest {
 		summaryPairs.put("audit.outcome", AccessAuditRecord.ListSummary.Outcome.COMPLETED.name());
 		summaryPairs.put(LoggingAccessAuditSink.DENIED_BY_REASON_PREFIX + AccessAuditReason.POLICY.name(), DENIED);
 		summaryPairs.put(LoggingAccessAuditSink.DENIED_BY_POLICY_KEY, deniedByPolicyValue);
-		String summaryMessage = "access list on catalog ProductOffering for " + IDENTITY + ": COMPLETED, decided "
+		String summaryMessage = "access list to read ProductOffering for " + IDENTITY + ": COMPLETED, decided "
 				+ DECIDED + ", permitted " + PERMITTED + ", denied " + DENIED + ", undecided " + UNDECIDED
 				+ " requestId=" + REQUEST_ID + " method=GET path=" + PATH + " deniedByReason=[POLICY=" + DENIED + "]"
 				+ " deniedByPolicy=[" + deniedByPolicyValue + "] policiesTruncated=true";
@@ -109,10 +109,10 @@ class LoggingAccessAuditSinkTest {
 	private static Stream<Arguments> messages() {
 		// built directly, as a parsed request URI cannot hold the line break a decoded path may
 		AccessAuditRecord.Decision outage = new AccessAuditRecord.Decision(TIMESTAMP, false,
-				AccessAuditReason.PDP_UNAVAILABLE, PDP_FAILURE, POLICY_UID, PolicyScope.CATALOG.value(), OFFERING_TYPE,
+				AccessAuditReason.PDP_UNAVAILABLE, PDP_FAILURE, POLICY_UID, PolicyAction.READ.value(), OFFERING_TYPE,
 				OFFERING_ID.toString(), AccessAuditRecord.ANONYMOUS_SUBJECT, "GET", INJECTED_PATH, REQUEST_ID, null,
 				null);
-		String outageMessage = "access deny on catalog ProductOffering " + OFFERING_ID + " for anonymous: "
+		String outageMessage = "access deny to read ProductOffering " + OFFERING_ID + " for anonymous: "
 				+ "PDP_UNAVAILABLE policyUid=" + POLICY_UID + " requestId=" + REQUEST_ID
 				+ " method=GET path=/productOffering\uFFFDfake audit line detail=" + PDP_FAILURE;
 

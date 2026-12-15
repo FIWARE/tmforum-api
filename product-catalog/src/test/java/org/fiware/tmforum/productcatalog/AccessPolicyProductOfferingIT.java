@@ -54,9 +54,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * AP-08, the {@code get} half of UC-1: an offering whose term carries a catalog-scope access policy is served to a
- * subject the PDP permits and answers a denied subject exactly like an entity that does not exist. The read side of
- * UC-2: the offering's contract policy never decides a read.
+ * AP-08, the {@code get} half of UC-1: an offering whose term carries a visibility policy is served to a subject the
+ * PDP permits and answers a denied subject exactly like an entity that does not exist. The read side of UC-2: the
+ * offering's own policy is asked at action {@code read} only, so its {@code use} verdict never decides a read.
  * Runs on every storage backend.
  */
 @MicronautTest(packages = {"org.fiware.tmforum.productcatalog"}, contextBuilder = FirstMatchConfigContextBuilder.class)
@@ -78,6 +78,8 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 	private static final String TOKEN_A = AccessPolicyTestSupport.token(IDENTITY_A);
 	private static final String TOKEN_B = AccessPolicyTestSupport.token(IDENTITY_B);
 	private static final String STUB_DENY_REASON = "stub: denied by the IT";
+	private static final String READ_ACTION = "read";
+	private static final String USE_ACTION = "use";
 
 	private static final String OFFERING_NAME = "AP-08 offering";
 	private static final String PATCHED_NAME = "patched by a denied subject";
@@ -153,6 +155,10 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 		pdp().permit(UC1_ACCESS_POLICY_UID, IDENTITY_A)
 				.deny(UC1_ACCESS_POLICY_UID, IDENTITY_B, STUB_DENY_REASON)
 				.deny(ADDED_POLICY_UID, IDENTITY_A, STUB_DENY_REASON);
+		// UC-2: the offering's own policy reads unconstrained
+		for (Caller caller : Caller.values()) {
+			pdp().permit(CONTRACT_POLICY_UID, caller.identity, READ_ACTION);
+		}
 	}
 
 	@AfterEach
@@ -178,30 +184,31 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 	}
 
 	/**
-	 * UC-2, read side: the contract policy never decides a read, whichever way it would decide. A gets the offering
-	 * although its contract policy denies A, and a contract permit does not open the read the access policy denies B.
+	 * UC-2, read side: the {@code use} verdict of the offering's own policy never decides a read, whichever way it
+	 * would decide. A gets the offering although {@code use} is denied to A, and a {@code use} permit does not open the
+	 * read the term's policy denies B.
 	 */
 	@ParameterizedTest(name = "{0}")
 	@EnumSource(Caller.class)
 	public void contractPolicyDoesNotDecideReads(Caller caller) throws Exception {
 		if (caller.readStatus == HttpStatus.OK) {
-			pdp().deny(CONTRACT_POLICY_UID, caller.identity, STUB_DENY_REASON);
+			pdp().deny(CONTRACT_POLICY_UID, caller.identity, USE_ACTION, STUB_DENY_REASON);
 		} else {
-			pdp().permit(CONTRACT_POLICY_UID, caller.identity);
+			pdp().permit(CONTRACT_POLICY_UID, caller.identity, USE_ACTION);
 		}
 		String id = createOffering();
 
 		HttpResponse<String> read = get(id, caller);
 
-		assertEquals(caller.readStatus, read.getStatus(), "The read must follow the access policy alone.");
+		assertEquals(caller.readStatus, read.getStatus(), "The read must ignore the use verdict.");
 		boolean visible = caller.readStatus == HttpStatus.OK;
 		if (!visible) {
 			assertTrue(read.getBody(String.class).orElse("").contains(NOT_FOUND_MESSAGE),
 					"A denied read must answer the standard not-found body: " + read.body());
 		}
-		assertEquals(visible, list(caller).contains(id), "The list must follow the access policy alone.");
-		assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, caller.identity),
-				"A read must never evaluate a contract-negotiation policy.");
+		assertEquals(visible, list(caller).contains(id), "The list must ignore the use verdict.");
+		assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, caller.identity, USE_ACTION),
+				"A read must never ask a policy at action use.");
 	}
 
 	@Test
@@ -278,13 +285,16 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 
 		assertEquals(1, pdp().requestCount(UC1_ACCESS_POLICY_UID, IDENTITY_A), "A's verdict must be cached.");
 		assertEquals(1, pdp().requestCount(UC1_ACCESS_POLICY_UID, IDENTITY_B), "B's verdict must be cached.");
-		assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY_A),
-				"A contract-negotiation policy must not be checked at catalog scope.");
+		assertEquals(1, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY_A, READ_ACTION),
+				"The offering's own policy must be asked once at action read.");
+		assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY_A, USE_ACTION),
+				"A read must never ask a policy at action use.");
 	}
 
 	private String createOffering() {
 		return AccessPolicyTestSupport.createOffering(httpClient, jsonMapper, OFFERING_NAME,
-				request -> authorize(request, Caller.A));
+				request -> authorize(request, Caller.A),
+				offering -> AccessPolicyTestSupport.withUc1ContractPolicy(AccessPolicyTestSupport.withUc1Term(offering)));
 	}
 
 	private HttpResponse<String> get(String id, Caller caller) throws Exception {
@@ -353,11 +363,10 @@ public class AccessPolicyProductOfferingIT extends AbstractApiIT implements Test
 		return support.pdp();
 	}
 
-	// the UC-1 access policy under another uid, the contract policy dropped
+	// the UC-1 access policy under another uid
 	private static ObjectNode addedTerm() {
 		ObjectNode term = uc1Term();
 		term.put(NAME, ADDED_TERM_NAME);
-		term.remove(ProductOfferingPolicyCarrier.CONTRACT_POLICY);
 		((ObjectNode) term.get(ProductOfferingPolicyCarrier.ACCESS_POLICY)).put(POLICY_UID, ADDED_POLICY_UID);
 		return term;
 	}

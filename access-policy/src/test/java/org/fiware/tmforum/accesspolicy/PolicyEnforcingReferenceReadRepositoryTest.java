@@ -138,12 +138,12 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 	}
 
 	private void carries(String id, String uid) {
-		when(policyResolver.resolve(new Offering(id), URI.create(id), PolicyScope.CATALOG)).thenReturn(Mono.just(
-				new ResolvedPolicies(Map.of(uid, Map.of("uid", uid)), List.of())));
+		when(policyResolver.resolve(new Offering(id), URI.create(id), PolicyAction.READ)).thenReturn(Mono.just(
+				new ResolvedPolicies(ResolvedPolicyFixtures.one(uid, Map.of("uid", uid)), List.of())));
 	}
 
 	private void decides(String uid, AccessDecision decision) {
-		when(decisionCache.decide(eq(uid), any(), anyString(), anyString(), any(), any()))
+		when(decisionCache.decide(eq(uid), any(), any(), any(), any()))
 				.thenReturn(Mono.just(decision));
 	}
 
@@ -269,7 +269,7 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 		assertEquals(PolicyEnforcingReferenceReadRepository.NO_CARRIER_REASON, record.detail());
 		assertEquals(CARRIERLESS_TYPE, record.resourceType());
 		assertEquals(carrierless.id(), record.resourceId());
-		assertEquals(PolicyScope.CATALOG.value(), record.scope());
+		assertEquals(PolicyAction.READ.value(), record.action());
 		verify(entityDecorator).admits(any(), anyString(), eq(CARRIERLESS_TYPE), eq(URI.create(carrierless.id())),
 				any(), eq(true));
 	}
@@ -388,7 +388,7 @@ class PolicyEnforcingReferenceReadRepositoryTest {
 		when(pdp.decide(eq(SHARED_UID), any())).thenReturn(Mono.just(AccessDecision.policy(true, "verdict",
 				SHARED_UID)));
 		build(new DecisionCache(properties, pdp, TestCaches.mapBacked(DecisionCache.CACHE_NAME, new ConcurrentHashMap<>()),
-				TestTokens.CLOCK));
+				new ResourceConstraintDetector(ResourceConstraintDetector.Vocabulary.DEFAULTS), TestTokens.CLOCK));
 		List<StoredReference> shared = Stream.of("first", "second", "third")
 				.map(PolicyEnforcingReferenceReadRepositoryTest::governed).toList();
 		shared.forEach(ref -> carries(ref.id(), SHARED_UID));

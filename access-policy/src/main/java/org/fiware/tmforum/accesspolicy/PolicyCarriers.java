@@ -93,6 +93,11 @@ public class PolicyCarriers {
 		return containerTypes;
 	}
 
+	/** True when {@code type} or one of its supertypes is one of {@link #containerTypes()}. */
+	public boolean isContainerType(Class<?> type) {
+		return containerTypes.stream().anyMatch(container -> container.type().isAssignableFrom(type));
+	}
+
 	/** True when some container lists entities of {@code type} or one of its supertypes. */
 	public boolean isContained(Class<?> type) {
 		return containedTypes.stream().anyMatch(contained -> contained.isAssignableFrom(type));
@@ -179,8 +184,11 @@ public class PolicyCarriers {
 		return Optional.empty();
 	}
 
-	/** The policies {@code entity} carries at {@code scope}; {@link ResolvedPolicies#NONE} for null or ungoverned. */
-	public ResolvedPolicies resolve(Object entity, PolicyScope scope) {
+	/**
+	 * The policies {@code entity} carries for {@code action}, legacy bindings only while {@code legacyBindings};
+	 * {@link ResolvedPolicies#NONE} for null or ungoverned.
+	 */
+	public ResolvedPolicies resolve(Object entity, PolicyAction action, boolean legacyBindings) {
 		if (entity == null) {
 			return ResolvedPolicies.NONE;
 		}
@@ -191,11 +199,12 @@ public class PolicyCarriers {
 		if (matching.size() > 1) {
 			return ResolvedPolicies.unreadable(ambiguous(entity, matching));
 		}
-		return resolve(matching.getFirst(), entity, scope);
+		return resolve(matching.getFirst(), entity, action, legacyBindings);
 	}
 
-	private static <T> ResolvedPolicies resolve(PolicyCarrier<T> carrier, Object entity, PolicyScope scope) {
-		return carrier.resolve(carrier.carriedType().cast(entity), scope);
+	private static <T> ResolvedPolicies resolve(PolicyCarrier<T> carrier, Object entity, PolicyAction action,
+			boolean legacyBindings) {
+		return carrier.resolve(carrier.carriedType().cast(entity), action, legacyBindings);
 	}
 
 	/** {@code entity}'s id if it can decide the entity, else why not; never throws. */
@@ -244,7 +253,7 @@ public class PolicyCarriers {
 	private static <T> View view(PolicyCarrier<T> carrier, Object entity) {
 		T typed = carrier.carriedType().cast(entity);
 		Walked<CarriedPolicy> carried = walk(carrier, () -> carrier.carriedPolicies(typed),
-				ScopedPolicyResolution.NO_CARRIED_POLICIES);
+				PolicyResolution.NO_CARRIED_POLICIES);
 		Walked<ComposedReference> composed = walk(carrier, () -> carrier.composedOf(typed), NO_COMPOSITION);
 		List<UnreadablePolicy> unreadable = new ArrayList<>();
 		Stream.of(carried.failure(), composed.failure()).filter(Objects::nonNull).forEach(unreadable::add);
@@ -270,7 +279,7 @@ public class PolicyCarriers {
 			List<R> values = walk.get();
 			return values == null ? new Walked<>(List.of(), failure(carrier, nullReason)) : new Walked<>(values, null);
 		} catch (RuntimeException e) {
-			return new Walked<>(List.of(), failure(carrier, ScopedPolicyResolution.CARRIER_FAILED + e));
+			return new Walked<>(List.of(), failure(carrier, PolicyResolution.CARRIER_FAILED + e));
 		}
 	}
 
@@ -295,8 +304,8 @@ public class PolicyCarriers {
 	}
 
 	/**
-	 * One entity's raw policies at every scope, the ones that failed before any could be read, and its direct
-	 * composition. {@code carried} may hold nulls, which scoped resolution reports as unreadable.
+	 * One entity's raw policies for every action, the ones that failed before any could be read, and its direct
+	 * composition. {@code carried} may hold nulls, which {@code PolicyResolution} reports as unreadable.
 	 */
 	record View(List<CarriedPolicy> carried, List<UnreadablePolicy> unreadable, List<ComposedReference> composedOf) {
 

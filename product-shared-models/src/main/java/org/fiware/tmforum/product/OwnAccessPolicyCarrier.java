@@ -1,6 +1,5 @@
 package org.fiware.tmforum.product;
 
-import io.github.wistefan.mapping.UnmappedProperty;
 import org.fiware.tmforum.accesspolicy.CarriedPolicy;
 import org.fiware.tmforum.accesspolicy.ComposedReference;
 import org.fiware.tmforum.accesspolicy.PolicyCarrier;
@@ -15,12 +14,12 @@ import java.util.Objects;
 import java.util.function.Function;
 
 /**
- * Governs an entity by the {@code accessPolicy} it carries as a top-level {@code @schemaLocation} extension. A
- * {@code contractPolicy} there is not read.
+ * Governs an entity by the {@code accessPolicy} it carries as a top-level {@code @schemaLocation} extension
+ * ({@code tmf-access-policy.json}).
  */
 abstract class OwnAccessPolicyCarrier<T extends EntityWithId> implements PolicyCarrier<T> {
 
-	private final ObjectMapper objectMapper;
+	protected final ObjectMapper objectMapper;
 
 	OwnAccessPolicyCarrier(ObjectMapper objectMapper) {
 		this.objectMapper = objectMapper;
@@ -38,16 +37,7 @@ abstract class OwnAccessPolicyCarrier<T extends EntityWithId> implements PolicyC
 
 	@Override
 	public List<CarriedPolicy> carriedPolicies(T entity) {
-		List<UnmappedProperty> properties = entity.getAdditionalProperties();
-		if (properties == null) {
-			return List.of();
-		}
-		return properties.stream()
-				.filter(Objects::nonNull)
-				.filter(property -> PolicyValues.ACCESS_POLICY.equals(property.getName()))
-				.map(property -> PolicyValues.carried(PolicyValues.ACCESS_POLICY,
-						property.getValue(), objectMapper))
-				.toList();
+		return PolicyValues.ownAccessPolicies(entity.getAdditionalProperties(), objectMapper);
 	}
 
 	/** {@code refs} as links to {@code type}; null lists and entries without id are skipped. */

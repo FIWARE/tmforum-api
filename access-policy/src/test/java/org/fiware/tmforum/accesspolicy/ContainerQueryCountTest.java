@@ -114,7 +114,7 @@ class ContainerQueryCountTest {
 		when(delegate.deleteDomainEntity(any())).thenReturn(Mono.empty());
 
 		DecisionCache decisionCache = mock(DecisionCache.class);
-		when(decisionCache.decide(any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> Mono.just(
+		when(decisionCache.decide(any(), any(), any(), any(), any())).thenAnswer(invocation -> Mono.just(
 				AccessDecision.policy(true, "verdict", invocation.getArgument(0))));
 		PolicyResourceViews views = mock(PolicyResourceViews.class);
 		when(views.find(any())).thenReturn(Optional.of(new IdView()));

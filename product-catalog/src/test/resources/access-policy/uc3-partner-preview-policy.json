@@ -12,7 +12,6 @@
   "permission": [
     {
       "action": "read",
-      "dspace:scope": "catalog",
       "constraint": {
         "leftOperand": "vc:role",
         "operator": "odrl:eq",

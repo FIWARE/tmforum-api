@@ -289,7 +289,6 @@ public class AccessPolicyCursorMemoIT extends AbstractApiIT implements TestPrope
 	/** A governed write under the open policy: B may read it wherever the backend lists it. */
 	private String createLateOffering() {
 		ObjectNode term = uc1Term();
-		term.remove(ProductOfferingPolicyCarrier.CONTRACT_POLICY);
 		((ObjectNode) term.get(ProductOfferingPolicyCarrier.ACCESS_POLICY)).put(POLICY_UID, OPEN_POLICY_UID);
 		String id = AccessPolicyTestSupport.createOffering(httpClient, jsonMapper, LATE_NAME,
 				request -> request.bearerAuth(TOKEN_A), offering -> {

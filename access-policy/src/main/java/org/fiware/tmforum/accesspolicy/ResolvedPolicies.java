@@ -7,11 +7,11 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 /**
- * The policies an entity carries at one scope, keyed by {@code odrl:uid} in carried order, plus the ones that could
- * not be read. Not empty while anything is unreadable, so such an entity is never served unchecked.
+ * The policies an entity carries at one action, keyed by {@link CanonicalJson#policyDigest} in carried order, plus the
+ * ones that could not be read. Not empty while anything is unreadable, so such an entity is never served unchecked.
  * {@code containerHeldOnly}: every policy came over a link a container holds, which the entity never agreed to.
  */
-public record ResolvedPolicies(Map<String, Map<String, Object>> policies, List<UnreadablePolicy> unreadable,
+public record ResolvedPolicies(Map<String, ResolvedPolicy> policies, List<UnreadablePolicy> unreadable,
 		boolean containerHeldOnly) {
 
 	public static final ResolvedPolicies NONE = new ResolvedPolicies(Map.of(), List.of());
@@ -21,7 +21,7 @@ public record ResolvedPolicies(Map<String, Map<String, Object>> policies, List<U
 		unreadable = List.copyOf(unreadable);
 	}
 
-	public ResolvedPolicies(Map<String, Map<String, Object>> policies, List<UnreadablePolicy> unreadable) {
+	public ResolvedPolicies(Map<String, ResolvedPolicy> policies, List<UnreadablePolicy> unreadable) {
 		this(policies, unreadable, false);
 	}
 
@@ -37,6 +37,11 @@ public record ResolvedPolicies(Map<String, Map<String, Object>> policies, List<U
 
 	ResolvedPolicies asContainerHeldOnly() {
 		return new ResolvedPolicies(policies, unreadable, true);
+	}
+
+	/** The policies' labels in carried order. */
+	public List<String> labels() {
+		return policies.values().stream().map(ResolvedPolicy::label).toList();
 	}
 
 	public boolean isEmpty() {

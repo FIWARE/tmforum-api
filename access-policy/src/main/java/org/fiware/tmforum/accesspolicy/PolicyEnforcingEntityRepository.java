@@ -31,7 +31,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * Has the PDP decide every {@code get} of a governed entity in a request, at scope {@code catalog}, over its own and its
+ * Has the PDP decide every {@code get} of a governed entity in a request, at action {@code read}, over its own and its
  * composed entities' policies, which {@link PolicyResolver} reads from the adapter; a denial is an empty
  * {@code Mono}, so the controller answers the same {@code 404} as for a genuine miss, and {@code mode: observe} logs it
  * instead. Lists of a governed type are refilled in {@code enforce}, so offset and limit index the permitted items,
@@ -44,7 +44,6 @@ import java.util.function.Supplier;
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
 public class PolicyEnforcingEntityRepository implements EntityRepository {
 
-	static final String ACTION_READ = PolicyDecider.ACTION_READ;
 	private static final String ANONYMOUS_IDENTITY = "anonymous";
 	// keeps an anonymous address apart from an identity of the same text in the slot map
 	private static final String ANONYMOUS_SLOT_PREFIX = "anonymous@";
@@ -153,14 +152,14 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 	}
 
 	/**
-	 * Publishes the {@code catalog} record of {@code decision}, building nothing while the audit is off. Returns whether
+	 * Publishes the {@code read} record of {@code decision}, building nothing while the audit is off. Returns whether
 	 * it published, so the caller's observe line is decided by the same read of {@code audit.enabled}.
 	 */
 	boolean audit(HttpRequest<?> request, AccessDecision decision, String type, URI id, Subject subject) {
 		if (!auditPublisher.isEnabled()) {
 			return false;
 		}
-		auditPublisher.publish(AccessAuditRecord.decision(decision, PolicyScope.CATALOG, type, id, subject, request));
+		auditPublisher.publish(AccessAuditRecord.decision(decision, PolicyAction.READ, type, id, subject, request));
 		return true;
 	}
 
@@ -186,17 +185,17 @@ public class PolicyEnforcingEntityRepository implements EntityRepository {
 
 	/** The entity's single outcome: the default, an unrenderable entity, or the first denial, else the last permit. */
 	Mono<AccessDecision> decide(Object entity, String type, URI id, Subject subject) {
-		return decideOn(policyResolver.resolve(entity, id, PolicyScope.CATALOG), entity, type, id, subject);
+		return decideOn(policyResolver.resolve(entity, id, PolicyAction.READ), entity, type, id, subject);
 	}
 
 	// a listed entity may lack a relationship list a get returns, so its composition is read from storage as well
 	private Mono<AccessDecision> decideListed(Object entity, String type, URI id, Subject subject) {
-		return decideOn(policyResolver.resolveListed(entity, id, PolicyScope.CATALOG), entity, type, id, subject);
+		return decideOn(policyResolver.resolveListed(entity, id, PolicyAction.READ), entity, type, id, subject);
 	}
 
 	private Mono<AccessDecision> decideOn(Mono<ResolvedPolicies> policies, Object entity, String type, URI id,
 			Subject subject) {
-		return decider.decideOn(policies, PolicyScope.CATALOG, ACTION_READ,
+		return decider.decideOn(policies, PolicyAction.READ,
 				() -> new ValidationRequest.Resource(type, id.toString(), renderer.render(entity)), subject);
 	}
 

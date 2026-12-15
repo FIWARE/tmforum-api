@@ -61,7 +61,7 @@ public class AccessPolicyCatalogIT extends AbstractApiIT implements TestProperty
 	private static final String PREVIEW_POLICY_UID = "https://mp-operation.org/policy/catalog/partner-preview/access";
 	private static final String OUTSIDER_POLICY_UID = "https://mp-operation.org/policy/catalog/outsider-only/access";
 	private static final String ENTITY_SCHEMA_LOCATION =
-			"http://localhost:3000/schemas/entity-access-policy-schema.json";
+			"http://localhost:3000/schemas/tmf-access-policy.json";
 	private static final String SCHEMA_LOCATION = "@schemaLocation";
 	private static final String ODRL_UID = "odrl:uid";
 	private static final String PARTNER_IDENTITY = "did:web:partner.example.org";

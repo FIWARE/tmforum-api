@@ -4,7 +4,7 @@ import io.github.wistefan.mapping.UnmappedProperty;
 import io.micronaut.context.ApplicationContext;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.PolicyCarriers;
-import org.fiware.tmforum.accesspolicy.PolicyScope;
+import org.fiware.tmforum.accesspolicy.PolicyAction;
 import org.fiware.tmforum.accesspolicy.ResolvedPolicies;
 import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import org.fiware.tmforum.common.domain.EntityWithId;
@@ -88,8 +88,8 @@ class PolicyCarriersStartupTest {
 		PolicyCarriers carriers = context.getBean(PolicyCarriers.class);
 
 		assertTrue(carriers.isGoverned(type), type.getSimpleName() + " must be governed.");
-		ResolvedPolicies resolved = carriers.resolve(entity, PolicyScope.CATALOG);
-		assertEquals(List.of(POLICY_UID), List.copyOf(resolved.policies().keySet()));
+		ResolvedPolicies resolved = carriers.resolve(entity, PolicyAction.READ, true);
+		assertEquals(List.of(POLICY_UID), resolved.labels());
 		assertEquals(List.of(), resolved.unreadable());
 	}
 

@@ -136,6 +136,7 @@
                                 <include>org/fiware/tmforum/accesspolicy/StubPolicyDecisionPoint$*.class</include>
                                 <include>org/fiware/tmforum/accesspolicy/AccessPolicyTestEnvironment.class</include>
                                 <include>access-policy/uc1-product-offering-term.json</include>
+                                <include>access-policy/dspace-scope-policy.json</include>
                             </includes>
                         </configuration>
                     </execution>

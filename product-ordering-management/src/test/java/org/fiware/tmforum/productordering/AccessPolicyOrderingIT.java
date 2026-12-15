@@ -1,5 +1,9 @@
 package org.fiware.tmforum.productordering;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.github.wistefan.mapping.UnmappedProperty;
 import io.micronaut.cache.CacheManager;
 import io.micronaut.context.annotation.Property;
@@ -12,26 +16,37 @@ import io.micronaut.http.client.exceptions.HttpClientResponseException;
 import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import io.micronaut.test.support.TestPropertyProvider;
 import jakarta.inject.Inject;
+import org.fiware.tmforum.accesspolicy.AccessAuditReason;
 import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.AccessPolicyTestEnvironment;
 import org.fiware.tmforum.accesspolicy.DecisionCache;
+import org.fiware.tmforum.accesspolicy.LoggingAccessAuditSink;
 import org.fiware.tmforum.accesspolicy.StubPolicyDecisionPoint;
+import org.fiware.tmforum.common.accesspolicy.PolicyValues;
 import org.fiware.tmforum.common.test.AbstractApiIT;
 import org.fiware.tmforum.common.test.FirstMatchConfigContextBuilder;
+import org.fiware.tmforum.common.test.StorageTags;
 import org.fiware.tmforum.common.test.TestEntityCleaner;
+import org.fiware.tmforum.product.Category;
+import org.fiware.tmforum.product.CategoryRef;
 import org.fiware.tmforum.product.ProductOffering;
 import org.fiware.tmforum.product.ProductOfferingPolicyCarrier;
+import org.fiware.tmforum.product.ProductOfferingRef;
 import org.fiware.tmforum.product.ProductOfferingTerm;
+import org.fiware.tmforum.productcatalog.domain.Catalog;
 import org.fiware.tmforum.productordering.domain.ProductOrder;
 import org.fiware.tmforum.storage.EntityRepository;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -41,11 +56,16 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.URI;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -55,10 +75,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * AP-16 on {@code POST /productOrder}: every referenced offering's contract policy is decided at
- * {@code contract.negotiation} against the order being created; a denial answers 403 and writes nothing. Reference
- * validation reads the offering through the {@code catalog} gate first, so one the caller may not read answers 400
- * like an unknown id and its contract policy is never asked. The offering renders for the PDP through the views of
+ * AP-16 on {@code POST /productOrder}: every referenced offering's top-level access policy is decided at action
+ * {@code use} against the order being created; a denial answers 403 and writes nothing. Reference validation reads the
+ * offering through the {@code read} gate first, so one the caller may not read answers 400 like an unknown id and its
+ * policy is never asked at {@code use}. The offering renders for the PDP through the views of
  * product-shared-models, since this module has none of its own.
  */
 @MicronautTest(packages = {"org.fiware.tmforum.productordering"}, contextBuilder = FirstMatchConfigContextBuilder.class)
@@ -76,11 +96,36 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	private static final String UC1_TERM_FIXTURE = "/access-policy/uc1-product-offering-term.json";
 	private static final String ACCESS_POLICY_UID = "https://mp-operation.org/policy/offering/k8s-eu/access";
 	private static final String CONTRACT_POLICY_UID = "https://mp-operation.org/policy/offering/k8s-eu/contract";
+	private static final String FIXTURE_CONTRACT_POLICY = "contractPolicy";
+	private static final String ACCESS_POLICY_SCHEMA_LOCATION = "http://localhost:3000/schemas/tmf-access-policy.json";
+	// admits both accessPolicy and contractPolicy on a term
+	private static final String TERM_SCHEMA_LOCATION =
+			"http://localhost:3000/schemas/product-offering-term-policy-schema.json";
+	private static final String IGNORED_POLICY_UID = "urn:policy:ap-24:ignored-contract-policy";
+	private static final String CONTAINER_POLICY_UID = "urn:policy:ap-24:container";
+	private static final String DSPACE_POLICY_UID = "urn:policy:ap-24:dspace-scope-pass-through";
+	private static final String DSPACE_POLICY_FIXTURE = "/access-policy/dspace-scope-policy.json";
+	/** Not an object, so the category's policy is unreadable. */
+	private static final String NOT_A_POLICY = "not a policy";
+	/** One category more than the 8 composition levels the resolver walks. */
+	private static final int TOO_DEEP_CHAIN = 9;
+	private static final String CONTAINER_NAME = "AP-24 container";
+	private static final String PERMISSION = "permission";
+	private static final String PROHIBITION = "prohibition";
+	private static final int AUDITED_ACTIONS = 2;
+	private static final Duration AUDIT_TIMEOUT = Duration.ofSeconds(10);
+	private static final Duration AUDIT_POLL_INTERVAL = Duration.ofMillis(50);
 	private static final String ODRL_UID = "odrl:uid";
+	private static final String CONSTRAINT = "constraint";
+	private static final String LEFT_OPERAND = "leftOperand";
+	private static final String OPERATOR = "operator";
+	private static final String RIGHT_OPERAND = "rightOperand";
+	private static final String EQ = "eq";
+	private static final String OWNER_OPERAND = "tmf:relatedParty";
 	private static final String IDENTITY = "did:web:a.example.org";
 	private static final String TOKEN = AccessPolicyTestEnvironment.token(IDENTITY);
 	private static final String STUB_DENY_REASON = "stub: denied by the IT";
-	private static final String CONTRACT_NEGOTIATION_SCOPE = "contract.negotiation";
+	private static final String READ_ACTION = "read";
 	private static final String USE_ACTION = "use";
 	private static final int PDP_FAILURE_STATUS = 500;
 	private static final int ONE_CATALOG_DECISION = 1;
@@ -126,6 +171,8 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	private EntityRepository entityRepository;
 	@Inject
 	private TestEntityCleaner testEntityCleaner;
+	@Inject
+	private AccessPolicyProperties properties;
 
 	public AccessPolicyOrderingIT() {
 		super(null, null, null);
@@ -156,7 +203,11 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 
 	@AfterEach
 	public void deleteOfferings() {
-		testEntityCleaner.deleteAll(ProductOffering.TYPE_PRODUCT_OFFERING);
+		properties.setLegacyBindings(AccessPolicyProperties.DEFAULT_LEGACY_BINDINGS);
+		properties.getPdp().setMatchesAction(true);
+		properties.getAudit().setEnabled(false);
+		testEntityCleaner.deleteAll(String.join(",", ProductOffering.TYPE_PRODUCT_OFFERING, Category.TYPE_CATEGORY,
+				Catalog.TYPE_CATALOG));
 	}
 
 	static Stream<Arguments> verdicts() {
@@ -172,7 +223,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	public void decidesTheContractPolicyAgainstTheOrder(boolean catalogPermits, boolean contractPermits,
 			HttpStatus expected) {
 		rule(ACCESS_POLICY_UID, catalogPermits);
-		rule(CONTRACT_POLICY_UID, contractPermits);
+		contractRule(contractPermits);
 		String offeringId = createOffering();
 		int ordersBefore = orderCount();
 
@@ -188,7 +239,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		}
 		Map<String, Object> request = contractRequest();
 		Map<String, Object> payload = map(map(request.get(JSON_INPUT)).get(PAYLOAD));
-		assertEquals(CONTRACT_NEGOTIATION_SCOPE, payload.get(SCOPE));
+		assertFalse(payload.containsKey(SCOPE), "No request scope is configured, so none may be sent.");
 		assertEquals(USE_ACTION, payload.get(ACTION));
 		Map<String, Object> resource = map(payload.get(RESOURCE));
 		assertEquals(ProductOrder.TYPE_PRODUCT_ORDER, resource.get(TYPE));
@@ -206,7 +257,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	@Test
 	public void deniesAnOfferingOfANestedItem() {
 		rule(ACCESS_POLICY_UID, true);
-		rule(CONTRACT_POLICY_UID, false);
+		contractRule(false);
 		String offeringId = createOffering();
 		int ordersBefore = orderCount();
 		ObjectNode nested = item(NESTED_ITEM_ID);
@@ -221,7 +272,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	@Test
 	public void deniesAnOfferingNamedInlineOnTheProduct() {
 		rule(ACCESS_POLICY_UID, true);
-		rule(CONTRACT_POLICY_UID, false);
+		contractRule(false);
 		String offeringId = createOffering();
 		int ordersBefore = orderCount();
 		ObjectNode item = item(ITEM_ID);
@@ -230,7 +281,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		order.putArray(PRODUCT_ORDER_ITEM).add(item);
 
 		assertDeniedWithoutWrite(postOrder(order), offeringId, ordersBefore);
-		assertEquals(1, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY),
+		assertEquals(1, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY, USE_ACTION),
 				"The inline offering's contract policy must be decided.");
 	}
 
@@ -239,7 +290,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	public void decidesOnlyTheOfferingsAPatchAdds(boolean addsOffering, boolean catalogPermits,
 			boolean contractPermits, HttpStatus expected) {
 		rule(ACCESS_POLICY_UID, true);
-		rule(CONTRACT_POLICY_UID, true);
+		contractRule(true);
 		// the resent offering carries no access policy, so only the added one can be hidden at catalog and the 400
 		// names it alone
 		String offeringId = createOffering(false);
@@ -249,7 +300,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		String addedOfferingId = addsOffering ? createOffering() : offeringId;
 		resetDecisions();
 		rule(ACCESS_POLICY_UID, catalogPermits);
-		rule(CONTRACT_POLICY_UID, contractPermits);
+		contractRule(contractPermits);
 		Function<String, HttpResponse<String>> sendPatch = added -> exchange(HttpRequest.PATCH(
 				PRODUCT_ORDER_PATH + "/" + orderId, patchAdding(offeringId, added).toString()).bearerAuth(TOKEN));
 
@@ -265,7 +316,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 			assertTrue(itemIds(body(stored)).contains(ADDED_ITEM_ID), "A permitted patch must be written.");
 		}
 		if (!addsOffering) {
-			assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY),
+			assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY, USE_ACTION),
 					"An offering already on the order must not be decided again.");
 			return;
 		}
@@ -303,17 +354,17 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	static Stream<Arguments> pdpFailures() {
 		return Stream.of(
 				// the contract check answers 503 without a verdict
-				Arguments.of(CONTRACT_POLICY_UID, HttpStatus.SERVICE_UNAVAILABLE),
+				Arguments.of(CONTRACT_POLICY_UID, USE_ACTION, HttpStatus.SERVICE_UNAVAILABLE),
 				// a failing catalog decision hides the offering, which then answers like an unknown id
-				Arguments.of(ACCESS_POLICY_UID, HttpStatus.BAD_REQUEST));
+				Arguments.of(ACCESS_POLICY_UID, READ_ACTION, HttpStatus.BAD_REQUEST));
 	}
 
-	@ParameterizedTest(name = "PDP fails on {0} -> {1}")
+	@ParameterizedTest(name = "PDP fails on {0} at {1} -> {2}")
 	@MethodSource("pdpFailures")
-	public void answersWhenThePdpFails(String failingPolicyUid, HttpStatus expected) {
+	public void answersWhenThePdpFails(String failingPolicyUid, String failingAction, HttpStatus expected) {
 		rule(ACCESS_POLICY_UID, true);
-		rule(CONTRACT_POLICY_UID, true);
-		pdp().failWith(failingPolicyUid, PDP_FAILURE_STATUS);
+		contractRule(true);
+		pdp().failWith(failingPolicyUid, failingAction, PDP_FAILURE_STATUS);
 		String offeringId = createOffering();
 		int ordersBefore = orderCount();
 
@@ -337,7 +388,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	public void anExternalHrefSkipsNoCheck(boolean catalogPermits, boolean contractPermits, boolean catalogFails,
 			HttpStatus expected) {
 		rule(ACCESS_POLICY_UID, catalogPermits);
-		rule(CONTRACT_POLICY_UID, contractPermits);
+		contractRule(contractPermits);
 		if (catalogFails) {
 			pdp().failWith(ACCESS_POLICY_UID, PDP_FAILURE_STATUS);
 		}
@@ -356,6 +407,289 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 			assertDeniedWithoutWrite(response, offeringId, ordersBefore);
 		} else if (!catalogFails) {
 			assertAnsweredLikeAnUnknownOffering(response, offeringId, id -> postOrder(orderUnderExternalHref(id)));
+		}
+	}
+
+	/** UC-2 as one top-level policy: both subjects see the offering, only the member may order it. */
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(Member.class)
+	public void onePolicyLetsEveryoneSeeButOnlyMembersOrder(Member member) {
+		pdp().permit(CONTRACT_POLICY_UID, member.identity, READ_ACTION);
+		if (member.mayUse) {
+			pdp().permit(CONTRACT_POLICY_UID, member.identity, USE_ACTION);
+		} else {
+			pdp().deny(CONTRACT_POLICY_UID, member.identity, USE_ACTION, STUB_DENY_REASON);
+		}
+		String offeringId = storeOffering(offering -> withTopLevelPolicy(offering, contractPolicy()));
+		int ordersBefore = orderCount();
+
+		HttpResponse<String> response = postOrder(orderReferencing(offeringId), member.token);
+
+		assertEquals(member.orderStatus, response.getStatus(), response.body());
+		assertEquals(1, pdp().requestCount(CONTRACT_POLICY_UID, member.identity, READ_ACTION),
+				"The offering must be read through its policy at read.");
+		assertEquals(ordersBefore + (member.mayUse ? 1 : 0), orderCount());
+	}
+
+	/** A term's contractPolicy is no binding any more, so even a denying one is never sent. */
+	@Test
+	public void aTermContractPolicyDecidesNothing() {
+		contractRule(true);
+		pdp().deny(IGNORED_POLICY_UID, IDENTITY, STUB_DENY_REASON);
+		ObjectNode denying = denying(contractPolicy(), IGNORED_POLICY_UID);
+		String offeringId = storeOffering(offering -> {
+			offering.setProductOfferingTerm(List.of(term(FIXTURE_CONTRACT_POLICY, denying)));
+			return withTopLevelPolicy(offering, contractPolicy());
+		});
+
+		HttpResponse<String> response = postOrder(orderReferencing(offeringId));
+
+		assertEquals(HttpStatus.CREATED, response.getStatus(), response.body());
+		assertEquals(0, pdp().requestCount(IGNORED_POLICY_UID, IDENTITY), "A contractPolicy must never reach the PDP.");
+	}
+
+	static Stream<Arguments> legacyBindings() {
+		return Stream.of(
+				Arguments.of(true, true, HttpStatus.CREATED),
+				Arguments.of(true, false, HttpStatus.BAD_REQUEST),
+				Arguments.of(false, true, HttpStatus.CREATED),
+				Arguments.of(false, false, HttpStatus.CREATED));
+	}
+
+	/** A term's accessPolicy is a visibility policy: it hides at read and never decides use; switched off, nothing. */
+	@ParameterizedTest(name = "legacy-bindings: {0}, legacy read permits: {1} -> {2}")
+	@MethodSource("legacyBindings")
+	public void aLegacyTermPolicyGovernsReadsButNotOrders(boolean legacyBindings, boolean legacyReadPermits,
+			HttpStatus expected) {
+		contractRule(true);
+		if (legacyReadPermits) {
+			pdp().permit(ACCESS_POLICY_UID, IDENTITY, READ_ACTION);
+		} else {
+			pdp().deny(ACCESS_POLICY_UID, IDENTITY, READ_ACTION, STUB_DENY_REASON);
+		}
+		pdp().deny(ACCESS_POLICY_UID, IDENTITY, USE_ACTION, STUB_DENY_REASON);
+		String offeringId = createOffering();
+		properties.setLegacyBindings(legacyBindings);
+
+		HttpResponse<String> response = postOrder(orderReferencing(offeringId));
+
+		assertEquals(expected, response.getStatus(), response.body());
+		assertEquals(0, pdp().requestCount(ACCESS_POLICY_UID, IDENTITY, USE_ACTION),
+				"A legacy binding must never decide use.");
+		assertEquals(legacyBindings, pdp().requestCount(ACCESS_POLICY_UID, IDENTITY, READ_ACTION) > 0,
+				"A legacy binding is read at read only while legacy-bindings is on.");
+	}
+
+	/**
+	 * {@code dspace:scope} is plain ODRL content now: forwarded verbatim at both actions, never unreadable. Not on
+	 * Scorpio, which compacts a single-element array - here the target's {@code refinement} - to an object while
+	 * storing, so the body read back differs from the request before the policy layer ever sees it. The same
+	 * compaction is pinned as a lossy outcome in {@code ProductOfferingPolicyRoundTripIT}.
+	 */
+	@Tag(StorageTags.NOT_ON_SCORPIO)
+	@Test
+	public void aDspaceScopeReachesThePdpUnchanged() throws Exception {
+		pdp().permit(DSPACE_POLICY_UID, IDENTITY);
+		ObjectNode policy = (ObjectNode) fixture(DSPACE_POLICY_FIXTURE);
+		String offeringId = storeOffering(offering -> withTopLevelPolicy(offering, policy));
+		properties.getAudit().setEnabled(true);
+
+		List<String> audited = auditLogged(offeringId, () -> {
+			HttpResponse<String> response = postOrder(orderReferencing(offeringId));
+			assertEquals(HttpStatus.CREATED, response.getStatus(), response.body());
+		});
+
+		for (String action : List.of(READ_ACTION, USE_ACTION)) {
+			List<JsonNode> sent = pdp().requests().stream()
+					.filter(request -> DSPACE_POLICY_UID.equals(map(request.get(POLICY)).get(ODRL_UID)))
+					.filter(request -> action.equals(StubPolicyDecisionPoint.action(request)))
+					.map(request -> (JsonNode) jsonMapper.valueToTree(request.get(POLICY)))
+					.toList();
+			assertFalse(sent.isEmpty(), "The policy must be decided at " + action);
+			sent.forEach(body -> assertEquals(policy, body, "The policy must reach the PDP unchanged at " + action));
+		}
+		assertTrue(audited.stream().noneMatch(line -> line.contains(AccessAuditReason.POLICY_UNREADABLE.name())),
+				"No decision may be audited as unreadable: " + audited);
+	}
+
+	static Stream<Arguments> resourceSideReadRules() {
+		return Stream.of(ResourceSideReadRule.values()).flatMap(rule -> Stream.of(
+				Arguments.of(rule, false, HttpStatus.FORBIDDEN),
+				Arguments.of(rule, true, HttpStatus.CREATED)));
+	}
+
+	/**
+	 * With {@code pdp.matches-action: false}, a {@code read} rule that may constrain the resource refuses the order
+	 * fail-closed: at use the resource is the caller-written order, which a PDP ignoring action would check. The stub
+	 * PDP answers each action from its own rules only, so the default {@code true} lets the order through.
+	 */
+	@ParameterizedTest(name = "{0}, matches-action: {1} -> {2}")
+	@MethodSource("resourceSideReadRules")
+	public void aResourceSideReadRuleRefusesTheOrderOnlyUnderAPdpIgnoringAction(ResourceSideReadRule rule,
+			boolean matchesAction, HttpStatus expected) {
+		pdp().permit(DSPACE_POLICY_UID, IDENTITY);
+		String offeringId = storeOffering(offering -> withTopLevelPolicy(offering, rule.policy()));
+		properties.getPdp().setMatchesAction(matchesAction);
+		int ordersBefore = orderCount();
+
+		HttpResponse<String> response = postOrder(orderReferencing(offeringId));
+
+		assertEquals(expected, response.getStatus(), response.body());
+		assertEquals(ordersBefore + (matchesAction ? 1 : 0), orderCount(),
+				"Only an order the use check lets through may be written.");
+	}
+
+	/** A read rule the use check may see as resource-side; both bodies carry an unconstrained use permission. */
+	enum ResourceSideReadRule {
+		DSPACE_SCOPE_TARGET_REFINEMENT,
+		UC7_OWNER_CLAUSE;
+
+		ObjectNode policy() {
+			ObjectNode policy = ((ObjectNode) fixture(DSPACE_POLICY_FIXTURE)).deepCopy();
+			if (this == UC7_OWNER_CLAUSE) {
+				ObjectNode ownerClause = JsonNodeFactory.instance.objectNode();
+				ownerClause.put(LEFT_OPERAND, OWNER_OPERAND).put(OPERATOR, EQ).put(RIGHT_OPERAND, IDENTITY);
+				((ArrayNode) policy.get(PERMISSION)).set(0, JsonNodeFactory.instance.objectNode()
+						.put(ACTION, READ_ACTION).set(CONSTRAINT, ownerClause));
+			}
+			return policy;
+		}
+	}
+
+	static Stream<Arguments> containersWithoutAUsePermission() {
+		return Stream.of(ContainerPath.values())
+				.flatMap(path -> Stream.of(true, false).map(withUseRule -> Arguments.of(path, withUseRule)));
+	}
+
+	/**
+	 * A container is not asked at use, whichever link reaches it: its policy lets S read the offering and grants S no
+	 * use, yet the offering's own policy alone decides the order.
+	 */
+	@ParameterizedTest(name = "{0}, denying use rule: {1}")
+	@MethodSource("containersWithoutAUsePermission")
+	public void aContainerIsNotAskedAtUse(ContainerPath path, boolean withUseRule) {
+		contractRule(true);
+		pdp().permit(CONTAINER_POLICY_UID, IDENTITY, READ_ACTION)
+				.deny(CONTAINER_POLICY_UID, IDENTITY, USE_ACTION, STUB_DENY_REASON);
+		String offeringId = path.store(this, containerPolicy(withUseRule));
+		int ordersBefore = orderCount();
+
+		HttpResponse<String> response = postOrder(orderReferencing(offeringId));
+
+		assertEquals(HttpStatus.CREATED, response.getStatus(), response.body());
+		assertEquals(ordersBefore + 1, orderCount());
+		assertTrue(pdp().requestCount(CONTAINER_POLICY_UID, IDENTITY, READ_ACTION) > 0,
+				"The container must gate the read of the offering.");
+		assertEquals(0, pdp().requestCount(CONTAINER_POLICY_UID, IDENTITY, USE_ACTION),
+				"The container must not be asked at use.");
+	}
+
+	/** A container hiding the offering at read still refuses the order, through the read gate. */
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(ContainerPath.class)
+	public void aContainerHidingTheOfferingStillRefusesTheOrder(ContainerPath path) {
+		contractRule(true);
+		pdp().deny(CONTAINER_POLICY_UID, IDENTITY, READ_ACTION, STUB_DENY_REASON);
+		String offeringId = path.store(this, containerPolicy(false));
+		int ordersBefore = orderCount();
+
+		HttpResponse<String> response = postOrder(orderReferencing(offeringId));
+
+		assertAnsweredLikeAnUnknownOffering(response, offeringId, id -> postOrder(orderReferencing(id)));
+		assertEquals(ordersBefore, orderCount(), "An order for a hidden offering must not be written.");
+	}
+
+	/** Unreadable and too-deep categories fail closed at read and so refuse the order; a missing one restricts nothing. */
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(CategoryState.class)
+	public void aBrokenCategoryActsThroughTheReadGate(CategoryState state) {
+		contractRule(true);
+		String category = switch (state) {
+			case UNREADABLE -> storeCategory(unreadable -> unreadable.addAdditionalProperties(
+					PolicyValues.ACCESS_POLICY, NOT_A_POLICY));
+			case TOO_DEEP -> categoryChain(TOO_DEEP_CHAIN);
+			case MISSING -> new Category(UUID.randomUUID().toString()).getId().toString();
+		};
+		String offeringId = storeOffering(offering -> {
+			offering.setCategory(List.of(new CategoryRef(category)));
+			return withTopLevelPolicy(offering, contractPolicy());
+		});
+		int ordersBefore = orderCount();
+
+		HttpResponse<String> response = postOrder(orderReferencing(offeringId));
+
+		assertEquals(state.orderStatus, response.getStatus(), response.body());
+		assertEquals(ordersBefore + (state.orderStatus == HttpStatus.CREATED ? 1 : 0), orderCount());
+	}
+
+	/** The three links over which a container reaches an offering. */
+	enum ContainerPath {
+		/** A catalog listing a policy-less category that lists the offering. */
+		CATALOG {
+			@Override
+			String store(AccessPolicyOrderingIT it, ObjectNode policy) {
+				String offering = it.storeOffering(o -> it.withTopLevelPolicy(o, it.contractPolicy()));
+				String category = it.storeCategory(c -> c.setProductOffering(List.of(new ProductOfferingRef(offering))));
+				Catalog catalog = new Catalog(UUID.randomUUID().toString());
+				catalog.setName(CONTAINER_NAME);
+				catalog.setCategory(List.of(new CategoryRef(category)));
+				catalog.addAdditionalProperties(PolicyValues.ACCESS_POLICY, it.asMap(policy));
+				it.entityRepository.createDomainEntity(catalog).block();
+				return offering;
+			}
+		},
+		/** A category in the offering's own category list. */
+		CATEGORY {
+			@Override
+			String store(AccessPolicyOrderingIT it, ObjectNode policy) {
+				String category = it.storeCategory(c -> c.addAdditionalProperties(PolicyValues.ACCESS_POLICY,
+						it.asMap(policy)));
+				return it.storeOfferingIn(category);
+			}
+		},
+		/** The parent of a policy-less category in the offering's category list. */
+		PARENT_CATEGORY {
+			@Override
+			String store(AccessPolicyOrderingIT it, ObjectNode policy) {
+				String parent = it.storeCategory(c -> c.addAdditionalProperties(PolicyValues.ACCESS_POLICY,
+						it.asMap(policy)));
+				String child = it.storeCategory(c -> c.setParentId(new CategoryRef(parent)));
+				return it.storeOfferingIn(child);
+			}
+		};
+
+		/** Stores the offering and its container carrying {@code policy}; returns the offering's id. */
+		abstract String store(AccessPolicyOrderingIT it, ObjectNode policy);
+	}
+
+	/** A category the offering lists that resolution cannot use, and the order's answer. */
+	enum CategoryState {
+		UNREADABLE(HttpStatus.BAD_REQUEST),
+		TOO_DEEP(HttpStatus.BAD_REQUEST),
+		MISSING(HttpStatus.CREATED);
+
+		private final HttpStatus orderStatus;
+
+		CategoryState(HttpStatus orderStatus) {
+			this.orderStatus = orderStatus;
+		}
+	}
+
+	/** A subject of UC-2: every subject may read, only a member may use. */
+	enum Member {
+		MEMBER("did:web:member.example.org", true, HttpStatus.CREATED),
+		NON_MEMBER("did:web:non-member.example.org", false, HttpStatus.FORBIDDEN);
+
+		private final String identity;
+		private final String token;
+		private final boolean mayUse;
+		private final HttpStatus orderStatus;
+
+		Member(String identity, boolean mayUse, HttpStatus orderStatus) {
+			this.identity = identity;
+			this.token = AccessPolicyTestEnvironment.token(identity);
+			this.mayUse = mayUse;
+			this.orderStatus = orderStatus;
 		}
 	}
 
@@ -382,7 +716,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	private void assertAnsweredLikeAnUnknownOffering(HttpResponse<String> response, String hiddenOfferingId,
 			Function<String, HttpResponse<String>> send) {
 		assertEquals(HttpStatus.BAD_REQUEST, response.getStatus(), response.body());
-		assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY),
+		assertEquals(0, pdp().requestCount(CONTRACT_POLICY_UID, IDENTITY, USE_ACTION),
 				"The contract policy of a hidden offering must not be asked.");
 		String unknownOfferingId = new ProductOffering(UUID.randomUUID().toString()).getId().toString();
 		HttpResponse<String> unknown = send.apply(unknownOfferingId);
@@ -396,6 +730,16 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		return ORDER_ID.matcher(body).replaceAll(Matcher.quoteReplacement(ORDER_PLACEHOLDER));
 	}
 
+	/** UC-2: the top-level policy reads unconstrained, so only its {@code use} verdict varies. */
+	private void contractRule(boolean permits) {
+		pdp().permit(CONTRACT_POLICY_UID, IDENTITY, READ_ACTION);
+		if (permits) {
+			pdp().permit(CONTRACT_POLICY_UID, IDENTITY, USE_ACTION);
+		} else {
+			pdp().deny(CONTRACT_POLICY_UID, IDENTITY, USE_ACTION, STUB_DENY_REASON);
+		}
+	}
+
 	private void rule(String policyUid, boolean permits) {
 		if (permits) {
 			pdp().permit(policyUid, IDENTITY);
@@ -404,7 +748,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		}
 	}
 
-	/** Stores an offering carrying the UC-1 term, access and contract policy, through the repository. */
+	/** Stores an offering with the UC-1 access policy on its term and contract rules top-level, via the repository. */
 	private String createOffering() {
 		return createOffering(true);
 	}
@@ -417,11 +761,15 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		if (governedAtCatalog) {
 			policies.add(policyProperty(uc1Term, ProductOfferingPolicyCarrier.ACCESS_POLICY));
 		}
-		policies.add(policyProperty(uc1Term, ProductOfferingPolicyCarrier.CONTRACT_POLICY));
 		term.setAdditionalProperties(policies);
 		ProductOffering offering = new ProductOffering(UUID.randomUUID().toString());
 		offering.setName(OFFERING_NAME);
 		offering.setProductOfferingTerm(List.of(term));
+		// the fixture's term contractPolicy is no longer read, so its rules become the offering's own accessPolicy
+		offering.setAtSchemaLocation(URI.create(ACCESS_POLICY_SCHEMA_LOCATION));
+		offering.setAdditionalProperties(new ArrayList<>(List.of(new UnmappedProperty(
+				ProductOfferingPolicyCarrier.ACCESS_POLICY,
+				jsonMapper.convertValue(uc1Term.get(FIXTURE_CONTRACT_POLICY), Map.class)))));
 		entityRepository.createDomainEntity(offering).block();
 		return offering.getId().toString();
 	}
@@ -430,10 +778,129 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		return new UnmappedProperty(name, jsonMapper.convertValue(term.get(name), Map.class));
 	}
 
+	/** Stores an offering through the repository after {@code shape} filled it; returns its id. */
+	private String storeOffering(UnaryOperator<ProductOffering> shape) {
+		ProductOffering offering = new ProductOffering(UUID.randomUUID().toString());
+		offering.setName(OFFERING_NAME);
+		ProductOffering shaped = shape.apply(offering);
+		entityRepository.createDomainEntity(shaped).block();
+		return shaped.getId().toString();
+	}
+
+	/** An offering whose own policy is the UC-2 one, listed in {@code category}. */
+	private String storeOfferingIn(String category) {
+		return storeOffering(offering -> {
+			offering.setCategory(List.of(new CategoryRef(category)));
+			return withTopLevelPolicy(offering, contractPolicy());
+		});
+	}
+
+	private String storeCategory(Consumer<Category> shape) {
+		Category category = new Category(UUID.randomUUID().toString());
+		category.setName(CONTAINER_NAME);
+		shape.accept(category);
+		entityRepository.createDomainEntity(category).block();
+		return category.getId().toString();
+	}
+
+	/** A chain of {@code length} policy-less categories, each the parent of the next; returns its lowest one. */
+	private String categoryChain(int length) {
+		String parent = null;
+		for (int i = 0; i < length; i++) {
+			String above = parent;
+			parent = storeCategory(category -> {
+				if (above != null) {
+					category.setParentId(new CategoryRef(above));
+				}
+			});
+		}
+		return parent;
+	}
+
+	private ProductOffering withTopLevelPolicy(ProductOffering offering, ObjectNode policy) {
+		offering.setAtSchemaLocation(URI.create(ACCESS_POLICY_SCHEMA_LOCATION));
+		offering.setAdditionalProperties(new ArrayList<>(List.of(
+				new UnmappedProperty(ProductOfferingPolicyCarrier.ACCESS_POLICY, asMap(policy)))));
+		return offering;
+	}
+
+	private ProductOfferingTerm term(String binding, ObjectNode policy) {
+		ProductOfferingTerm term = new ProductOfferingTerm();
+		term.setName(OFFERING_NAME);
+		term.setAtSchemaLocation(URI.create(TERM_SCHEMA_LOCATION));
+		term.setAdditionalProperties(new ArrayList<>(List.of(new UnmappedProperty(binding, asMap(policy)))));
+		return term;
+	}
+
+	/** The UC-2 policy: read unconstrained, use constrained. */
+	private ObjectNode contractPolicy() {
+		return (ObjectNode) fixture().get(FIXTURE_CONTRACT_POLICY);
+	}
+
+	/** {@code policy} under {@code uid}, every permission turned into a prohibition. */
+	private static ObjectNode denying(ObjectNode policy, String uid) {
+		ObjectNode denying = policy.deepCopy().put(ODRL_UID, uid);
+		denying.set(PROHIBITION, denying.remove(PERMISSION));
+		return denying;
+	}
+
+	/** The UC-1 read rule under the container uid, with a constrained use permission if {@code withUseRule}. */
+	private static ObjectNode containerPolicy(boolean withUseRule) {
+		ObjectNode policy = ((ObjectNode) fixture().get(ProductOfferingPolicyCarrier.ACCESS_POLICY)).deepCopy();
+		policy.put(ODRL_UID, CONTAINER_POLICY_UID);
+		ArrayNode permissions = (ArrayNode) policy.get(PERMISSION);
+		if (withUseRule) {
+			permissions.add(((ObjectNode) permissions.get(0)).deepCopy().put(ACTION, USE_ACTION));
+		}
+		return policy;
+	}
+
+	private Map<String, Object> asMap(JsonNode node) {
+		return jsonMapper.convertValue(node, Map.class);
+	}
+
+	/**
+	 * The audit lines on {@code offeringId} logged while {@code call} runs, once its read and use records arrived (the
+	 * sink writes asynchronously).
+	 */
+	private static List<String> auditLogged(String offeringId, Runnable call) throws InterruptedException {
+		Logger logger = (Logger) LoggerFactory.getLogger(LoggingAccessAuditSink.LOGGER_NAME);
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		// the test application.yaml sets ROOT to WARN, which would drop the INFO lines before any appender sees them
+		Level configuredLevel = logger.getLevel();
+		logger.setLevel(Level.INFO);
+		logger.addAppender(appender);
+		try {
+			call.run();
+			Instant deadline = Instant.now().plus(AUDIT_TIMEOUT);
+			while (logged(appender, offeringId).size() < AUDITED_ACTIONS && Instant.now().isBefore(deadline)) {
+				Thread.sleep(AUDIT_POLL_INTERVAL.toMillis());
+			}
+		} finally {
+			logger.detachAppender(appender);
+			logger.setLevel(configuredLevel);
+		}
+		List<String> lines = logged(appender, offeringId);
+		assertTrue(lines.size() >= AUDITED_ACTIONS, "The read and the use decision must be audited: " + lines);
+		return lines;
+	}
+
+	private static List<String> logged(ListAppender<ILoggingEvent> appender, String offeringId) {
+		return List.copyOf(appender.list).stream()
+				.map(ILoggingEvent::getFormattedMessage)
+				.filter(line -> line.contains(offeringId))
+				.toList();
+	}
+
 	private static JsonNode fixture() {
-		try (InputStream fixture = AccessPolicyOrderingIT.class.getResourceAsStream(UC1_TERM_FIXTURE)) {
+		return fixture(UC1_TERM_FIXTURE);
+	}
+
+	private static JsonNode fixture(String path) {
+		try (InputStream fixture = AccessPolicyOrderingIT.class.getResourceAsStream(path)) {
 			if (fixture == null) {
-				throw new IllegalStateException("Missing fixture " + UC1_TERM_FIXTURE);
+				throw new IllegalStateException("Missing fixture " + path);
 			}
 			return new ObjectMapper().readTree(fixture);
 		} catch (IOException e) {
@@ -463,7 +930,11 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	}
 
 	private HttpResponse<String> postOrder(ObjectNode order) {
-		return exchange(HttpRequest.POST(PRODUCT_ORDER_PATH, order.toString()).bearerAuth(TOKEN));
+		return postOrder(order, TOKEN);
+	}
+
+	private HttpResponse<String> postOrder(ObjectNode order, String token) {
+		return exchange(HttpRequest.POST(PRODUCT_ORDER_PATH, order.toString()).bearerAuth(token));
 	}
 
 	private int orderCount() {
@@ -485,6 +956,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	private Map<String, Object> contractRequest() {
 		List<Map<String, Object>> requests = pdp().requests().stream()
 				.filter(request -> CONTRACT_POLICY_UID.equals(map(request.get(POLICY)).get(ODRL_UID)))
+				.filter(request -> USE_ACTION.equals(StubPolicyDecisionPoint.action(request)))
 				.toList();
 		assertEquals(1, requests.size(), "The contract policy must be decided exactly once.");
 		return requests.getFirst();

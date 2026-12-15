@@ -45,7 +45,7 @@ class AccessAuditRecordTest {
 	}
 
 	private static AccessAuditRecord.Decision catalogRecord(AccessDecision.Source source, Subject subject) {
-		return AccessAuditRecord.decision(decisionOf(source), PolicyScope.CATALOG, TYPE, ID, subject,
+		return AccessAuditRecord.decision(decisionOf(source), PolicyAction.READ, TYPE, ID, subject,
 				HttpRequest.GET(PATH + QUERY));
 	}
 
@@ -88,7 +88,7 @@ class AccessAuditRecordTest {
 		AccessAuditRecord.Decision record = catalogRecord(source, SUBJECT);
 		assertEquals(PATH, record.path(), "A filter may name what is probed for, so it is never audited.");
 		assertEquals("GET", record.method(), "The method should be recorded.");
-		assertEquals(PolicyScope.CATALOG.value(), record.scope(), "The scope should be recorded.");
+		assertEquals(PolicyAction.READ.value(), record.action(), "The action should be recorded.");
 		assertEquals(TYPE, record.resourceType(), "The type should be recorded.");
 		assertEquals(ID.toString(), record.resourceId(), "The id should be recorded.");
 		assertTrue(record.requestId() != null && !record.requestId().isBlank(), "A request always has an id.");
@@ -101,11 +101,11 @@ class AccessAuditRecordTest {
 	@EnumSource(AccessDecision.Source.class)
 	void writtenResourceOnContractRecords(AccessDecision.Source source) {
 		AccessAuditRecord.Decision record = AccessAuditRecord.decision(decisionOf(source),
-				PolicyScope.CONTRACT_NEGOTIATION, TYPE, ID, SUBJECT, null, WRITTEN_TYPE, WRITTEN_ID);
+				PolicyAction.USE, TYPE, ID, SUBJECT, null, WRITTEN_TYPE, WRITTEN_ID);
 		assertEquals(WRITTEN_TYPE, record.writtenType(), "The written type should be recorded.");
 		assertEquals(WRITTEN_ID.toString(), record.writtenId(), "The written id should be recorded.");
 		assertEquals(TYPE, record.resourceType(), "The resource stays the offering whose policy was evaluated.");
-		assertEquals(PolicyScope.CONTRACT_NEGOTIATION.value(), record.scope(), "The scope should be recorded.");
+		assertEquals(PolicyAction.USE.value(), record.action(), "The action should be recorded.");
 		if (source == AccessDecision.Source.ENTITY_UNRENDERABLE) {
 			assertTrue(record.detail().contains(WRITTEN_ID.toString()),
 					"An unrenderable contract decision is about the written resource.");
@@ -116,7 +116,7 @@ class AccessAuditRecordTest {
 	@Test
 	void noRequest() {
 		AccessAuditRecord.Decision record = AccessAuditRecord.decision(AccessDecision.defaultDecision(true),
-				PolicyScope.CATALOG, TYPE, null, SUBJECT, null);
+				PolicyAction.READ, TYPE, null, SUBJECT, null);
 		assertNull(record.method(), "No request, no method.");
 		assertNull(record.path(), "No request, no path.");
 		assertNull(record.requestId(), "No request, no request id.");
@@ -128,9 +128,9 @@ class AccessAuditRecordTest {
 	void recordsShareRequestId() {
 		HttpRequest<?> request = HttpRequest.GET(PATH);
 		AccessAuditRecord.Decision first = AccessAuditRecord.decision(AccessDecision.defaultDecision(true),
-				PolicyScope.CATALOG, TYPE, ID, SUBJECT, request);
+				PolicyAction.READ, TYPE, ID, SUBJECT, request);
 		AccessAuditRecord.Decision second = AccessAuditRecord.decision(AccessDecision.defaultDecision(false),
-				PolicyScope.CATALOG, TYPE, ID, SUBJECT, request);
+				PolicyAction.READ, TYPE, ID, SUBJECT, request);
 		assertEquals(first.requestId(), second.requestId(), "The request id must be resolved once per request.");
 	}
 }

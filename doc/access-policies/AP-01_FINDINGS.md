@@ -3,6 +3,14 @@
 Whether a policy survives the entity round-trip on each carrier and storage. The policy is not a field of
 the domain class: it survives only in `Entity.additionalProperties`, so a carrier reads it from there.
 
+> **Since [AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension)** every governed entity
+> carries one top-level `accessPolicy` under
+> [`tmf-access-policy.json`](../../extension-schemas/tmf-access-policy.json), which requires nothing, so the
+> `required` defect below is resolved for it. The term's `accessPolicy` and the `authorizationPolicy`
+> characteristic are legacy visibility bindings, and `contractPolicy` is no longer read. The top-level binding
+> round-trips byte-equal on every storage (`ProductOfferingPolicyRoundTripIT`,
+> `ServiceSpecificationPolicyRoundTripIT`). The finding below is kept as measured.
+
 **Verdict.** Every carrier **preserves** the policy on every storage (except the offering term on
 scorpio, see the correction below), at the API, on a store read
 through the storage port, on a list read through it (a listed item is decided on the listed object)
@@ -15,9 +23,8 @@ unchanged.
 **Correction (2026-12).** Re-running these ITs against Scorpio `java-5.0.3`, plain and with Redis, shows
 the offering term's policy coming back **lossy** at every level, although the original run saw it
 preserved: Scorpio compacts the single-element `permission` array to an object, on reads by id and list reads alike. The
-JSON-LD meaning is unchanged, and `ScopedPolicyResolution` still resolves it, because it accepts a rule as an
-object or as a list of objects. Any other consumer that reads the policy as plain JSON must accept both
-shapes. The observed shape is pinned in
+JSON-LD meaning is unchanged. Since AP-11 the PDP receives the body as stored, so the PDP, like any other
+consumer that reads the policy as plain JSON, must accept both shapes. The observed shape is pinned in
 `offering-term-with-schema-{accessPolicy,contractPolicy}-observed-scorpio.json`.
 
 **List reads.** A list read through the port (`findEntities`, plain and polymorphic) returns
@@ -153,7 +160,9 @@ Apart from that compaction, all of these round-trip unchanged on every run, incl
   ("no access policy") must then carry a permit-all `accessPolicy`, or the deployment must host a
   schema that does not require it. Because the known fields never reach the validator, a schema
   that lists a standard term field (`name`, `description`, …) under `required` rejects every term
-  that carries an extension key.
+  that carries an extension key. **Resolved by AP-11** for this project: the top-level `accessPolicy` points at
+  `tmf-access-policy.json`, which requires nothing, so a provider can write a policy, or none, on its own. The
+  term pair, and `contract-definition.json`'s `required`, concern only the connector now.
 * **Specifications:** nothing beyond the documented examples, as long as the container names match the
   type. The values need no schema.
 * **The term rejection does not name the key.** A term without `@schemaLocation` gets `400` with
