@@ -1,8 +1,6 @@
 package org.fiware.tmforum.common.repository;
 
 import io.github.wistefan.mapping.EntityVOMapper;
-import io.micronaut.cache.annotation.CacheInvalidate;
-import io.micronaut.cache.annotation.Cacheable;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
@@ -44,7 +42,12 @@ public class NgsiLdSubscriptionRepository implements SubscriptionRepository {
 		return subscriptionsApi.createSubscription(subscriptionVO, ngsiLDTenant).then();
 	}
 
-	@Cacheable(CommonConstants.SUBSCRIPTIONS_CACHE_NAME)
+	/**
+	 * Reads the subscription from the broker, uncached: a {@link SubscriptionVO} is written to a serializing cache
+	 * but can never be read back from one, because {@code PositionDefinitionVO} and {@code PositionArrayDefinitionVO}
+	 * of the NGSI-LD model have the same signature and Jackson cannot deduce between them. On Redis every cache hit
+	 * therefore failed the call - on the callback path, every notification after the first for a subscription.
+	 */
 	public Mono<SubscriptionVO> retrieveSubscriptionById(URI subscriptionId) {
 		return subscriptionsApi
 				.retrieveSubscriptionById(subscriptionId)
@@ -71,7 +74,6 @@ public class NgsiLdSubscriptionRepository implements SubscriptionRepository {
 	 * @param subscriptionId id of the ngsild-subscription to be deleted
 	 * @return an empty mono
 	 */
-	@CacheInvalidate(value = CommonConstants.SUBSCRIPTIONS_CACHE_NAME)
 	public Mono<Void> deleteDomainSubscription(URI subscriptionId) {
 		return subscriptionsApi.removeSubscription(subscriptionId)
 				.onErrorResume(t -> {
