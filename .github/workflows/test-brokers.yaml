@@ -19,10 +19,61 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # One job fills the maven repository, every job below restores it from the cache. Without it
+  # each of the ~100 jobs of this workflow resolves the whole tree from Maven Central at the same
+  # moment, and Central answers a share of them with 429 Too Many Requests or with a plain
+  # "absent" for an artifact that exists - either way the job dies before it compiles anything.
+  # Only this job writes the cache, so the matrices never save ~100 copies of it.
+  warm-deps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '25'
+          java-package: jdk
+
+      - name: Restore the maven repository
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          # keyed on every pom, so a version bump costs the changed artifact and nothing else:
+          # the restore-key falls back to the newest cache of an earlier commit
+          key: m2-${{ hashFiles('**/pom.xml') }}
+          restore-keys: m2-
+
+      # not -Pbuild-only: activating a profile switches off the activeByDefault integration-test
+      # profile, which is where the k3s plugin is bound, so the plugin would never be downloaded
+      # and every job needing it would go back to Central. -Dk3s.skip=true keeps it bound but idle.
+      - name: Resolve dependencies and plugins
+        run: |
+          .github/scripts/mvn-retry.sh -B -ntp install -DskipTests -DskipITs -Dk3s.skip=true
+
+      # every job builds the modules it needs itself, and a copy from an older commit would only
+      # get in the way
+      - name: Drop the project's own artifacts
+        run: rm -rf ~/.m2/repository/org/fiware
+
+      - name: Save the maven repository
+        if: steps.restore.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ hashFiles('**/pom.xml') }}
+
   it:
+    needs: [ "warm-deps" ]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      # GitHub runs about 20 jobs of a run at once anyway, so this binds only if more runners
+      # become available. Lower it to ~10 if a run still trips over Maven Central, at the price
+      # of more waves.
+      max-parallel: 15
       matrix:
         module: [ customer-bill-management, customer-management, document-management, party-catalog, party-role, product-catalog, product-inventory, product-ordering-management, resource-catalog, resource-function-activation, resource-inventory, service-catalog, service-inventory, quote, software-management ]
         # storage under test: an NGSI-LD broker or postgresql (no broker); failsafe skips the ITs tagged not-on-<broker>
@@ -36,22 +87,34 @@ jobs:
             cache: in-memory
 
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v2
+      - uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: '25'
           java-package: jdk
 
+      - name: Restore the maven repository
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ hashFiles('**/pom.xml') }}
+          restore-keys: m2-
+
       - name: Ensure br_netfilter is enabled.
         run: |
           sudo modprobe br_netfilter
 
+      # the jobs of a matrix all start within the same second; spreading whatever is left to
+      # fetch over a minute keeps a cache miss from turning into a burst
+      - name: Stagger the start
+        run: sleep $((RANDOM % 45))
+
       - name: Execute tests
         id: test
         run: |
-          mvn clean test integration-test verify --projects storage-api,access-policy,common,storage-postgresql,resource-shared-models,customer-shared-models,service-shared-models,product-shared-models,${{matrix.module}} -Dbroker=${{matrix.broker}} -Dcache=${{matrix.cache}}
+          .github/scripts/mvn-retry.sh -ntp clean test integration-test verify --projects storage-api,access-policy,common,storage-postgresql,resource-shared-models,customer-shared-models,service-shared-models,product-shared-models,${{matrix.module}} -Dbroker=${{matrix.broker}} -Dcache=${{matrix.cache}}
 
       - name: Archive coverage
         if: matrix.broker == 'scorpio' && matrix.cache == 'in-memory'
@@ -63,6 +126,7 @@ jobs:
 
   # the migration reads a broker and writes PostgreSQL, so there is no postgresql-only job
   migration-it:
+    needs: [ "warm-deps" ]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -71,13 +135,20 @@ jobs:
         cache: [ in-memory, redis ]
 
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v2
+      - uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: '25'
           java-package: jdk
+
+      - name: Restore the maven repository
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ hashFiles('**/pom.xml') }}
+          restore-keys: m2-
 
       - name: Ensure br_netfilter is enabled.
         run: |
@@ -85,13 +156,14 @@ jobs:
 
       - name: Build the migrator's dependencies
         run: |
-          mvn install --projects data-migrator/postgresql-migrator --also-make -DskipTests -DskipITs -Dk3s.skip=true
+          .github/scripts/mvn-retry.sh -ntp install --projects data-migrator/postgresql-migrator --also-make -DskipTests -DskipITs -Dk3s.skip=true
 
       - name: Execute tests
         run: |
-          mvn verify --projects data-migrator/postgresql-migrator -Dbroker=${{matrix.broker}} -Dcache=${{matrix.cache}}
+          .github/scripts/mvn-retry.sh -ntp verify --projects data-migrator/postgresql-migrator -Dbroker=${{matrix.broker}} -Dcache=${{matrix.cache}}
 
   unit:
+    needs: [ "warm-deps" ]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -103,24 +175,31 @@ jobs:
           - module: data-migrator/postgresql-migrator
             artifact: postgresql-migrator
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v2
+      - uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: '25'
           java-package: jdk
 
+      - name: Restore the maven repository
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ hashFiles('**/pom.xml') }}
+          restore-keys: m2-
+
       # it depends on all-in-one, which is not in the reactor below
       - name: Build the migrator's dependencies
         if: matrix.module == 'data-migrator/postgresql-migrator'
         run: |
-          mvn install --projects ${{matrix.module}} --also-make -DskipTests -DskipITs -Dk3s.skip=true
+          .github/scripts/mvn-retry.sh -ntp install --projects ${{matrix.module}} --also-make -DskipTests -DskipITs -Dk3s.skip=true
 
       - name: Execute tests
         id: test
         run: |
-          mvn clean test --projects storage-api,access-policy,common,storage-postgresql,resource-shared-models,customer-shared-models,service-shared-models,product-shared-models,${{matrix.module}}
+          .github/scripts/mvn-retry.sh -ntp clean test --projects storage-api,access-policy,common,storage-postgresql,resource-shared-models,customer-shared-models,service-shared-models,product-shared-models,${{matrix.module}}
 
       - name: Archive coverage
         uses: actions/upload-artifact@v4
@@ -133,13 +212,20 @@ jobs:
     needs: [ "it","unit" ]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v2
+      - uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: '25'
           java-package: jdk
+
+      - name: Restore the maven repository
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository
+          key: m2-${{ hashFiles('**/pom.xml') }}
+          restore-keys: m2-
 
       - name: Download all workflow run artifacts
         uses: actions/download-artifact@v4
@@ -150,4 +236,4 @@ jobs:
       - name: Merge and Submit report
         run: |
           ls -R jacoco-merge-dir
-          mvn jacoco:merge jacoco:report coveralls:report -Dcoveralls.token=${{ secrets.COVERALLS_TOKEN }} -Djacoco.mergeDir=jacoco-merge-dir -Preport-coveralls
+          .github/scripts/mvn-retry.sh -ntp jacoco:merge jacoco:report coveralls:report -Dcoveralls.token=${{ secrets.COVERALLS_TOKEN }} -Djacoco.mergeDir=jacoco-merge-dir -Preport-coveralls
