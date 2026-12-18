@@ -183,7 +183,7 @@ itself and, at `read`, everything inheriting from it (see the composition below 
 **2 — legacy bindings (deprecated, `read` only).** Two places read before AP-11 are still read as
 visibility policies, binding `PolicyBinding.LEGACY_VISIBILITY`: an `accessPolicy` on any
 `productOfferingTerm` of an offering (the term needs a `@schemaLocation` admitting it,
-[policy round-trip finding](./AP-01_FINDINGS.md#what-a-provider-must-write)), and the values of an
+[what a provider must write](./POLICY_ROUND_TRIP.md#what-a-provider-must-write)), and the values of an
 `authorizationPolicy` characteristic on a product or service specification. They are consulted at
 `read` only, never at `use`, and not at all with `access-policy.legacy-bindings: false`. The whole
 body counts, so a legacy body without a rule applying to `read` hides its entity under the PDP's

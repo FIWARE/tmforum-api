@@ -1,4 +1,4 @@
-# Finding: the policy round-trip
+# The policy round-trip
 
 Whether a policy survives the entity round-trip on each carrier and storage. The policy is not a field of
 the domain class: it survives only in `Entity.additionalProperties`, so a carrier reads it from there.
@@ -9,10 +9,11 @@ the domain class: it survives only in `Entity.additionalProperties`, so a carrie
 > `required` defect below is resolved for it. The term's `accessPolicy` and the `authorizationPolicy`
 > characteristic are legacy visibility bindings, and `contractPolicy` is no longer read. The top-level binding
 > round-trips byte-equal on every storage (`ProductOfferingPolicyRoundTripIT`,
-> `ServiceSpecificationPolicyRoundTripIT`). The finding below is kept as measured.
+> `ServiceSpecificationPolicyRoundTripIT`). What follows describes the legacy bindings, as they behave on each
+> storage.
 
-**Verdict.** Every carrier **preserves** the policy on every storage (except the offering term on
-scorpio, see the correction below), at the API, on a store read
+**Summary.** Every carrier **preserves** the policy on every storage (except the offering term on
+Scorpio, see below), at the API, on a store read
 through the storage port, on a list read through it (a listed item is decided on the listed object)
 and on an `entities`-cache hit (Redis included). The one condition is on the
 offering term: it must carry a `@schemaLocation` whose schema admits `accessPolicy`/`contractPolicy`.
@@ -20,9 +21,9 @@ Without one, the API rejects the term with `400`, so nothing is silently dropped
 dropped, and [AP-2](./DECISIONS.md#ap-2--read-the-policies-the-entities-already-carry) stands
 unchanged.
 
-**Correction (2026-12).** Re-running these ITs against Scorpio `java-5.0.3`, plain and with Redis, shows
-the offering term's policy coming back **lossy** at every level, although the original run saw it
-preserved: Scorpio compacts the single-element `permission` array to an object, on reads by id and list reads alike. The
+**The offering term is lossy on Scorpio.** Against Scorpio `java-5.0.3`, plain and with Redis, the term's
+policy comes back **lossy** at every level: Scorpio compacts the single-element `permission` array to an
+object, on reads by id and list reads alike. The
 JSON-LD meaning is unchanged. Since AP-11 the PDP receives the body as stored, so the PDP, like any other
 consumer that reads the policy as plain JSON, must accept both shapes. The observed shape is pinned in
 `offering-term-with-schema-{accessPolicy,contractPolicy}-observed-scorpio.json`.
@@ -31,13 +32,13 @@ consumer that reads the policy as plain JSON, must accept both shapes. The obser
 the same policy as a read by id, on every run, including Scorpio's lossy term. A list therefore decides a
 listed item on the listed object, with no re-read by id.
 
-| Carrier | Verdict |
+| Carrier | Outcome |
 |---|---|
-| `ProductOffering.productOfferingTerm[]`, `accessPolicy`/`contractPolicy` | preserved **with** a term `@schemaLocation` (lossy on scorpio, see the correction); rejected (`400`) without one |
+| `ProductOffering.productOfferingTerm[]`, `accessPolicy`/`contractPolicy` | preserved **with** a term `@schemaLocation` (lossy on Scorpio, see above); rejected (`400`) without one |
 | `ProductSpecification.productSpecCharacteristic[].productSpecCharacteristicValue[].value` | preserved everywhere |
 | `ServiceSpecification.specCharacteristic[].characteristicValueSpecification[].value` | preserved everywhere |
 
-## How it was measured
+## How this is verified
 
 * Tests:
   * [`ProductOfferingPolicyRoundTripIT`](../../product-catalog/src/test/java/org/fiware/tmforum/productcatalog/ProductOfferingPolicyRoundTripIT.java)
@@ -46,7 +47,7 @@ listed item on the listed object, with no re-read by id.
     covers the service specification.
   * Each case pins its outcome per run and level, so a change in behaviour fails the test.
 * Payloads are taken verbatim from [POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md):
-  * the UC-1 term as it read before this finding corrected it, without `@schemaLocation`
+  * the UC-1 term without a `@schemaLocation`
     ([`uc1-product-offering-term.json`](../../access-policy/src/test/resources/access-policy/uc1-product-offering-term.json)).
     `OFFERING_TERM_WITH_SCHEMA` adds the test schema to it;
   * the UC-6 service specification ([`uc6-service-specification.json`](../../service-catalog/src/test/resources/access-policy/uc6-service-specification.json));
@@ -101,8 +102,7 @@ The offering-term rows hold for `accessPolicy` and `contractPolicy` separately.
 What the payloads put at risk, and what survived:
 * `@context` as an array that mixes a URL and an object (UC-1), and as a bare object (UC-6).
 * `@id`, `@type` and `@value` keys.
-* Single-element arrays (`permission` in UC-1). Scorpio compacts them in the offering term (see the
-  correction).
+* Single-element arrays (`permission` in UC-1). Scorpio compacts them in the offering term (see above).
 * A single permission object that is not wrapped in an array (`odrl:permission` in UC-6). No backend
   wrapped it.
 * `did:web:` and `https://` strings.
@@ -147,8 +147,7 @@ Apart from that compaction, all of these round-trip unchanged on every run, incl
   already writes the term this way: the DSC's
   [DSP integration guide](https://github.com/FIWARE/data-space-connector/blob/main/doc/DSP_INTEGRATION.md#prepare-the-offering)
   points it at `contract-definition.json` (on the moving `init` branch; the examples now pin
-  commit [`ef67c0f`](https://github.com/wistefan/edc-dsc/blob/ef67c0f64b47e8097f3cb4dc806df5aba95ec089/schemas), which served the same file on 2026-11-25). Only the UC-1 example lacked it, and
-  [POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#an-entity-restricted-by-a-subject-attribute) is corrected.
+  commit [`ef67c0f`](https://github.com/wistefan/edc-dsc/blob/ef67c0f64b47e8097f3cb4dc806df5aba95ec089/schemas), which served the same file on 2026-11-25). [POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md#an-entity-restricted-by-a-subject-attribute) writes the term with one.
   The ITs use the minimal test schema `product-offering-term-policy-schema.json` from
   [`static-fileserver.yaml`](../../k3s/schema-provider/static-fileserver.yaml), which declares both
   keys as `{"type":"object"}` and nothing else.

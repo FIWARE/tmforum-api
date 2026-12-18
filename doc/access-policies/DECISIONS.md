@@ -91,7 +91,7 @@ reads. Add no new schema.
   may write a catalog or category has to be restricted in front of the API.
 * The policy is not a field of the domain class: `ProductOfferingTerm` has none, and the pair
   survives only in `Entity.additionalProperties`, read by a carrier.
-  The [round-trip finding](./AP-01_FINDINGS.md) confirmed that all
+  The [round-trip tests](./POLICY_ROUND_TRIP.md) show that all
   three carriers keep the policy on every storage (on Scorpio the offering term's single-element
   `permission` comes back compacted to an object, which the resolver still reads). The pair on the
   offering term is an extension, so the term has to name a `@schemaLocation` that admits it, or the
@@ -183,7 +183,7 @@ deployment; infrastructure callers exempted simply by not routing them through t
   has for free.
 * **It needs a second component** whose only job is to re-fetch, over HTTP and with privileged
   credentials, the policies the API had already read (from `Entity.additionalProperties`, not a typed
-  field, [finding](./AP-01_FINDINGS.md)).
+  field, [the policy round-trip](./POLICY_ROUND_TRIP.md)).
 * **Correctness depends on routing.** Callers not routed through the plugin are silently unenforced,
   and the guarantee is a deployment convention rather than a property of the code. The marketplace
   backend, which is the path most consumers use, calls the service directly.
@@ -542,7 +542,7 @@ contract policy on an offering term, an `authorizationPolicy` characteristic on 
 policy, its `contractPolicy` the EDC contract policy), while this project selected rules by `dspace:scope`, DSP
 vocabulary the TMF specs do not define. The DSC's `contract-definition.json` also requires both term keys, so a
 provider could not write only one
-([AP-01 finding](./AP-01_FINDINGS.md#what-a-provider-must-write)). Reading the rules out of a body meant this
+([what a provider must write](./POLICY_ROUND_TRIP.md#what-a-provider-must-write)). Reading the rules out of a body meant this
 project half-parsed ODRL (scope narrowing, uid keying, context and keyword checks), against AP-1. And the
 `contractPolicy` belongs to the connector: it governs a DSP negotiation, not a TMF order.
 

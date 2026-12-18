@@ -1,7 +1,7 @@
 # Use cases
 
 What the feature has to do, written so that each case can be read by someone deciding whether it
-solves their problem, and by someone deciding whether the implementation is finished.
+solves their problem, and by someone checking what the implementation covers.
 
 Each case names the integration test that proves it. Tests follow the project's conventions: an
 `*IT.java` extending `AbstractApiIT`, with a stub Policy Decision Point, parameterized where the

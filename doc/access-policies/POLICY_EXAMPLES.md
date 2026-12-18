@@ -1,5 +1,13 @@
 # Policy examples and vocabulary
 
+> **Status: these bodies are the target vocabulary, not what the reference PAP evaluates today.**
+> They use bare ODRL terms (`permission`, `action`, `constraint`) and the `vc:` / `tmf:` operands,
+> which the [ODRL-PAP](https://github.com/SEAMWARE/odrl-pap) resolves only against an HTTP request.
+> This project calls `/validate` with `jsonInput`, so such a body is rejected or denied. For the
+> form that does evaluate today, and what it can and cannot express, see
+> [README § What the PAP can evaluate today](./README.md#what-the-pap-can-evaluate-today). The
+> vocabulary table below marks with **new** every operand the PAP would still have to implement.
+
 Concrete ODRL for the use cases in [USE_CASES.md](./USE_CASES.md), plus the vocabulary the Policy
 Decision Point has to understand. None of this is implemented in this project — it is what a
 provider authors and what the PDP evaluates; this project resolves the policy from the entity and

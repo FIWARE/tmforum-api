@@ -1,82 +1,273 @@
 # Access policies on the TMForum APIs
 
-Design documentation for an **optional** filter in `tmforum-api` that decides, per entity, whether
-the calling subject may see or order it — from ODRL policies the entities already carry, with the
-decision delegated to an external Policy Decision Point.
+An **optional** filter in `tmforum-api` that decides, per entity, whether the calling subject may see
+or order it. The rule is an ODRL policy the entity itself carries; the decision is made by an
+external Policy Decision Point. This project resolves the policy from the entity, asks, and applies
+the answer — it evaluates nothing itself. With `access-policy.enabled` unset, none of its beans
+exist and the APIs behave exactly as they did before.
 
-> The code and its Javadoc, mapped by [access-policy/README.md](../../access-policy/README.md), are the
-> reference; [RELEASE_NOTES_ACCESS_POLICIES.md](../../release-notes/RELEASE_NOTES_ACCESS_POLICIES.md) is the
-> release note. This folder is the architecture, the decisions and the use cases behind it.
+- [What you can express](#what-you-can-express)
+- [What a caller sees](#what-a-caller-sees)
+- [A worked example](#a-worked-example)
+- [What the PAP can evaluate today](#what-the-pap-can-evaluate-today)
+- [Running it](#running-it)
+- [Upgrading to one plain access policy](#upgrading-to-one-plain-access-policy)
+- [How it works](#how-it-works)
 
-## Where this comes from
+## What you can express
 
-The requirement originates in the [FIWARE Data Space Connector](https://github.com/FIWARE/data-space-connector),
-which bundles this project with an identity stack (VCVerifier, Trusted Issuers List) and an ODRL
-Policy Administration Point. In that setting a provider publishes a `ProductOffering` and attaches
-two ODRL policies to it — an **access policy** (who may see it) and a **contract policy** (who may
-contract it). Today those policies are read by exactly one component, the EDC-based connector that
-serves the **Dataspace Protocol** catalog. A consumer that instead calls these TMForum APIs, or uses
-a marketplace UI built on them, sees and can order everything.
+Without this filter, every caller that reaches these APIs sees and can order the whole catalog.
+Visibility can be restricted in a gateway, but only per endpoint, never per offering — and a
+gateway that drops items from a page leaves the page counts and `Link` headers describing a
+collection the caller cannot see. The policies are usually already there: a provider in a FIWARE
+data space attaches ODRL to its offerings, but without this filter only the EDC-based connector
+serving the Dataspace Protocol catalog acts on them, so a consumer calling these APIs — or a
+marketplace UI built on them — reaches everything.
 
-Those policies sit in the entities this project serves (`ProductOffering.productOfferingTerm`), but in the
-connector's shape: two bodies, bound by where they are attached. This project reads one plain ODRL policy
-per entity instead, a top-level `accessPolicy` schema extension, and asks the PDP with the ODRL action
-`read` (visible) or `use` (orderable)
-([DECISIONS.md AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension)).
+With the feature on, a provider writes one ODRL policy on the entity and gets:
 
-A worked example of what a provider wants and cannot currently express: *"this offering is visible
-and orderable only to participants established in DE, AT or CH."*
+| What you want | What you write | Works today |
+|---|---|---|
+| An offering only the provider's named partners may see and order | one permission, action `json:use`, constraining `$.identity` ([example](#2-publish-the-offering-with-its-policy)) | yes |
+| An offering any authenticated caller may see but only partners may order | the same, with an `odrl:or` over `$.action` and `$.identity` ([example](#what-the-pap-can-evaluate-today)) | yes |
+| A private catalog for a named partner, covering everything listed in it | the same policy on the `Catalog`; the composition walk applies it to what it lists ([UC-3](./USE_CASES.md#uc-3--a-private-catalog-for-a-named-partner)) | yes |
+| A restriction that follows a shared service specification into every offering built on it | the same policy on the `ServiceSpecification` ([UC-6](./USE_CASES.md#uc-6--a-restriction-inherited-from-a-shared-service-specification)) | yes |
+| A decision on any field of the entity itself, such as its lifecycle status | a constraint on `json:payloadValue` with `$.resource.entity.…` | yes, at `read` |
+| An offering restricted to participants established in DE, AT or CH | a constraint on a credential claim ([proposed form](./POLICY_EXAMPLES.md#an-entity-restricted-by-a-subject-attribute)) | **not yet** — needs PAP vocabulary that does not exist ([below](#what-the-pap-can-evaluate-today)) |
+| The provider keeps reading its own restricted entity | a rule on `tmf:relatedParty` ([proposed form](./POLICY_EXAMPLES.md#the-owner-keeps-reading-its-own-entity)) | **not yet**, same reason; name the provider's DID in `$.identity` instead |
+| Nothing — the entity stays public | no policy; `default-decision` applies | yes |
 
-## Why it lands in this project
+Four properties are worth knowing before you design around it:
 
-The short version — the long one is [DECISIONS.md AP-3](./DECISIONS.md#ap-3--enforce-at-the-storage-port):
+* **The policy travels with the entity.** Nothing is registered at the PDP and there is no second
+  store to keep in sync. Writing the entity is writing the policy.
+* **One policy, one answer on every path.** Listing, reading by id, and naming the entity in a write
+  all reach the same decision, because it is made at the storage port rather than per endpoint.
+* **Pages stay full and counts stay honest.** A filtered list refills the page and recomputes
+  `X-Total-Count`, the `Link` relations and the `206` status over what the caller may see.
+* **The policy language is ODRL and the evaluator is yours.** This project never interprets a rule,
+  so what you can express is what your PDP understands, not what this project implements. That cuts
+  both ways: the reference PAP's vocabulary is narrower than ODRL's, and the third column above is
+  what it can decide today ([What the PAP can evaluate today](#what-the-pap-can-evaluate-today)).
 
-* **The policy is carried by the entity.** The component that just loaded the offering already holds
-  its policy. Anything outside has to fetch it again, over HTTP, with privileged credentials. It is
-  not a typed field: it survives in `Entity.additionalProperties` and needs a `@schemaLocation`
-  ([policy round-trip finding](./AP-01_FINDINGS.md), [hosting the schema](#hosting-the-schema)).
-* **Paging.** This project implements TMF630 pagination properly — `X-Result-Count`,
-  `X-Total-Count`, `Link` with `self`/`first`/`prev`/`next`/`last`, and `206 Partial Content`, all
-  derived from `PagedResult` in [`AbstractApiController#list`](../../common/src/main/java/org/fiware/tmforum/common/rest/AbstractApiController.java)
-  and [`PaginationFilter`](../../common/src/main/java/org/fiware/tmforum/common/filter/PaginationFilter.java).
-  A filter that removes items from a serialised response leaves every one of those describing a
-  collection the caller cannot see. Filtering at the storage port keeps them honest.
-* **Every caller arrives here.** Enforcement in a gateway covers the callers that happen to be
-  routed through it; enforcement in the API covers all of them.
+Governed today: `ProductOffering`, `ProductSpecification`, `ServiceSpecification`, `Catalog` and
+`Category`. Orders, quotes, agreements and inventory are not governed by an offering's policy — see
+[What it does not protect](../../access-policy/README.md#what-it-does-not-protect).
 
-## Contents
+## What a caller sees
 
-| Document | What it covers |
+| Situation | Answer |
 |---|---|
-| [ARCHITECTURE.md](./ARCHITECTURE.md) | The design against this codebase: the storage-port decorator, subject resolution, the PDP client, pagination, configuration |
-| [USE_CASES.md](./USE_CASES.md) | UC-1 … UC-12, with actors, preconditions, flow and acceptance criteria |
-| [POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md) | The ODRL a provider writes, and the vocabulary the PDP has to understand |
-| [DECISIONS.md](./DECISIONS.md) | The decisions behind the design, including the gateway-plugin alternative and why it was dropped |
-| [AP-01_FINDINGS.md](./AP-01_FINDINGS.md) | Whether a policy survives the entity round-trip on each carrier and storage, and the accessor paths to read it |
+| Read permitted | unchanged; identical to the feature being off |
+| `GET /{resource}/{id}`, read denied | `404`, body and headers indistinguishable from a genuine miss ([why not `403`](./DECISIONS.md#ap-5--a-denied-read-answers-404-a-denied-order-answers-403)) |
+| `GET /{resource}`, read denied | the entity is absent, and the page is still full: `limit=20` returns 20 visible entities while any remain |
+| The id is referenced in a `POST` or `PATCH` | `400`, the same answer as an unknown id, under any `href` ([AP-9](./DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)) |
+| `POST`/`PATCH` of a `ProductOrder` or `Quote`, `use` denied | `403` naming the offering and the denying policy; nothing is written |
+| A page that cannot be filled within `max-scan` | `400` |
+| Too many lists in flight (`max-concurrent-lists`) | `503` with `Retry-After` |
+| The PDP is unreachable and `fail-open` is `false` | a `get` answers `404`; a list and an order answer `503` with `Retry-After`; every write referencing a governed entity answers `400` until the PDP is back |
 
-## Reading order
+## A worked example
 
-[USE_CASES.md](./USE_CASES.md) for what it does. [ARCHITECTURE.md](./ARCHITECTURE.md) if you are going
-to change it. [DECISIONS.md](./DECISIONS.md) for why it is built this way.
+[UC-1](./USE_CASES.md#uc-1--an-entity-restricted-by-a-subject-attribute) in the shape the reference
+PAP evaluates today: *the provider publishes an offering that only its named partners may see and
+order.* Consumer A presents a token the API resolves to `did:web:a.example.org`, which the policy
+names; consumer B presents one for `did:web:b.example.org`, which it does not.
 
-## The shape of it, in one paragraph
+### 1. Turn it on
 
-A new optional module provides three things: an `HttpServerFilter` that resolves the calling subject
-from a bearer token, a decorator around the
-[`EntityReadRepository`](../../storage-api/src/main/java/org/fiware/tmforum/storage/EntityReadRepository.java)
-storage port that filters what the port returns, and a client for the Policy Decision Point. With
-`access-policy.enabled` unset, `@Requires` keeps every one of those beans out of the context and the
-APIs behave exactly as they did before. With the feature on, a `GET` of a restricted entity answers `404`, a
-list omits it and still returns a full page, with `X-Total-Count`, the `Link` relations and the `206` status
-describing only what the caller may see (see `access-policy.total-count` in
-[ARCHITECTURE.md § Configuration](./ARCHITECTURE.md#configuration)), and a `ProductOrder` or `Quote` referencing an
-offering whose policy does not permit the caller `use` is refused with `403` before anything is written. A
-product offering, product specification, catalog, category or service specification the caller may not see is
-treated as unknown wherever it is referenced, under any `href`: a `POST` or `PATCH` that references it answers
-the same `400` as an unknown id. While the PDP is unreachable (and `fail-open` is `false`), every such reference
-answers that `400` too, so writes referencing governed entities fail until the PDP is back.
+```yaml
+access-policy:
+  enabled: true
+  mode: observe                  # start here; see step 5
+  pdp:
+    url: http://odrl-pap:8080
+  jwt:
+    jwks-uri: https://verifier.example.org/.well-known/jwks
+    issuer: https://verifier.example.org
+    audience: tmforum-api
+```
 
-## Prerequisites outside this project
+The three caches the feature needs, and the broker's count header, are in
+[access-policy/README.md § Enabling it](../../access-policy/README.md#enabling-it); the boot fails
+without them.
+
+### 2. Publish the offering with its policy
+
+`accessPolicy` is a schema extension, so the entity must name a `@schemaLocation` whose schema
+admits it ([Hosting the schema](#hosting-the-schema)). Without one the write answers `400`.
+
+The policy below is the one the reference PAP evaluates today; [What the PAP can evaluate
+today](#what-the-pap-can-evaluate-today) explains each part and the traps around it.
+
+```bash
+curl -X POST http://tmforum-api:8080/tmf-api/productCatalogManagement/v4/productOffering \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $PROVIDER_TOKEN" \
+  -d '{
+    "name": "M&P K8S Cluster (partners only)",
+    "@schemaLocation": "https://schemas.example.org/tmf-access-policy.json",
+    "accessPolicy": {
+      "@context": {
+        "odrl": "http://www.w3.org/ns/odrl/2/",
+        "json": "https://odrl-pap.io/json#"
+      },
+      "@type": "odrl:Offer",
+      "odrl:uid": "https://mp-operation.org/policy/offering/k8s-partners",
+      "odrl:permission": {
+        "odrl:assignee": "json:any",
+        "odrl:target": {
+          "@type": "odrl:AssetCollection",
+          "odrl:source": "urn:tmf:any",
+          "odrl:refinement": {
+            "@type": "odrl:Constraint",
+            "json:payloadValue": "$.protocol",
+            "odrl:operator": {"@id": "odrl:eq"},
+            "odrl:rightOperand": "tmf"
+          }
+        },
+        "odrl:action": {"@id": "json:use"},
+        "odrl:constraint": {
+          "@type": "odrl:Constraint",
+          "json:subjectValue": "$.identity",
+          "odrl:operator": {"@id": "odrl:isAnyOf"},
+          "odrl:rightOperand": ["did:web:a.example.org", "did:web:c.example.org"]
+        }
+      }
+    }
+  }'
+```
+
+One permission with action `json:use` governs both decisions: `json:use` matches any
+`payload.action`, so the same constraint is applied when the API asks `read` and when it asks
+`use`. Do not add a second permission for `read` — permissions are **and**-ed, not or-ed
+([below](#what-the-pap-can-evaluate-today)).
+
+### 3. Consumer A, a named partner
+
+```bash
+curl -H "Authorization: Bearer $TOKEN_A" \
+  'http://tmforum-api:8080/tmf-api/productCatalogManagement/v4/productOffering?limit=20'
+# 200, the offering is in the page
+
+curl -X POST http://tmforum-api:8080/tmf-api/productOrderingManagement/v4/productOrder \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN_A" \
+  -d '{"productOrderItem": [{"id": "1", "action": "add",
+       "productOffering": {"id": "urn:ngsi-ld:product-offering:3f6...", "name": "M&P K8S Cluster (partners only)"}}]}'
+# 201, the order is created
+```
+
+### 4. Consumer B, who is not
+
+```bash
+curl -H "Authorization: Bearer $TOKEN_B" \
+  'http://tmforum-api:8080/tmf-api/productCatalogManagement/v4/productOffering?limit=20'
+# 200, 20 other offerings, X-Total-Count counting only what B may see
+
+curl -i -H "Authorization: Bearer $TOKEN_B" \
+  http://tmforum-api:8080/tmf-api/productCatalogManagement/v4/productOffering/urn:ngsi-ld:product-offering:3f6...
+# 404 - the same body as an id that was never created
+
+curl -i -X POST http://tmforum-api:8080/tmf-api/productOrderingManagement/v4/productOrder \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN_B" -d '<the body above>'
+# 403, naming the offering and https://mp-operation.org/policy/offering/k8s-partners; nothing persisted
+```
+
+### 5. Watch it before you enforce it
+
+`mode: observe` decides and logs but filters and refuses nothing. Every read `enforce` would have
+dropped produces one `INFO` line:
+
+```
+Observe mode admits a read enforce would drop: request GET, resource product-offering
+urn:ngsi-ld:product-offering:3f6..., subject did:web:b.example.org, source POLICY,
+policy https://mp-operation.org/policy/offering/k8s-partners, reason <the PDP's reason>
+```
+
+Read those lines for the callers that do not forward a user token — they appear as `anonymous` — give
+them tokens, write the policies that permit them, and only then switch to `enforce`. Do not size PDP
+load or `max-scan` from an observe run: a list in `observe` is decided only over the one page storage
+returns, with no refill and no count scan, so `enforce` asks the PDP considerably more often.
+
+## What the PAP can evaluate today
+
+The API always calls `/validate` with `jsonInput`, never `testRequest`, and the reference
+[ODRL-PAP](https://github.com/SEAMWARE/odrl-pap) picks its evaluation mode from exactly that. So a
+policy stored on a TMForum entity is evaluated in the PAP's **JSON mode**, and only the `json:`
+vocabulary applies to it. Everything below was checked against odrl-pap built from `main` with
+OPA 1.2.0, by replaying the request bodies this project sends.
+
+**What does not work, however standard it looks.** `odrl:read` and `odrl:use` as actions, and the
+`vc:`, `ovc:`, `tmf:`, `ngsi-ld:` and `http:` left operands, all read an HTTP request —
+`odrl:read` is literally `request.method == "GET"`. The API sends no HTTP request to the PAP, so
+every one of them is undefined and the policy denies. A policy written with them is not merely
+ineffective: `/validate` answers `404` with *"The permission does not contain an assignee"* or a
+similar mapping error, because the bare ODRL keywords are not the prefixed ones the mapper looks
+for.
+
+**The parts a permission must have.** The policy needs `@type` (`odrl:Offer`, `odrl:Agreement`,
+`odrl:Set` or `odrl:Policy`) and `odrl:uid` (or `@id`); the permission needs a target, an assignee
+and an action. A missing one is a mapping error, not a denial.
+
+| Part | What works in JSON mode |
+|---|---|
+| Action | `json:use` matches any `payload.action`, so one permission covers `read` and `use`. `json:read` matches only `read`, which is how you make an entity visible but never orderable. |
+| Assignee | `"odrl:assignee": "json:any"`. A DID written there instead maps to an HTTP-only check and never matches — bind the identity in a constraint. |
+| Target | Only `odrl:AssetCollection` with an `odrl:refinement`. A plain id compares against the HTTP path, and `json:target` reads a `payload.target` the API does not send. The refinement on `$.protocol` above is the idiom for "whatever entity carries this policy", which is the right target anyway: the policy travels with the entity. |
+| Constraints | `json:payloadValue` with a path into the payload (`$.action`, `$.protocol`, `$.resource.type`, `$.resource.id`, `$.resource.entity.…`) and `json:subjectValue` with a path into the subject (`$.identity`). Operators `eq`, `neq`, `isAnyOf`/`anyOf`, `isNoneOf`, `isPartOf`, `hasPart`, `gt`, `gteq`, `lt`, `lteq`, `regex`; logical `odrl:and`, `odrl:or`, `odrl:xone`. |
+
+**Three traps, each one confirmed by a denied request.**
+
+* **Permissions are and-ed, not or-ed.** Every permission of a policy becomes one more line in a
+  single rego rule. Two permissions mean both must hold, so a `read` permission next to a `use`
+  permission can never be satisfied. Write one permission.
+* **At `use` the resource is the order, not the offering.** The contract check sends the
+  `ProductOrder` or `Quote` being written as `resource`, with the offering's policy. A target or
+  constraint pinning `$.resource.type` to `product-offering` therefore denies every order of that
+  offering — it is visible and permanently unorderable. Constrain `$.protocol`, or accept all of
+  `product-offering`, `product-order` and `quote`.
+* **An undefined operand denies the whole rule, even inside an `odrl:or`.** Rego has no null: a
+  path that does not resolve makes the enclosing expression undefined, and an undefined branch
+  takes the whole `or` with it. An anonymous caller carries no `$.identity`, so a policy mentioning
+  `$.identity` anywhere denies it — including on the branch that was meant to let everyone read.
+
+**Visible to any authenticated caller, orderable only by partners.** The `or` admits the read
+before the identity is examined, which is why this is one permission and not two:
+
+```json
+"odrl:action": {"@id": "json:use"},
+"odrl:constraint": {
+  "@type": "odrl:LogicalConstraint",
+  "odrl:or": { "@list": [
+    { "@type": "odrl:Constraint", "json:payloadValue": "$.action",
+      "odrl:operator": {"@id": "odrl:eq"}, "odrl:rightOperand": "read" },
+    { "@type": "odrl:Constraint", "json:subjectValue": "$.identity",
+      "odrl:operator": {"@id": "odrl:isAnyOf"},
+      "odrl:rightOperand": ["did:web:a.example.org", "did:web:c.example.org"] }
+  ]}
+}
+```
+
+Per the third trap, "any authenticated caller" is exact: an anonymous caller is denied here too.
+For an entity that really should be public, write no policy at all and let `default-decision` carry
+it.
+
+**The richer vocabulary in [POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md) is a proposal.**
+`vc:country`, `tmf:relatedParty`, `tmf:resource` and `odrl:spatial` are marked *new* in its
+vocabulary table: they describe what a PAP would have to implement for this project, not what the
+reference PAP does today. Until it does, a constraint on a credential claim is not available, and
+subject binding goes through `$.identity` — the DID the API resolved from the validated token.
+
+## Running it
+
+### Configuration
+
+Every key, its default and its effect is the table in
+[access-policy/README.md § Configuration reference](../../access-policy/README.md#configuration-reference).
+The ones that shape a deployment most: `mode`, `default-decision`, `fail-open`, `total-count`,
+`max-scan` and the `max-concurrent-lists*` bounds.
+
+### What your deployment must provide
 
 * A **Policy Decision Point** that evaluates ODRL. The reference implementation is the
   [ODRL-PAP](https://github.com/SEAMWARE/odrl-pap) and its `/validate` endpoint; the project depends
@@ -108,7 +299,12 @@ answers that `400` too, so writes referencing governed entities fail until the P
   front of the API. See
   [ARCHITECTURE.md § How inherited policies are found](./ARCHITECTURE.md#how-inherited-policies-are-found).
 
-## Hosting the schema
+What the feature deliberately leaves to the deployment — unauthenticated callers, notifications,
+reads outside an HTTP request — is listed in
+[access-policy/README.md § What it does not protect](../../access-policy/README.md#what-it-does-not-protect).
+Read it before enabling.
+
+### Hosting the schema
 
 A policy is a schema extension: an entity carrying `accessPolicy` must name a `@schemaLocation` whose schema
 admits it, or the write answers `400`. The project ships
@@ -126,7 +322,11 @@ An entity that needs another extension as well names its own schema, which must 
 
 ## Upgrading to one plain access policy
 
-The release that brings [AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension) changes
+Only for deployments whose entities already carry the FIWARE Data Space Connector's policy bindings —
+a term's `accessPolicy` and `contractPolicy`, or an `authorizationPolicy` characteristic. A new
+deployment can skip this section.
+
+A release carrying [AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension) changes
 what a stored policy means from the deploy on, before any data is migrated: every body is sent to the PDP whole,
 a term's `contractPolicy` is no longer read, and a top-level `accessPolicy` on an offering or specification
 governs `read` and `use`. The migrator's dry run names every entity affected. The procedure, with
@@ -212,7 +412,69 @@ service), not rules about who may see or order the specification. Two consequenc
   does, `--apply --remove-legacy` also needs a write freeze on product and service specifications while it runs,
   because it rewrites their characteristic list whole.
 
-The runbook ([RUNBOOK_POSTGRESQL.md § 10](../../data-migrator/RUNBOOK_POSTGRESQL.md#10-access-policies-ap-24-any-deployment))
+The runbook ([RUNBOOK_POSTGRESQL.md § 10](../../data-migrator/RUNBOOK_POSTGRESQL.md#10-access-policies-one-plain-accesspolicy-per-entity-any-deployment))
 summarises the dry-run and apply steps for any deployment; the order of deploy, `--apply` and
 `legacy-bindings` is the one above.
 
+## How it works
+
+### The shape of it, in one paragraph
+
+An optional module provides three things: an `HttpServerFilter` that resolves the calling subject
+from a bearer token, a decorator around the
+[`EntityReadRepository`](../../storage-api/src/main/java/org/fiware/tmforum/storage/EntityReadRepository.java)
+storage port that filters what the port returns, and a client for the Policy Decision Point. A `get`
+of a restricted entity returns empty from the decorator, so the controller answers `404` like a
+genuine miss; a list refills the page within `max-scan` and recomputes `X-Total-Count`, the `Link`
+relations and the `206` status over what the caller may see (see `access-policy.total-count` in
+[ARCHITECTURE.md § Configuration](./ARCHITECTURE.md#configuration)); a `ProductOrder` or `Quote`
+referencing an offering whose policy does not permit `use` is refused with `403` before anything is
+written; and a governed entity the caller may not see is treated as unknown wherever it is
+referenced, under any `href`, so a `POST` or `PATCH` naming it answers the same `400` as an unknown
+id. The class-by-class map is in
+[access-policy/README.md § How a request is decided](../../access-policy/README.md#how-a-request-is-decided).
+
+### Why the decision is made here, at the storage port
+
+The long version is [DECISIONS.md AP-3](./DECISIONS.md#ap-3--enforce-at-the-storage-port) and
+[AP-3a](./DECISIONS.md#ap-3a--rejected-enforce-in-a-gateway-plugin); in short:
+
+* **The policy is carried by the entity.** The component that just loaded the offering already holds
+  its policy. Anything outside has to fetch it again, over HTTP, with privileged credentials.
+* **Pagination.** This project implements TMF630 pagination properly — `X-Result-Count`,
+  `X-Total-Count`, `Link` with `self`/`first`/`prev`/`next`/`last`, and `206 Partial Content`. A
+  filter that removes items from a serialised response leaves every one of those describing a
+  collection the caller cannot see. Filtering at the port keeps them honest.
+* **Every caller arrives here.** Enforcement in a gateway covers the callers routed through it;
+  enforcement at the port covers all of them, including references resolved during a write.
+
+### Where it fits
+
+The reference deployment is the [FIWARE Data Space Connector](https://github.com/FIWARE/data-space-connector),
+which bundles this project with an identity stack (VCVerifier, Trusted Issuers List) and an ODRL
+Policy Administration Point. A provider there publishes a `ProductOffering` and attaches ODRL to it;
+the EDC-based connector reads those bindings for the Dataspace Protocol catalog, and this filter
+makes the TMForum APIs answer consistently with them. Nothing in the module depends on that stack:
+any issuer publishing a JWKS, and any PDP honouring
+[the PDP contract](./ARCHITECTURE.md#the-pdp-contract), will do.
+
+This project reads one plain ODRL policy per entity — a top-level `accessPolicy` schema extension —
+and asks the PDP with the ODRL action `read` (visible) or `use` (orderable)
+([AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension)). The connector's own
+bindings have a different shape, so authoring one policy that satisfies both is covered in
+[POLICY_EXAMPLES.md § Authoring](./POLICY_EXAMPLES.md#authoring-for-this-project-and-the-connector).
+
+### Further reading
+
+| Document | What it covers |
+|---|---|
+| [access-policy/README.md](../../access-policy/README.md) | The module: enabling it, the full configuration reference, the classes, what it does not protect |
+| [ARCHITECTURE.md](./ARCHITECTURE.md) | The design against this codebase: the storage-port decorator, subject resolution, the PDP contract, pagination, caching, failure modes, audit |
+| [USE_CASES.md](./USE_CASES.md) | UC-1 … UC-12, with actors, preconditions, flow, acceptance criteria and the IT that proves each |
+| [POLICY_EXAMPLES.md](./POLICY_EXAMPLES.md) | The ODRL a provider writes, and the vocabulary the PDP has to understand |
+| [DECISIONS.md](./DECISIONS.md) | The decisions behind the design, including the gateway-plugin alternative and why it was dropped |
+| [POLICY_ROUND_TRIP.md](./POLICY_ROUND_TRIP.md) | Whether a policy survives the entity round-trip on each carrier and storage, and the accessor paths to read it |
+| [RELEASE_NOTES_ACCESS_POLICIES.md](../../release-notes/RELEASE_NOTES_ACCESS_POLICIES.md) | The release note |
+
+The code and its Javadoc are the reference; this folder is the architecture, the decisions and the
+use cases behind it.
