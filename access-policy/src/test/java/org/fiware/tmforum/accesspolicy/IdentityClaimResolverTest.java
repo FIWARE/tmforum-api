@@ -32,8 +32,13 @@ class IdentityClaimResolverTest {
 						Optional.of(ISSUER)),
 				Arguments.of("issuer as {id}", vp(Map.of("id", ISSUER, "name", "Issuer")), VC_ISSUER_PATH,
 						Optional.of(ISSUER)),
-				Arguments.of("dotted top-level name wins", Map.of(VC_ISSUER_PATH, ISSUER, "verifiableCredential",
-						List.of(Map.of("issuer", "did:other"))), VC_ISSUER_PATH, Optional.of(ISSUER)),
+				// an issuer that lets a caller set a claim named like the dotted path would otherwise let that caller
+				// name its own identity
+				Arguments.of("a claim named like the dotted path is ignored", Map.of(VC_ISSUER_PATH, "did:injected",
+						"verifiableCredential", List.of(Map.of("issuer", ISSUER))), VC_ISSUER_PATH,
+						Optional.of(ISSUER)),
+				Arguments.of("only a claim named like the dotted path", Map.of(VC_ISSUER_PATH, "did:injected"),
+						VC_ISSUER_PATH, Optional.empty()),
 				Arguments.of("missing segment", Map.of("verifiableCredential", List.of(Map.of("holder", ISSUER))),
 						VC_ISSUER_PATH, Optional.empty()),
 				Arguments.of("missing top-level claim", Map.of(), "sub", Optional.empty()),

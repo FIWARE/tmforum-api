@@ -18,11 +18,13 @@ final class IdentityClaimResolver {
 	}
 
 	/**
-	 * Resolves {@code path}, preferring a top-level claim of exactly that name over a walk of its {@code .}-separated
-	 * segments. Empty unless the value is a non-blank string or an object with a non-blank string {@code id}.
+	 * Resolves {@code path}: a path without a separator is a top-level claim of that name, one with separators is
+	 * walked segment by segment. A claim literally named like the dotted path is never read, because an issuer that
+	 * lets a caller set custom claims would otherwise let that caller name its own identity. Empty unless the value
+	 * is a non-blank string or an object with a non-blank string {@code id}.
 	 */
 	static Optional<String> resolve(Map<String, Object> claims, String path) {
-		if (claims.containsKey(path)) {
+		if (!PATH_SEPARATOR.matcher(path).find()) {
 			return identifier(claims.get(path));
 		}
 		Object current = claims;
