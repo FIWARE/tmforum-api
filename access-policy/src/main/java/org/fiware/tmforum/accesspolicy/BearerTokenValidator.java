@@ -140,6 +140,8 @@ public class BearerTokenValidator {
 		if (!jwt.getIssuer().equals(claims.getIssuer())) {
 			throw new TokenRejectedException(TokenRejection.WRONG_ISSUER);
 		}
+		// AccessPolicyConfigurationGuard requires an audience while the feature is enabled, so a null one is reachable
+		// only from a test that builds the validator directly
 		if (jwt.getAudience() != null && !claims.getAudience().contains(jwt.getAudience())) {
 			throw new TokenRejectedException(TokenRejection.WRONG_AUDIENCE);
 		}

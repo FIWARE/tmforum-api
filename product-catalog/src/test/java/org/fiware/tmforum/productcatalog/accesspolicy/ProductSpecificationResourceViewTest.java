@@ -51,6 +51,7 @@ class ProductSpecificationResourceViewTest {
 				AccessPolicyProperties.ENABLED_PROPERTY, "true",
 				AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", UNUSED_URL + "/jwks",
 				AccessPolicyProperties.PREFIX + ".jwt.issuer", UNUSED_URL,
+				AccessPolicyProperties.PREFIX + ".jwt.audience", "tmforum-api",
 				AccessPolicyProperties.PREFIX + ".pdp.url", UNUSED_URL)).start();
 	}
 

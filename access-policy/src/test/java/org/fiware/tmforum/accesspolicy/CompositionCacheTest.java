@@ -254,6 +254,7 @@ class CompositionCacheTest {
 				AccessPolicyProperties.ENABLED_PROPERTY, "true",
 				AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", "https://keycloak.example.org/certs",
 				AccessPolicyProperties.PREFIX + ".jwt.issuer", TestTokens.ISSUER,
+				AccessPolicyProperties.PREFIX + ".jwt.audience", TestTokens.AUDIENCE,
 				AccessPolicyProperties.PREFIX + ".pdp.url", "http://localhost:1"));
 		configuration.put("micronaut.caches." + DecisionCache.CACHE_NAME + ".maximum-size", TestCaches.MAXIMUM_SIZE);
 		configuration.put("micronaut.caches." + CursorMemo.CACHE_NAME + ".maximum-size", TestCaches.MAXIMUM_SIZE);

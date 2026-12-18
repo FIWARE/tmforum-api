@@ -38,7 +38,7 @@ public class PolicyEnforcingReferenceReadRepositoryContractIT
 
 	private static final String PACKAGE = "org.fiware.tmforum.productcatalog";
 	// only syntactically checked: the subject is set on the request, so no token is ever validated
-	private static final String JWKS_URI = "http://jwks.contract-it.example.org/jwks";
+	private static final String JWKS_URI = "https://jwks.contract-it.example.org/jwks";
 	private static final String ISSUER = "https://issuer.contract-it.example.org";
 	private static final String IDENTITY = "did:web:reference-contract-it.example.org";
 	private static final String TOKEN = "reference-contract-it-token";
@@ -59,6 +59,7 @@ public class PolicyEnforcingReferenceReadRepositoryContractIT
 						AccessPolicyProperties.ENABLED_PROPERTY, "true",
 						AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", JWKS_URI,
 						AccessPolicyProperties.PREFIX + ".jwt.issuer", ISSUER,
+						AccessPolicyProperties.PREFIX + ".jwt.audience", "tmforum-api",
 						AccessPolicyProperties.PREFIX + ".pdp.url", pdp.url()))
 				.start();
 	}

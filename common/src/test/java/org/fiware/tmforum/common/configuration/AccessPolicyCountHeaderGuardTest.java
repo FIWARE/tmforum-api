@@ -39,8 +39,9 @@ class AccessPolicyCountHeaderGuardTest {
 			entry("micronaut.caches." + CompositionCache.CACHE_NAME + ".maximum-size", CACHE_SIZE),
 			entry("micronaut.caches." + CursorMemo.CACHE_NAME + ".maximum-size", CACHE_SIZE),
 			entry(AccessPolicyProperties.ENABLED_PROPERTY, "true"),
-			entry(AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", "http://jwks.example.org/jwks"),
+			entry(AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", "https://jwks.example.org/jwks"),
 			entry(AccessPolicyProperties.PREFIX + ".jwt.issuer", "did:web:issuer.example"),
+			entry(AccessPolicyProperties.PREFIX + ".jwt.audience", "tmforum-api"),
 			entry(AccessPolicyProperties.PREFIX + ".pdp.url", "http://odrl-pap.example.org:8080"));
 
 	@DisplayName("A missing or blank count header is refused, a set one accepted.")

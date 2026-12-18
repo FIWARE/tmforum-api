@@ -272,7 +272,8 @@ public class AccessPolicyProperties {
 		private String issuer;
 
 		/**
-		 * Expected {@code aud} of the token, unchecked when unset.
+		 * Expected {@code aud} of the token. Required while the feature is enabled: without it any token the issuer
+		 * minted for another relying party would be accepted here.
 		 */
 		private String audience;
 

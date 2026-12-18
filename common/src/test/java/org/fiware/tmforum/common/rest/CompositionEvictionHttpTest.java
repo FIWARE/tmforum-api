@@ -48,8 +48,9 @@ class CompositionEvictionHttpTest {
 			entry("micronaut.caches." + CompositionCache.CACHE_NAME + ".maximum-size", CACHE_SIZE),
 			entry("micronaut.caches." + CursorMemo.CACHE_NAME + ".maximum-size", CACHE_SIZE),
 			entry(AccessPolicyProperties.ENABLED_PROPERTY, "true"),
-			entry(AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", "http://jwks.example.org/jwks"),
+			entry(AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", "https://jwks.example.org/jwks"),
 			entry(AccessPolicyProperties.PREFIX + ".jwt.issuer", "did:web:issuer.example"),
+			entry(AccessPolicyProperties.PREFIX + ".jwt.audience", "tmforum-api"),
 			entry(AccessPolicyProperties.PREFIX + ".pdp.url", "http://odrl-pap.example.org:8080"));
 	private static final CompositionNode STALE = new CompositionNode(List.of(), List.of(), List.of());
 	private static final CompositionNode FRESH = new CompositionNode(List.of(), List.of(), List.of());

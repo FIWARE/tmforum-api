@@ -25,7 +25,7 @@ public class AccessPolicyWiringIT {
 
 	private static final String PACKAGE = "org.fiware.tmforum.productcatalog";
 	// only syntactically checked: nothing calls them while the context starts
-	private static final String JWKS_URI = "http://jwks.wiring-it.example.org/jwks";
+	private static final String JWKS_URI = "https://jwks.wiring-it.example.org/jwks";
 	private static final String ISSUER = "https://issuer.wiring-it.example.org";
 	private static final String PDP_URL = "http://pdp.wiring-it.example.org:8080";
 
@@ -58,6 +58,7 @@ public class AccessPolicyWiringIT {
 		if (enabled) {
 			properties.put(AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", JWKS_URI);
 			properties.put(AccessPolicyProperties.PREFIX + ".jwt.issuer", ISSUER);
+			properties.put(AccessPolicyProperties.PREFIX + ".jwt.audience", "tmforum-api");
 			properties.put(AccessPolicyProperties.PREFIX + ".pdp.url", PDP_URL);
 		}
 		return properties;

@@ -64,7 +64,7 @@ public class PolicyEnforcingEntityRepositoryContractIT extends AbstractEntityRep
 
 	private static final String PACKAGE = "org.fiware.tmforum.productcatalog";
 	// only syntactically checked: the subject is set on the request, so no token is ever validated
-	private static final String JWKS_URI = "http://jwks.contract-it.example.org/jwks";
+	private static final String JWKS_URI = "https://jwks.contract-it.example.org/jwks";
 	private static final String ISSUER = "https://issuer.contract-it.example.org";
 	private static final String IDENTITY = "did:web:contract-it.example.org";
 	private static final String TOKEN = "contract-it-token";
@@ -253,6 +253,7 @@ public class PolicyEnforcingEntityRepositoryContractIT extends AbstractEntityRep
 		if (enabled) {
 			properties.put(AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", JWKS_URI);
 			properties.put(AccessPolicyProperties.PREFIX + ".jwt.issuer", ISSUER);
+			properties.put(AccessPolicyProperties.PREFIX + ".jwt.audience", "tmforum-api");
 			properties.put(AccessPolicyProperties.PREFIX + ".pdp.url", pdpUrl);
 		}
 		return properties;

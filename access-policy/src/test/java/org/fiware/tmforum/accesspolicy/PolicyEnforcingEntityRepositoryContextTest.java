@@ -47,7 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PolicyEnforcingEntityRepositoryContextTest {
 
 	private static final String STUB_ADAPTER_PROPERTY = "policy-enforcing-wiring-probe.enabled";
-	private static final String JWKS_URI = "http://jwks.example.org/jwks";
+	private static final String JWKS_URI = "https://jwks.example.org/jwks";
 	private static final String ACCESS_POLICY_PACKAGE = PolicyEnforcingEntityRepository.class.getPackageName();
 	/** A type from {@link GovernedEntityTypes#ALL}, so the guard lets the test carrier boot; the name is irrelevant. */
 	private static final String NODE_TYPE = "catalog";
@@ -154,6 +154,7 @@ class PolicyEnforcingEntityRepositoryContextTest {
 		if (Boolean.TRUE.equals(enabledValue)) {
 			properties.put(AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", JWKS_URI);
 			properties.put(AccessPolicyProperties.PREFIX + ".jwt.issuer", TestTokens.ISSUER);
+			properties.put(AccessPolicyProperties.PREFIX + ".jwt.audience", TestTokens.AUDIENCE);
 			properties.put(AccessPolicyProperties.PREFIX + ".pdp.url", AccessPolicyPropertiesTest.VALID_PDP_URL);
 			properties.putAll(TestCaches.ENABLED_CACHES);
 		}

@@ -373,6 +373,7 @@ class AccessPolicyPropertiesTest {
 						thrown));
 	}
 
+	static final String VALID_AUDIENCE = "tmforum-api";
 	private static final String VALID_JWKS_URI = "https://keycloak.example.org/realms/test/protocol/openid-connect/certs";
 	private static final String VALID_ISSUER = "https://keycloak.example.org/realms/test";
 
@@ -391,10 +392,17 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("enabled"), "true", key("jwt.jwks-uri"), VALID_JWKS_URI,
 						key("jwt.issuer"), " "), "jwt.issuer"),
 				Arguments.of(Map.of(key("enabled"), "true", key("jwt.jwks-uri"), VALID_JWKS_URI,
-						key("jwt.issuer"), VALID_ISSUER, key("jwt.audience"), " "), "jwt.audience"));
+						key("jwt.issuer"), VALID_ISSUER, key("jwt.audience"), " "), "jwt.audience"),
+				// without an audience a token the issuer minted for another relying party would be accepted here
+				Arguments.of(Map.of(key("enabled"), "true", key("jwt.jwks-uri"), VALID_JWKS_URI,
+						key("jwt.issuer"), VALID_ISSUER), "jwt.audience"),
+				// a key set anyone on the path can substitute forges any identity
+				Arguments.of(Map.of(key("enabled"), "true", key("jwt.jwks-uri"), "http://keycloak:8080/certs",
+						key("jwt.issuer"), VALID_ISSUER, key("jwt.audience"), VALID_AUDIENCE), "jwt.jwks-uri"));
 	}
 
-	@DisplayName("An enabled access control without a JWKS URI or an issuer, or with a blank audience, fails the startup.")
+	@DisplayName("An enabled access control without a JWKS URI, an issuer or an audience, or with a plain-http key "
+			+ "set outside loopback, fails the startup.")
 	@ParameterizedTest(name = "{1}: {0}")
 	@MethodSource("incompleteJwtSettings")
 	void incompleteJwtSettingsFailStartup(Map<String, Object> configuration, String property) {
@@ -406,11 +414,15 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("enabled"), "false")),
 				Arguments.of(Map.of(key("mode"), "observe")),
 				Arguments.of(Map.of(key("enabled"), "true", key("jwt.jwks-uri"), VALID_JWKS_URI,
-						key("jwt.issuer"), VALID_ISSUER, key("pdp.url"), VALID_PDP_URL)),
-				Arguments.of(Map.of(key("enabled"), "true", key("jwt.jwks-uri"), "http://keycloak:8080/certs",
-						key("jwt.issuer"), VALID_ISSUER, key("pdp.url"), VALID_PDP_URL)),
-				Arguments.of(Map.of(key("enabled"), "true", key("jwt.jwks-uri"), VALID_JWKS_URI,
-						key("jwt.issuer"), VALID_ISSUER, key("jwt.audience"), "tmforum-api", key("pdp.url"), VALID_PDP_URL)));
+						key("jwt.issuer"), VALID_ISSUER, key("jwt.audience"), VALID_AUDIENCE,
+						key("pdp.url"), VALID_PDP_URL)),
+				// http is tolerated on loopback, where no one can sit between this service and the key set
+				Arguments.of(Map.of(key("enabled"), "true", key("jwt.jwks-uri"), "http://localhost:8080/certs",
+						key("jwt.issuer"), VALID_ISSUER, key("jwt.audience"), VALID_AUDIENCE,
+						key("pdp.url"), VALID_PDP_URL)),
+				Arguments.of(Map.of(key("enabled"), "true", key("jwt.jwks-uri"), "http://127.0.0.1:8080/certs",
+						key("jwt.issuer"), VALID_ISSUER, key("jwt.audience"), VALID_AUDIENCE,
+						key("pdp.url"), VALID_PDP_URL)));
 	}
 
 	@DisplayName("A disabled access control needs no token settings, an enabled one starts with both set.")
@@ -426,7 +438,7 @@ class AccessPolicyPropertiesTest {
 	private static Map<String, Object> enabledWith(Map<String, Object> pdpEndpoint) {
 		Map<String, Object> configuration = new HashMap<>(pdpEndpoint);
 		configuration.putAll(Map.of(key("enabled"), "true", key("jwt.jwks-uri"), VALID_JWKS_URI,
-				key("jwt.issuer"), VALID_ISSUER));
+				key("jwt.issuer"), VALID_ISSUER, key("jwt.audience"), VALID_AUDIENCE));
 		return configuration;
 	}
 
@@ -470,7 +482,12 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("zero cursor memo ttl", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
 						key("cursor-memo.ttl"), "0s")), key("cursor-memo.ttl")),
 				Arguments.of("negative cursor memo ttl", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
-						key("cursor-memo.ttl"), "PT-1S")), key("cursor-memo.ttl")));
+						key("cursor-memo.ttl"), "PT-1S")), key("cursor-memo.ttl")),
+				// a decision ttl of zero expires every entry at once, so every read would ask the PDP again
+				Arguments.of("zero decision ttl", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
+						key("decision-ttl"), "0s")), key("decision-ttl")),
+				Arguments.of("negative decision ttl", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
+						key("decision-ttl"), "PT-1S")), key("decision-ttl")));
 	}
 
 	@DisplayName("An enabled access control needs exactly one absolute http(s) PDP endpoint, a path and positive timeouts.")
@@ -530,7 +547,8 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("mode"), "observe")),
 				Arguments.of(Map.of(key("enabled"), "false")),
 				Arguments.of(Map.of(key("enabled"), "true", key("jwt.jwks-uri"), VALID_JWKS_URI,
-						key("jwt.issuer"), VALID_ISSUER, key("pdp.url"), VALID_PDP_URL)));
+						key("jwt.issuer"), VALID_ISSUER, key("jwt.audience"), VALID_AUDIENCE,
+						key("pdp.url"), VALID_PDP_URL)));
 	}
 
 	@DisplayName("Every enabled value the guard accepts is read alike by the bound properties and by the bean gate.")

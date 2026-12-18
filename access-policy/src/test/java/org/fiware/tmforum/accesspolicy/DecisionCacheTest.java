@@ -90,6 +90,7 @@ class DecisionCacheTest {
 		config.put(AccessPolicyProperties.ENABLED_PROPERTY, "true");
 		config.put(AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", JWKS_URI);
 		config.put(AccessPolicyProperties.PREFIX + ".jwt.issuer", TestTokens.ISSUER);
+		config.put(AccessPolicyProperties.PREFIX + ".jwt.audience", TestTokens.AUDIENCE);
 		config.put(AccessPolicyProperties.PREFIX + ".pdp.url", stub.url());
 		config.put(AccessPolicyProperties.PREFIX + ".pdp.timeout", PDP_TIMEOUT.toSeconds() + "s");
 		config.put(AccessPolicyProperties.PREFIX + ".decision-ttl", DECISION_TTL.toSeconds() + "s");

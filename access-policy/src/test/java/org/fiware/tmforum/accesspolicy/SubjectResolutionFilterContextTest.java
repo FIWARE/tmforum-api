@@ -57,6 +57,7 @@ class SubjectResolutionFilterContextTest {
 				Arguments.of("enabled false", Map.of(AccessPolicyProperties.ENABLED_PROPERTY, "false"), false),
 				Arguments.of("enabled true", Map.of(AccessPolicyProperties.ENABLED_PROPERTY, "true",
 						AccessPolicyProperties.PREFIX + ".jwt.issuer", TestTokens.ISSUER,
+						AccessPolicyProperties.PREFIX + ".jwt.audience", TestTokens.AUDIENCE,
 						AccessPolicyProperties.PREFIX + ".pdp.url", AccessPolicyPropertiesTest.VALID_PDP_URL), true));
 	}
 

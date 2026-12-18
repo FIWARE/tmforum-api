@@ -21,8 +21,9 @@ class GovernedEntityTypesContextTest {
 	private static final Map<String, Object> ENABLED = Map.of(
 			API_EXTENSION_PLACEHOLDER, "false",
 			AccessPolicyProperties.ENABLED_PROPERTY, "true",
-			AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", "http://jwks.example.org/jwks",
+			AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", "https://jwks.example.org/jwks",
 			AccessPolicyProperties.PREFIX + ".jwt.issuer", "https://issuer.example.org",
+			AccessPolicyProperties.PREFIX + ".jwt.audience", "tmforum-api",
 			AccessPolicyProperties.PREFIX + ".pdp.url", "http://pdp.example.org:8080");
 
 	@Test

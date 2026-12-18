@@ -27,6 +27,10 @@ access-policy:
     audience: tmforum-api
 ```
 
+`jwt.audience` is required: without it, a token the same issuer minted for another relying party is accepted
+here. `jwt.jwks-uri` must be `https` unless its host is loopback, because whoever can alter that network path can
+substitute the signing keys and mint any identity. The guard fails the start on either.
+
 The PDP must answer `POST {pdp.url}{pdp.path}` with `200 {"allow": true|false, "explanation": ["…"]}`; any other
 answer counts as a PDP failure. The request shape is in
 [ARCHITECTURE.md § The PDP contract](../doc/access-policies/ARCHITECTURE.md#the-pdp-contract). Policies are not

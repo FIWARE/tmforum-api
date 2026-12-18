@@ -58,6 +58,7 @@ class PolicyCarriersStartupTest {
 			AccessPolicyProperties.ENABLED_PROPERTY, "true",
 			AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", JWKS_URI,
 			AccessPolicyProperties.PREFIX + ".jwt.issuer", ISSUER,
+			AccessPolicyProperties.PREFIX + ".jwt.audience", "tmforum-api",
 			AccessPolicyProperties.PREFIX + ".pdp.url", PDP_URL);
 
 	private static ApplicationContext context;

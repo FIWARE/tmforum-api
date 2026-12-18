@@ -298,6 +298,7 @@ class PolicyCarriersTest {
 		configuration.put(AccessPolicyProperties.PREFIX + ".jwt.jwks-uri",
 				"https://keycloak.example.org/realms/test/protocol/openid-connect/certs");
 		configuration.put(AccessPolicyProperties.PREFIX + ".jwt.issuer", TestTokens.ISSUER);
+		configuration.put(AccessPolicyProperties.PREFIX + ".jwt.audience", TestTokens.AUDIENCE);
 		configuration.put(AccessPolicyProperties.PREFIX + ".pdp.url", "http://localhost:8080");
 		try (ApplicationContext context = ApplicationContext.run(configuration)) {
 			assertFalse(context.getBean(PolicyCarriers.class).isGoverned(Object.class));

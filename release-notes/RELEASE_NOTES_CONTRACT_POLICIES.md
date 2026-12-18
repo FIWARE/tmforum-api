@@ -34,8 +34,10 @@ changes. Design: [ARCHITECTURE.md § Writes: ordering and quoting](../doc/access
   (default `100`), in `observe` too. Nothing is read or written.
 * `mode: observe` logs `Observe mode admits a write enforce would refuse: …` at `INFO` and lets the
   write through.
-* At startup, with the feature enabled, a `WARN` when `access-policy.jwt.audience` is unset or
-  `access-policy.jwt.jwks-uri` is not `https`. Both tokens now decide contract checks as well as reads.
+* At startup, with the feature enabled, the boot fails when `access-policy.jwt.audience` is unset
+  (a token the issuer minted for another relying party would be accepted here) or when
+  `access-policy.jwt.jwks-uri` is not `https` outside loopback (whoever can alter that path
+  substitutes the signing keys). Both tokens now decide contract checks as well as reads.
 
 ## Before enabling
 

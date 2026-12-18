@@ -27,9 +27,9 @@ import java.util.stream.Collectors;
  * Micronaut binds any unknown boolean string as {@code false} and the default would win silently, and on an enabled
  * feature without the token settings, without exactly one PDP endpoint, or with a PDP path or timeout every call would
  * fail on, an index load timeout every load would fail on, or a cursor-memo ttl that stores nothing, and on a
- * resource-constraints IRI that is not absolute http(s), which the detector would never match. Warns about an
- * enabled {@code total-count: upstream}, which leaks the size of the hidden set, an unset audience and a JWKS URI that
- * is not https.
+ * resource-constraints IRI that is not absolute http(s), which the detector would never match, on a JWKS URI that is
+ * not https outside loopback, and on a missing audience, both of which let a token of another relying party through.
+ * Warns about an enabled {@code total-count: upstream}, which leaks the size of the hidden set.
  */
 @Slf4j
 @Context
@@ -47,6 +47,7 @@ public class AccessPolicyConfigurationGuard {
 	private static final String PDP_TIMEOUT_KEY = AccessPolicyProperties.PREFIX + ".pdp.timeout";
 	private static final String INDEX_LOAD_TIMEOUT_KEY = AccessPolicyProperties.PREFIX + ".index-load-timeout";
 	private static final String CURSOR_MEMO_TTL_KEY = AccessPolicyProperties.PREFIX + ".cursor-memo.ttl";
+	private static final String DECISION_TTL_KEY = AccessPolicyProperties.PREFIX + ".decision-ttl";
 	private static final String TOTAL_COUNT_KEY = AccessPolicyProperties.PREFIX + ".total-count";
 	private static final String UPSTREAM_TOTAL_LOG = TOTAL_COUNT_KEY + " is upstream: every enforced list reports the "
 			+ "storage's unfiltered total and links to its last page, which tells any caller how many entities it "
@@ -70,10 +71,13 @@ public class AccessPolicyConfigurationGuard {
 	private static final String ROOT_PATH = "/";
 	private static final String HTTPS_SCHEME = "https";
 	private static final Set<String> HTTP_SCHEMES = Set.of("http", HTTPS_SCHEME);
-	private static final String NO_AUDIENCE_LOG = AUDIENCE_KEY + " is unset: any token the issuer minted for another "
-			+ "service is accepted here. Set it to this API's audience.";
-	private static final String PLAIN_HTTP_JWKS_LOG = JWKS_URI_KEY + " {} is not https: whoever can alter that network "
-			+ "path can substitute the signing keys and mint any identity.";
+	private static final String NO_AUDIENCE = "is required while enabled: without it any token the issuer minted for "
+			+ "another service is accepted here";
+	private static final String PLAIN_HTTP_JWKS = "must be https outside loopback: whoever can alter that network path "
+			+ "can substitute the signing keys and mint any identity";
+	private static final String LOOPBACK_JWKS_LOG = JWKS_URI_KEY + " {} is not https. That is only tolerated because "
+			+ "the host is loopback; a deployed key set must be https.";
+	private static final Set<String> LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "::1", "[::1]");
 
 	private static final Map<String, Class<?>> TYPED_KEYS = Map.ofEntries(
 			typedKey("enabled", Boolean.class),
@@ -89,7 +93,7 @@ public class AccessPolicyConfigurationGuard {
 			typedKey("max-container-scan", Integer.class),
 			typedKey("max-contract-offerings", Integer.class),
 			typedKey("max-references", Integer.class),
-			typedKey("decision-ttl", Duration.class),
+			Map.entry(DECISION_TTL_KEY, Duration.class),
 			Map.entry(INDEX_LOAD_TIMEOUT_KEY, Duration.class),
 			typedKey("fail-open", Boolean.class),
 			typedKey("legacy-bindings", Boolean.class),
@@ -147,6 +151,8 @@ public class AccessPolicyConfigurationGuard {
 			checkPositive(environment, PDP_TIMEOUT_KEY);
 			checkPositive(environment, INDEX_LOAD_TIMEOUT_KEY);
 			checkPositive(environment, CURSOR_MEMO_TTL_KEY);
+			// a ttl of zero would expire every entry at once, so every read would ask the PDP again
+			checkPositive(environment, DECISION_TTL_KEY);
 			warnUpstreamTotal(environment);
 			warnLegacyBindings(environment);
 		}
@@ -206,16 +212,26 @@ public class AccessPolicyConfigurationGuard {
 		if (issuer.isBlank()) {
 			throw invalid(ISSUER_KEY, issuer, "is required while enabled");
 		}
-		// a blank audience is never in a token's aud, so every token would degrade to anonymous
-		environment.getProperty(AUDIENCE_KEY, String.class).filter(String::isBlank).ifPresent(audience -> {
-			throw invalid(AUDIENCE_KEY, audience, "must not be blank, leave it unset to skip the audience check");
-		});
-		if (environment.getProperty(AUDIENCE_KEY, String.class).isEmpty()) {
-			log.warn(NO_AUDIENCE_LOG);
+		String audience = environment.getProperty(AUDIENCE_KEY, String.class).orElse("");
+		if (audience.isBlank()) {
+			throw invalid(AUDIENCE_KEY, audience, NO_AUDIENCE);
 		}
-		if (!HTTPS_SCHEME.equalsIgnoreCase(URI.create(jwksUri).getScheme())) {
-			log.warn(PLAIN_HTTP_JWKS_LOG, jwksUri);
+		checkJwksScheme(jwksUri);
+	}
+
+	// an http key set can be substituted by anyone on the path, which forges any identity; loopback has no such path
+	private static void checkJwksScheme(String jwksUri) {
+		if (HTTPS_SCHEME.equalsIgnoreCase(URI.create(jwksUri).getScheme())) {
+			return;
 		}
+		if (!isLoopback(URI.create(jwksUri).getHost())) {
+			throw invalid(JWKS_URI_KEY, jwksUri, PLAIN_HTTP_JWKS);
+		}
+		log.warn(LOOPBACK_JWKS_LOG, jwksUri);
+	}
+
+	private static boolean isLoopback(String host) {
+		return host != null && LOOPBACK_HOSTS.contains(host.toLowerCase(Locale.ROOT));
 	}
 
 	// pdp.url is used as an absolute URI that bypasses the service, so setting both would silently ignore one of them

@@ -26,7 +26,7 @@ class GovernedEntityTypesGuardTest {
 
 	private static final String UNLISTED_TYPE = "unlisted-type";
 	private static final String UNLISTED_CARRIER_PROPERTY = "governed-types-guard-probe.enabled";
-	private static final String JWKS_URI = "http://jwks.example.org/jwks";
+	private static final String JWKS_URI = "https://jwks.example.org/jwks";
 
 	/** Governs {@code types}; only {@link PolicyCarrier#entityTypes()} matters to the guard. */
 	static class TypesCarrier implements PolicyCarrier<Object> {
@@ -123,6 +123,7 @@ class GovernedEntityTypesGuardTest {
 		properties.put(AccessPolicyProperties.ENABLED_PROPERTY, "true");
 		properties.put(AccessPolicyProperties.PREFIX + ".jwt.jwks-uri", JWKS_URI);
 		properties.put(AccessPolicyProperties.PREFIX + ".jwt.issuer", TestTokens.ISSUER);
+		properties.put(AccessPolicyProperties.PREFIX + ".jwt.audience", TestTokens.AUDIENCE);
 		properties.put(AccessPolicyProperties.PREFIX + ".pdp.url", AccessPolicyPropertiesTest.VALID_PDP_URL);
 		return properties;
 	}

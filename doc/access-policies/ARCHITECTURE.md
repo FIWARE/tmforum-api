@@ -461,8 +461,10 @@ one.
 **Validation.** Signature, issuer, audience and expiry against a configured JWKS endpoint, with the
 key set cached and refreshed, with a direct `nimbus-jose-jwt` dependency and a hand-written validator
 ([AP-7](./DECISIONS.md#ap-7--validate-tokens-with-nimbus-jose-jwt-not-micronaut-security)). Only
-asymmetric signatures (RSA and EC families) are accepted. While enabled, `jwt.jwks-uri` and
-`jwt.issuer` are mandatory.
+asymmetric signatures (RSA and EC families) are accepted. While enabled, `jwt.jwks-uri`, `jwt.issuer` and
+`jwt.audience` are mandatory: without an audience, a token the same issuer minted for another relying party would
+be accepted here. The JWKS URI must be `https` unless its host is loopback, since whoever can alter that path
+substitutes the signing keys and mints any identity.
 
 **Claims.** The subject's identity is a configured claim (default: the credential issuer). Where the
 deployment's verifier embeds the whole verified credential in the token — which the DSC reference
@@ -1271,9 +1273,9 @@ access-policy:
     # instead of url, a micronaut.http.services.pdp.url(s) service may be set (path is then relative to it); exactly one
     # such a service url carries no path; a base path goes into micronaut.http.services.pdp.path
   jwt:
-    jwks-uri: http://verifier:3000/.well-known/jwks
+    jwks-uri: https://verifier:3000/.well-known/jwks   # https, unless the host is loopback
     issuer: https://verifier.example.org
-    audience:
+    audience: tmforum-api       # required while enabled: the aud this API answers to
     identity-claim: verifiableCredential.issuer
   audit:
     enabled: false              # read per call; while false no record is built
