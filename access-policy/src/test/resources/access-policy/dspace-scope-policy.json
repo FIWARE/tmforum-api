@@ -1,0 +1,35 @@
+{
+  "@context": [
+    "http://www.w3.org/ns/odrl.jsonld",
+    {
+      "dspace": "https://w3id.org/dspace/2024/1/"
+    }
+  ],
+  "@type": "Offer",
+  "odrl:uid": "urn:policy:ap-24:dspace-scope-pass-through",
+  "assigner": "did:web:mp-operations.org",
+  "permission": [
+    {
+      "action": "read",
+      "dspace:scope": "catalog",
+      "odrl:target": {
+        "@type": "AssetCollection",
+        "refinement": [
+          {
+            "leftOperand": "dspace:scope",
+            "operator": "eq",
+            "rightOperand": "catalog"
+          }
+        ]
+      },
+      "constraint": {
+        "leftOperand": "dspace:scope",
+        "operator": "eq",
+        "rightOperand": "catalog"
+      }
+    },
+    {
+      "action": "use"
+    }
+  ]
+}

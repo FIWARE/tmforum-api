@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "classpath:access-policy/product-specification-extension-schema.json",
+  "type": "object",
+  "properties": {
+    "region": { "type": "array", "items": { "type": "string" } }
+  }
+}

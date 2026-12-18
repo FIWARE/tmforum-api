@@ -1,5 +1,7 @@
 package org.fiware.tmforum.common.rest;
 
+import io.micronaut.core.async.propagation.ReactivePropagation;
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.context.ServerRequestContext;
@@ -31,8 +33,11 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.fiware.tmforum.common.CommonConstants.DEFAULT_LIMIT;
@@ -43,6 +48,8 @@ import static org.fiware.tmforum.common.CommonConstants.MAX_LIMIT;
 @RequiredArgsConstructor
 public abstract class AbstractApiController<T> {
 
+	protected static final String NO_SUCH_ENTITY = "No such entity exists.";
+	private static final String FOREIGN_TYPE_MESSAGE = "Type %s cannot be listed through this endpoint; it lists %s.";
 	private static final String TYPE_SEPARATOR = ",";
 
 	protected final QueryParser queryParser;
@@ -82,18 +89,24 @@ public abstract class AbstractApiController<T> {
 
 	/**
 	 * Deletes the entity the id names, if its type is one the endpoint serves.
+	 * <p>
+	 * The delete follows the gated read, so an entity the subject cannot read answers 404 and stays (AP-23).
+	 * </p>
 	 *
+	 * @param id            the id of the entity to delete
+	 * @param entityClass   the class the gated read maps the stored entity to
 	 * @param acceptedTypes the comma-separated NGSI-LD types this endpoint owns, the same ones it lists; an id whose
 	 *                      type segment is none of them names an entity of another endpoint and is answered with 404,
 	 *                      so that DELETE, GET and PATCH agree on the same URL
-	 * @param id            the id of the entity to delete
 	 * @return 204, once the entity and its event are committed
 	 * @throws TmForumException if the id is not an NGSI-LD id or carries a type segment of another endpoint
 	 */
-	protected Mono<HttpResponse<Object>> delete(String id, String acceptedTypes) {
+	protected Mono<HttpResponse<Object>> delete(String id, Class<?> entityClass, String acceptedTypes) {
 		List<String> types = acceptedTypes(acceptedTypes);
-		return eventPublisher.deleteWithEvent(ownedEntityId(id, types), types)
-				.then(Mono.just(HttpResponse.noContent()));
+		URI entityId = ownedEntityId(id, types);
+		return readForWrite(id, entityClass)
+				.flatMap(entity -> eventPublisher.deleteWithEvent(entityId, types))
+				.thenReturn(HttpResponse.noContent());
 	}
 
 	/**
@@ -125,6 +138,18 @@ public abstract class AbstractApiController<T> {
 				.map(String::trim)
 				.filter(type -> !type.isEmpty())
 				.toList();
+	}
+
+	/** Reads the entity a write targets; empty fails with 404, since a subject that cannot read it cannot write it (D6). */
+	protected <E> Mono<E> readForWrite(String id, Class<E> entityClass) {
+		// non-ngsi-ld ids cannot exist.
+		if (!IdHelper.isNgsiLdId(id)) {
+			return Mono.error(new TmForumException("Did not receive a valid id, such entity cannot exist.",
+					TmForumExceptionReason.NOT_FOUND));
+		}
+		return repository
+				.get(URI.create(id), entityClass)
+				.switchIfEmpty(Mono.error(new TmForumException(NO_SUCH_ENTITY, TmForumExceptionReason.NOT_FOUND)));
 	}
 
 	/**
@@ -181,7 +206,30 @@ public abstract class AbstractApiController<T> {
 		if (parsedQuery == null) {
 			return new ListRequest(query, null, defaultTypes);
 		}
-		return new ListRequest(query, parsedQuery.ids(), Optional.ofNullable(parsedQuery.types()).orElse(defaultTypes));
+		return new ListRequest(query, parsedQuery.ids(), narrowTypes(parsedQuery.types(), defaultTypes));
+	}
+
+	/**
+	 * The client's {@code type} filter, which may narrow the endpoint's types but never widen them: the storage maps
+	 * every listed entity to the endpoint's class, and access policies govern a list by that class (AP-12). Unreachable
+	 * today, as QueryParser makes {@code type} an extension-attribute filter for every domain class.
+	 */
+	private static String narrowTypes(String requestedTypes, String defaultTypes) {
+		if (requestedTypes == null) {
+			return defaultTypes;
+		}
+		Set<String> listable = splitTypes(defaultTypes).collect(Collectors.toSet());
+		List<String> foreign = splitTypes(requestedTypes).filter(type -> !listable.contains(type)).toList();
+		if (!foreign.isEmpty()) {
+			throw new TmForumException(String.format(FOREIGN_TYPE_MESSAGE, String.join(QueryParser.TMFORUM_OR_VALUE,
+					foreign), defaultTypes), TmForumExceptionReason.INVALID_DATA);
+		}
+		return requestedTypes;
+	}
+
+	private static Stream<String> splitTypes(String types) {
+		return types == null ? Stream.empty()
+				: Arrays.stream(types.split(QueryParser.TMFORUM_OR_VALUE)).map(String::trim);
 	}
 
 
@@ -291,13 +339,31 @@ public abstract class AbstractApiController<T> {
 	 * Generic in the entity class, so that sub-type patches (TMF730) take the same path.
 	 */
 	protected <S extends T> Mono<S> patch(String id, S updatedObject, Mono<?> checkingMono, Class<S> entityClass) {
+		return patch(id, updatedObject, stored -> checkingMono, entityClass);
+	}
+
+	/** {@link #patch(String, Object, Mono, Class)} with a check that sees the stored entity. */
+	protected <S extends T> Mono<S> patch(String id, S updatedObject, Function<S, Mono<?>> checking,
+			Class<S> entityClass) {
+		PropagatedContext context = PropagatedContext.getOrEmpty();
 		return repository
 				.get(URI.create(id), entityClass)
 				.switchIfEmpty(
-						Mono.error(new TmForumException("No such entity exists.", TmForumExceptionReason.NOT_FOUND)))
-				.flatMap(entity -> checkingMono)
+						Mono.error(new TmForumException(NO_SUCH_ENTITY, TmForumExceptionReason.NOT_FOUND)))
+				// the get may emit off the request thread, and the reference decorator passes request-less
+				// lookups through (AP-9)
+				.flatMap(stored -> inRequestContext(context, () -> checking.apply(stored)))
 				.flatMap(checked -> eventPublisher.updateWithEvent(id, updatedObject, entityClass))
 				.onErrorMap(AbstractApiController::isRejectedWrite, t -> rejectedWrite((StorageException) t, "updating"));
+	}
+
+	/**
+	 * Builds and subscribes {@code body} inside {@code context}, so reference checks see the request.
+	 * A handler that enters {@code create} or {@code patch} after an async step wraps that call in this, with the
+	 * context captured ({@link PropagatedContext#getOrEmpty()}) at handler entry.
+	 */
+	protected <R> Mono<R> inRequestContext(PropagatedContext context, Supplier<Mono<R>> body) {
+		return Mono.from(ReactivePropagation.propagate(context, Mono.defer(body)));
 	}
 
 	// the backend answered a write with an error; every other failure is rendered by the exception handlers
@@ -318,6 +384,8 @@ public abstract class AbstractApiController<T> {
 			case INVALID_DATA -> new TmForumException(
 					String.format("Did not receive a valid entity: %s.", e.getMessage()),
 					TmForumExceptionReason.INVALID_DATA);
+			// the entity vanished between the gated read and the write
+			case NOT_FOUND -> new TmForumException(NO_SUCH_ENTITY, TmForumExceptionReason.NOT_FOUND);
 			default -> new TmForumException(
 					String.format("Unspecified downstream error: %s", e.getMessage()),
 					TmForumExceptionReason.UNKNOWN);

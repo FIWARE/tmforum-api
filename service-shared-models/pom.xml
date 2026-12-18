@@ -26,6 +26,12 @@
             <scope>provided</scope>
         </dependency>
 
+        <!-- the generated policy-view VOs carry validation annotations -->
+        <dependency>
+            <groupId>jakarta.validation</groupId>
+            <artifactId>jakarta.validation-api</artifactId>
+            <scope>provided</scope>
+        </dependency>
         <!-- testing -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
@@ -43,5 +49,30 @@
             <scope>test</scope>
         </dependency>
     </dependencies>
+
+    <build>
+        <plugins>
+            <!-- the service-catalog VOs, so the policy resource view renders as retrieveServiceSpecification does in every module -->
+            <plugin>
+                <groupId>org.openapitools</groupId>
+                <artifactId>openapi-generator-maven-plugin</artifactId>
+                <configuration>
+                    <skip>false</skip>
+                    <inputSpec>${project.parent.basedir}/api/tm-forum/service-catalog/api.json</inputSpec>
+                    <modelPackage>org.fiware.tmforum.service.policyview.model</modelPackage>
+                    <generateApis>false</generateApis>
+                    <generateApiTests>false</generateApiTests>
+                    <generateModelTests>false</generateModelTests>
+                    <configOptions>
+                        <generateExamples>false</generateExamples>
+                    </configOptions>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>build-helper-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
 
 </project>

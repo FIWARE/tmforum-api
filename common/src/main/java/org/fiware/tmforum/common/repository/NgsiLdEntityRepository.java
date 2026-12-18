@@ -15,6 +15,7 @@ import org.fiware.tmforum.common.mapping.NGSIMapper;
 import org.fiware.tmforum.common.querying.NgsiLdQueryRenderer;
 import org.fiware.tmforum.storage.EntityRepository;
 import org.fiware.tmforum.storage.PagedResult;
+import org.fiware.tmforum.storage.StorageAdapter;
 import org.fiware.tmforum.storage.StorageException;
 import org.fiware.tmforum.storage.StorageOperation;
 import org.fiware.tmforum.storage.query.EntityQuery;
@@ -29,6 +30,7 @@ import java.util.stream.Stream;
 
 @Slf4j
 @Singleton
+@StorageAdapter
 @Requires(notEnv = CommonConstants.POSTGRESQL_ENVIRONMENT)
 public class NgsiLdEntityRepository extends NgsiLdBaseRepository implements EntityRepository {
 

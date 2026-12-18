@@ -31,6 +31,7 @@
 
     <modules>
         <module>storage-api</module>
+        <module>access-policy</module>
         <module>common</module>
         <module>storage-postgresql</module>
         <module>customer-shared-models</module>
@@ -100,7 +101,10 @@
         <version.io.kokuwa.micronaut.codegen>4.5.1</version.io.kokuwa.micronaut.codegen>
 
         <!-- mapping -->
-        <version.io.github.wistefan.ngsi-ld-mapping-java>1.6.33</version.io.github.wistefan.ngsi-ld-mapping-java>
+        <version.io.github.wistefan.ngsi-ld-mapping-java>1.6.34</version.io.github.wistefan.ngsi-ld-mapping-java>
+
+        <!-- security -->
+        <version.com.nimbusds.nimbus-jose-jwt>10.10</version.com.nimbusds.nimbus-jose-jwt>
 
 
 
@@ -127,6 +131,7 @@
         <version.com.google.code.findbugs.annotations>3.0.1u2</version.com.google.code.findbugs.annotations>
         <version.io.minio.minio>8.5.7</version.io.minio.minio>
         <version.io.r2dbc.r2dbc-proxy>1.1.7.RELEASE</version.io.r2dbc.r2dbc-proxy>
+        <version.jakarta.inject.jakarta.inject-api>2.0.1</version.jakarta.inject.jakarta.inject-api>
         <coveralls.token>myToken</coveralls.token>
         <jacoco.reportFolder>${project.parent.build.directory}/jacoco/${project.artifactId}</jacoco.reportFolder>
         <jacoco.utReportFile>${jacoco.reportFolder}/test.exec</jacoco.utReportFile>
@@ -209,6 +214,11 @@
                 <groupId>io.minio</groupId>
                 <artifactId>minio</artifactId>
                 <version>${version.io.minio.minio}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.nimbusds</groupId>
+                <artifactId>nimbus-jose-jwt</artifactId>
+                <version>${version.com.nimbusds.nimbus-jose-jwt}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

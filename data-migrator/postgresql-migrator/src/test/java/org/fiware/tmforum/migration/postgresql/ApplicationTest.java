@@ -1,5 +1,7 @@
 package org.fiware.tmforum.migration.postgresql;
 
+import org.fiware.tmforum.migration.postgresql.MigrateAccessPoliciesReport.Entry;
+import org.fiware.tmforum.migration.postgresql.MigrateAccessPoliciesReport.Outcome;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -9,6 +11,7 @@ import picocli.CommandLine.ExitCode;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
@@ -78,6 +81,38 @@ class ApplicationTest {
 
 		assertEquals(ExitCode.USAGE, exitCode, description);
 		assertTrue(err.toString().contains(expectedError), err.toString());
+	}
+
+	@ParameterizedTest(name = "{0}, succeeded={1}, apply={2}")
+	@CsvSource({
+			"MIGRATED,                true,  false, " + ExitCode.OK,
+			"HIDDEN_ON_DEPLOY,        true,  false, " + ExitCode.OK,
+			"CONTRACT_POLICY_DROPPED, true,  false, " + Application.ORDER_FINDINGS_EXIT_CODE,
+			"GOVERNS_ORDERS,          true,  false, " + Application.ORDER_FINDINGS_EXIT_CODE,
+			"UNORDERABLE,             true,  false, " + Application.ORDER_FINDINGS_EXIT_CODE,
+			"GOVERNS_ORDERS,          true,  true,  " + ExitCode.OK,
+			"GOVERNS_ORDERS,          false, false, " + ExitCode.SOFTWARE})
+	void aDryRunWithOrderFindingsExitsWithItsOwnCode(Outcome outcome, boolean succeeded, boolean apply,
+			int expectedExitCode) {
+		MigrateAccessPoliciesReport report = new MigrateAccessPoliciesReport(List.of());
+		report.add(new Entry("ProductOffering", "urn:ngsi-ld:product-offering:1", outcome, "accessPolicy", "test"));
+		if (!succeeded) {
+			report.error("broken");
+		}
+
+		assertEquals(expectedExitCode, Application.accessPolicyExitCode(report, apply));
+	}
+
+	// rejected before any context starts, so no broker or database is needed
+	@Test
+	void migrateAccessPoliciesRequiresASchemaLocation() {
+		StringWriter err = new StringWriter();
+
+		int exitCode = new CommandLine(new Application()).setOut(new PrintWriter(out)).setErr(new PrintWriter(err))
+				.execute("migrate-access-policies", "--storage", Application.TARGET_POSTGRESQL);
+
+		assertEquals(ExitCode.USAGE, exitCode);
+		assertTrue(err.toString().contains("--schema-location"), err.toString());
 	}
 
 	private static int exitCode(boolean success) {

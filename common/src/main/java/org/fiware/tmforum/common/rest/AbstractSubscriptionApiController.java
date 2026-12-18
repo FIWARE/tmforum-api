@@ -189,14 +189,22 @@ public abstract class AbstractSubscriptionApiController extends AbstractApiContr
 		return tmForumSubscription;
 	}
 
-	/** Deletes the hub, and the NGSI-LD subscription behind it when the broker delivers the notifications. */
+	/**
+	 * Deletes the hub, and the NGSI-LD subscription behind it when the broker delivers the notifications.
+	 */
 	@CacheInvalidate(value = CommonConstants.TMFORUM_SUBSCRIPTIONS_CACHE_NAME, all = true)
 	protected Mono<HttpResponse<Object>> delete(String id) {
 		if (!brokerNotifications()) {
-			return super.delete(id, TMForumSubscription.TYPE_TM_FORUM_SUBSCRIPTION);
+			return super.delete(id, TMForumSubscription.class, TMForumSubscription.TYPE_TM_FORUM_SUBSCRIPTION);
 		}
-		return subscriptionRepository.deleteDomainSubscriptionByTmForumSubscription(URI.create(id))
-				.then(super.delete(id, TMForumSubscription.TYPE_TM_FORUM_SUBSCRIPTION));
+		List<String> types = List.of(TMForumSubscription.TYPE_TM_FORUM_SUBSCRIPTION);
+		URI subscriptionId = ownedEntityId(id, types);
+		// read first, so a 404 leaves the NGSI-LD subscription in place
+		return readForWrite(id, TMForumSubscription.class)
+				.flatMap(subscription -> subscriptionRepository
+						.deleteDomainSubscriptionByTmForumSubscription(subscriptionId)
+						.then(Mono.defer(() -> eventPublisher.deleteWithEvent(subscriptionId, types))))
+				.thenReturn(HttpResponse.noContent());
 	}
 
 	@Post(EventConstants.SUBSCRIPTION_CALLBACK_PATH)
