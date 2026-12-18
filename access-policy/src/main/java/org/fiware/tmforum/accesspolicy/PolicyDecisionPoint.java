@@ -18,12 +18,17 @@ import reactor.core.publisher.Mono;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.Map;
 import java.util.concurrent.TimeoutException;
+import java.util.stream.Collectors;
 
 /**
  * Asks the external PDP for its verdict on one policy. An absolute {@code pdp.url} is used as is, otherwise the
  * relative {@code pdp.path} resolves against the {@code micronaut.http.services.pdp} service.
+ * <p>
+ * The answer is the ODRL-PAP's: {@code 200 {"allow": true|false, "explanation": ["…"]}}, with the explanation sent
+ * only on a denial.
  */
 @Slf4j
 @Singleton
@@ -39,8 +44,9 @@ public class PolicyDecisionPoint {
 	static final String NO_ANSWER = "PDP answered nothing";
 	static final String UNREACHABLE = "PDP unreachable: %s";
 
-	private static final String PERMITTED_FIELD = "permitted";
-	private static final String REASON_FIELD = "reason";
+	private static final String ALLOW_FIELD = "allow";
+	private static final String EXPLANATION_FIELD = "explanation";
+	private static final String EXPLANATION_SEPARATOR = "; ";
 
 	private final AccessPolicyProperties properties;
 	private final HttpClient httpClient;
@@ -78,10 +84,10 @@ public class PolicyDecisionPoint {
 			throw new UnusableAnswer(String.format(ANSWERED, response.code()));
 		}
 		PdpResponse answer = parse(response.getBody().orElse(""));
-		return AccessDecision.policy(answer.permitted(), answer.reason(), policyUid);
+		return AccessDecision.policy(answer.allow(), answer.reason(), policyUid);
 	}
 
-	// a map, since binding would coerce a "true" string and default a missing permitted to a policy denial;
+	// a map, since binding would coerce a "true" string and default a missing allow to a policy denial;
 	// not Micronaut's JsonNode, which the application's mapper cannot bind
 	private PdpResponse parse(String body) {
 		Map<?, ?> answer;
@@ -90,10 +96,26 @@ public class PolicyDecisionPoint {
 		} catch (IOException | RuntimeException e) {
 			throw new UnusableAnswer(UNPARSABLE);
 		}
-		if (answer == null || !(answer.get(PERMITTED_FIELD) instanceof Boolean permitted)) {
+		if (answer == null || !(answer.get(ALLOW_FIELD) instanceof Boolean allow)) {
 			throw new UnusableAnswer(UNPARSABLE);
 		}
-		return new PdpResponse(permitted, answer.get(REASON_FIELD) instanceof String reason ? reason : null);
+		return new PdpResponse(allow, explanation(answer.get(EXPLANATION_FIELD)));
+	}
+
+	// the PAP sends the explanation as an array of strings, and only when it denies; a PDP answering a plain string
+	// is taken as it is, anything else leaves the decision without a reason
+	private static String explanation(Object explanation) {
+		if (explanation instanceof String single) {
+			return single.isBlank() ? null : single;
+		}
+		if (!(explanation instanceof Collection<?> lines)) {
+			return null;
+		}
+		String joined = lines.stream()
+				.filter(String.class::isInstance)
+				.map(String.class::cast)
+				.collect(Collectors.joining(EXPLANATION_SEPARATOR));
+		return joined.isBlank() ? null : joined;
 	}
 
 	private AccessDecision failure(String policyUid, String reason) {
@@ -124,7 +146,7 @@ public class PolicyDecisionPoint {
 		return UriBuilder.of(url).path(pdp.getPath()).build();
 	}
 
-	private record PdpResponse(boolean permitted, String reason) {
+	private record PdpResponse(boolean allow, String reason) {
 	}
 
 	private static final class UnusableAnswer extends RuntimeException {

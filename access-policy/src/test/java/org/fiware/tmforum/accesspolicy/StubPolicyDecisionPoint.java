@@ -51,8 +51,8 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 	private static final String ROLE_FIELD = "role";
 	private static final String ENTITY_ID_FIELD = "id";
 	private static final String ID_FIELD = "@id";
-	private static final String PERMITTED_FIELD = "permitted";
-	private static final String REASON_FIELD = "reason";
+	private static final String ALLOW_FIELD = "allow";
+	private static final String EXPLANATION_FIELD = "explanation";
 	private static final String POST = "POST";
 	private static final String CONTENT_TYPE = "Content-Type";
 	private static final String APPLICATION_JSON = "application/json";
@@ -361,9 +361,10 @@ public final class StubPolicyDecisionPoint implements AutoCloseable {
 
 	private static void respond(HttpExchange exchange, Answer answer) throws IOException {
 		Map<String, Object> body = new LinkedHashMap<>();
-		body.put(PERMITTED_FIELD, answer.permitted());
+		body.put(ALLOW_FIELD, answer.permitted());
 		if (answer.reason() != null) {
-			body.put(REASON_FIELD, answer.reason());
+			// the PAP sends the explanation as an array of strings
+			body.put(EXPLANATION_FIELD, List.of(answer.reason()));
 		}
 		byte[] bytes = JSONObjectUtils.toJSONString(body).getBytes(StandardCharsets.UTF_8);
 		exchange.getResponseHeaders().add(CONTENT_TYPE, APPLICATION_JSON);

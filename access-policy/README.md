@@ -27,7 +27,7 @@ access-policy:
     audience: tmforum-api
 ```
 
-The PDP must answer `POST {pdp.url}{pdp.path}` with `200 {"permitted": true|false, "reason": "…"}`; any other
+The PDP must answer `POST {pdp.url}{pdp.path}` with `200 {"allow": true|false, "explanation": ["…"]}`; any other
 answer counts as a PDP failure. The request shape is in
 [ARCHITECTURE.md § The PDP contract](../doc/access-policies/ARCHITECTURE.md#the-pdp-contract). Policies are not
 registered at the PDP, they travel with the entity. Every governed entity (`ProductOffering`, `ProductSpecification`,

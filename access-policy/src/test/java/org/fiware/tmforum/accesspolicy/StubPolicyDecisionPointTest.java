@@ -111,11 +111,11 @@ class StubPolicyDecisionPointTest {
 	}
 
 	private static Map<String, Object> permitted() {
-		return Map.of("permitted", true);
+		return Map.of("allow", true);
 	}
 
 	private static Map<String, Object> denied(String reason) {
-		return Map.of("permitted", false, "reason", reason);
+		return Map.of("allow", false, "explanation", List.of(reason));
 	}
 
 	private static Stream<Arguments> lookups() {

@@ -497,7 +497,7 @@ POST {access-policy.pdp.url}/validate
                  "claims": { "vc": [ { "…" } ] } }
   }
 }
-→ 200 { "permitted": true | false, "reason": "…" }
+→ 200 { "allow": true | false, "explanation": [ "…" ] }
 ```
 
 `action` is `read` or `use`. The payload carries no `scope` unless

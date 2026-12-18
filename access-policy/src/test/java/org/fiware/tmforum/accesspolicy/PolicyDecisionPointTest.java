@@ -91,16 +91,18 @@ class PolicyDecisionPointTest {
 				Arguments.of("500", errorStatus(HttpStatus.INTERNAL_SERVER_ERROR), "PDP answered 500"),
 				Arguments.of("404", errorStatus(HttpStatus.NOT_FOUND), "PDP answered 404"),
 				Arguments.of("204 without body", status(HttpStatus.NO_CONTENT, null), "PDP answered 204"),
-				Arguments.of("201 with a verdict", status(HttpStatus.CREATED, "{\"permitted\":true}"),
+				Arguments.of("201 with a verdict", status(HttpStatus.CREATED, "{\"allow\":true}"),
 						"PDP answered 201"),
 				Arguments.of("completes empty", (Supplier<Publisher<HttpResponse<String>>>) Mono::empty,
 						"PDP answered nothing"),
 				Arguments.of("200 without body", status(HttpStatus.OK, null), "PDP answer unparsable"),
-				Arguments.of("invalid JSON", status(HttpStatus.OK, "{\"permitted\":"), "PDP answer unparsable"),
+				Arguments.of("invalid JSON", status(HttpStatus.OK, "{\"allow\":"), "PDP answer unparsable"),
 				Arguments.of("empty object", status(HttpStatus.OK, "{}"), "PDP answer unparsable"),
-				Arguments.of("string permitted", status(HttpStatus.OK, "{\"permitted\":\"yes\"}"),
+				Arguments.of("string allow", status(HttpStatus.OK, "{\"allow\":\"yes\"}"),
 						"PDP answer unparsable"),
-				Arguments.of("boolean-like string permitted", status(HttpStatus.OK, "{\"permitted\":\"true\"}"),
+				Arguments.of("boolean-like string allow", status(HttpStatus.OK, "{\"allow\":\"true\"}"),
+						"PDP answer unparsable"),
+				Arguments.of("the superseded permitted field", status(HttpStatus.OK, "{\"permitted\":true}"),
 						"PDP answer unparsable"),
 				Arguments.of("array", status(HttpStatus.OK, "[true]"), "PDP answer unparsable"));
 		return modes.flatMap(mode -> Stream.of(false, true).map(failOpen -> {
@@ -135,12 +137,18 @@ class PolicyDecisionPointTest {
 
 	private static Stream<Arguments> verdicts() {
 		Stream<Arguments> verdicts = Stream.of(
-				Arguments.of("{\"permitted\":true,\"reason\":\"member of the catalog's party\"}", true,
+				Arguments.of("{\"allow\":true,\"explanation\":[\"member of the catalog's party\"]}", true,
 						"member of the catalog's party"),
-				Arguments.of("{\"permitted\":false,\"reason\":\"no matching credential\"}", false,
+				Arguments.of("{\"allow\":false,\"explanation\":[\"no matching credential\"]}", false,
 						"no matching credential"),
-				Arguments.of("{\"permitted\":false}", false, null),
-				Arguments.of("{\"permitted\":true,\"reason\":42}", true, null));
+				// the PAP sends one line per failed rule
+				Arguments.of("{\"allow\":false,\"explanation\":[\"no credential\",\"not a member\"]}", false,
+						"no credential; not a member"),
+				Arguments.of("{\"allow\":false,\"explanation\":[]}", false, null),
+				Arguments.of("{\"allow\":false}", false, null),
+				// a PDP that explains in a plain string is taken as it is, anything else leaves no reason
+				Arguments.of("{\"allow\":false,\"explanation\":\"denied\"}", false, "denied"),
+				Arguments.of("{\"allow\":true,\"explanation\":42}", true, null));
 		return verdicts.flatMap(verdict -> Stream.of(Named.of("default mapper", JSON_MAPPER),
 				Named.of("bare mapper", BARE_MAPPER)).map(mapper -> {
 			Object[] values = verdict.get();
@@ -148,7 +156,7 @@ class PolicyDecisionPointTest {
 		}));
 	}
 
-	@DisplayName("A 200 answer with a boolean permitted is the policy's verdict, whatever fail-open says.")
+	@DisplayName("A 200 answer with a boolean allow is the policy's verdict, whatever fail-open says.")
 	@ParameterizedTest(name = "{0}, {3}")
 	@MethodSource("verdicts")
 	void verdictIsPassedOn(String body, boolean permitted, String reason, JsonMapper jsonMapper) {
@@ -172,7 +180,7 @@ class PolicyDecisionPointTest {
 	@ParameterizedTest(name = "{0} -> {1}")
 	@MethodSource("endpoints")
 	void postsJsonToTheEndpoint(String url, String expectedUri) {
-		answer(status(HttpStatus.OK, "{\"permitted\":true}"));
+		answer(status(HttpStatus.OK, "{\"allow\":true}"));
 
 		StepVerifier.create(pdp(url, false).decide(POLICY_UID, REQUEST))
 				.expectNextCount(1)
