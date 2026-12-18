@@ -99,15 +99,21 @@ public class DocumentSpecificationApiController extends AbstractApiController<Do
                     TmForumExceptionReason.NOT_FOUND);
         }
 
+        // both branches run after the retrieve, which may emit off the request thread; without the request the
+        // gating read inside delete passes through ungated, and a subject denied the read reaches the empty branch
+        PropagatedContext context = PropagatedContext.getOrEmpty();
+
         // First retrieve to get attachment info for S3 cleanup
         return retrieve(id, DocumentSpecification.class)
                 .flatMap(docSpec -> {
                     Mono<Void> deletionStep = attachmentService != null
                             ? attachmentService.deleteAttachments(docSpec.getAttachment())
                             : Mono.empty();
-                    return deletionStep.then(delete(id, DocumentSpecification.class, DocumentSpecification.TYPE_DOCUMENT_SPECIFICATION));
+                    return deletionStep.then(inRequestContext(context, () -> delete(id, DocumentSpecification.class,
+                            DocumentSpecification.TYPE_DOCUMENT_SPECIFICATION)));
                 })
-                .switchIfEmpty(Mono.defer(() -> delete(id, DocumentSpecification.class, DocumentSpecification.TYPE_DOCUMENT_SPECIFICATION)));
+                .switchIfEmpty(Mono.defer(() -> inRequestContext(context, () -> delete(id,
+                        DocumentSpecification.class, DocumentSpecification.TYPE_DOCUMENT_SPECIFICATION))));
     }
 
     @Override

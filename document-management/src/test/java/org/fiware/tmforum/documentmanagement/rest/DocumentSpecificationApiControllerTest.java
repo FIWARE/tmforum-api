@@ -29,6 +29,7 @@ import java.net.URI;
 import java.time.Clock;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -41,8 +42,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * Tests that every write handler reaches the reference port with the request in scope, although its storage and
- * attachment steps emit off the request thread (AP-9: the reference decorator passes request-less lookups through).
+ * Tests that every write handler reaches the reference port, and every delete handler the gated read, with the
+ * request in scope, although their storage and attachment steps emit off the request thread (AP-9: the reference
+ * decorator passes request-less lookups through, and so does the entity decorator).
  */
 class DocumentSpecificationApiControllerTest {
 
@@ -55,12 +57,18 @@ class DocumentSpecificationApiControllerTest {
 		CREATE, PATCH_WITHOUT_ATTACHMENT_SERVICE, PATCH_WITH_ATTACHMENT_SERVICE, PATCH_OF_AN_UNSTORED_ID
 	}
 
+	/** The delete handler paths that reach the gated read after an async step. */
+	enum Delete {
+		WITH_ATTACHMENT_SERVICE, WITHOUT_ATTACHMENT_SERVICE, OF_AN_UNSTORED_ID
+	}
+
 	private final ReferenceReadRepository references = mock(ReferenceReadRepository.class);
 	private final EntityRepository repository = mock(EntityRepository.class);
 	private final TMForumMapper mapper = mock(TMForumMapper.class);
 	private final AttachmentService attachmentService = mock(AttachmentService.class);
 	private final EntityEventPublisher publisher = mock(EntityEventPublisher.class);
 	private final AtomicReference<Boolean> requestAtLookup = new AtomicReference<>();
+	private final List<Boolean> requestAtRead = new CopyOnWriteArrayList<>();
 
 	@BeforeEach
 	void stubLookups() {
@@ -108,6 +116,39 @@ class DocumentSpecificationApiControllerTest {
 		response.block();
 
 		assertEquals(Boolean.TRUE, requestAtLookup.get(), "findReferences must be entered with the request present.");
+	}
+
+	/**
+	 * The gated read inside {@code delete} decides whether the caller may see the entity at all. Entered without the
+	 * request, the decorator passes it through, and a caller denied the read would delete the entity.
+	 */
+	@ParameterizedTest
+	@EnumSource(Delete.class)
+	void theGatedDeleteSeesTheRequest(Delete delete) {
+		DocumentSpecificationApiController controller = controller(
+				delete == Delete.WITHOUT_ATTACHMENT_SERVICE ? null : attachmentService);
+		when(attachmentService.deleteAttachments(any())).thenReturn(offThread(Mono.empty()));
+		when(publisher.deleteWithEvent(any(URI.class), anyList())).thenReturn(offThread(Mono.empty()));
+		// the handler's own retrieve, then the read inside delete; an unstored id misses the first one
+		Mono<DocumentSpecification> stored = recordingRead(offThread(Mono.just(specWithReferences())));
+		when(repository.get(URI.create(SPEC_ID), DocumentSpecification.class)).thenReturn(
+				delete == Delete.OF_AN_UNSTORED_ID ? recordingRead(offThread(Mono.empty())) : stored, stored);
+
+		Mono<?> response = ServerRequestContext.with(HttpRequest.DELETE("/documentSpecification/" + SPEC_ID),
+				(Supplier<Mono<?>>) () -> controller.deleteDocumentSpecification(SPEC_ID));
+		// subscribed outside the request scope, like a server that does not propagate it into storage pipelines
+		response.block();
+
+		assertEquals(2, requestAtRead.size(), "The handler must retrieve the entity and then read it for the delete.");
+		assertEquals(Boolean.TRUE, requestAtRead.get(1), "The gated read must be entered with the request present.");
+	}
+
+	/** Records whether the request is in scope when the read is subscribed. */
+	private Mono<DocumentSpecification> recordingRead(Mono<DocumentSpecification> read) {
+		return Mono.defer(() -> {
+			requestAtRead.add(ServerRequestContext.currentRequest().isPresent());
+			return read;
+		});
 	}
 
 	private DocumentSpecificationApiController controller(AttachmentService attachments) {
