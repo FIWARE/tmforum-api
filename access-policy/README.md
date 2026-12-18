@@ -31,6 +31,13 @@ access-policy:
 here. `jwt.jwks-uri` must be `https` unless its host is loopback, because whoever can alter that network path can
 substitute the signing keys and mint any identity. The guard fails the start on either.
 
+> **Switching the feature on hides nothing by itself.** `default-decision` is `allow`, so an entity that carries
+> no `accessPolicy` stays readable by everyone, anonymous callers included; only entities that carry a policy are
+> decided by the PDP. That keeps an existing deployment working when the feature is switched on, and it means a
+> governed type is *not* locked down until its entities carry policies. To make a missing policy a denial instead,
+> set `default-decision: deny` — and `default-decision-use: deny` for ordering and quoting — which hides every
+> entity nobody has written a policy for yet.
+
 The PDP must answer `POST {pdp.url}{pdp.path}` with `200 {"allow": true|false, "explanation": ["…"]}`; any other
 answer counts as a PDP failure. The request shape is in
 [ARCHITECTURE.md § The PDP contract](../doc/access-policies/ARCHITECTURE.md#the-pdp-contract). Policies are not

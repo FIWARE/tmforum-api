@@ -37,8 +37,12 @@ With the feature on, a provider writes one ODRL policy on the entity and gets:
 | The provider keeps reading its own restricted entity | a rule on `tmf:relatedParty` ([proposed form](./POLICY_EXAMPLES.md#the-owner-keeps-reading-its-own-entity)) | **not yet**, same reason; name the provider's DID in `$.identity` instead |
 | Nothing — the entity stays public | no policy; `default-decision` applies | yes |
 
-Four properties are worth knowing before you design around it:
+Five properties are worth knowing before you design around it:
 
+* **Switching it on hides nothing by itself.** An entity without a policy falls to `default-decision`,
+  which is `allow`: it stays readable by everyone until someone writes a policy for it. Enabling the
+  feature is therefore safe for a running deployment, and it is not a lock-down. `default-decision: deny`
+  turns the absence of a policy into a denial instead.
 * **The policy travels with the entity.** Nothing is registered at the PDP and there is no second
   store to keep in sync. Writing the entity is writing the policy.
 * **One policy, one answer on every path.** Listing, reading by id, and naming the entity in a write
