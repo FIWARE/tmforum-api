@@ -46,7 +46,7 @@ public class TMForumEventHandler extends EventHandler {
 	 * Pages a lookup reads at most, so a backend that keeps answering with a full page cannot spin forever. At the
 	 * page size that is {@value #SUBSCRIPTION_PAGE_SIZE} x {@value #MAX_SUBSCRIPTION_PAGES} hubs of one event.
 	 */
-	static final int MAX_SUBSCRIPTION_PAGES = 100;
+	public static final int MAX_SUBSCRIPTION_PAGES = 100;
 
 	private static final String ENTITIES_ATTRIBUTE = "entities";
 	private static final String EVENT_TYPES_ATTRIBUTE = "eventTypes";
@@ -83,8 +83,9 @@ public class TMForumEventHandler extends EventHandler {
 	}
 
 	/**
-	 * Uncached lookup of the first {@value #SUBSCRIPTION_PAGE_SIZE} hubs taking an event. Outbox retries reuse one
-	 * event time, so a cached list would outlive hubs registered or deleted since the row's first attempt.
+	 * Uncached lookup of the hubs taking an event, at most {@value #SUBSCRIPTION_PAGE_SIZE} x
+	 * {@value #MAX_SUBSCRIPTION_PAGES}. Outbox retries reuse one event time, so a cached list would outlive hubs
+	 * registered or deleted since the row's first attempt.
 	 */
 	public Mono<List<TMForumSubscription>> findSubscriptions(EventDetails eventDetails) {
 		return findSubscriptions(eventDetails.entityType(), eventDetails.eventType());

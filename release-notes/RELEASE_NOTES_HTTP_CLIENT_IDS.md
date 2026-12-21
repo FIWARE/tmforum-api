@@ -49,8 +49,10 @@ disabled certificate checks for every listener.
 
 On PostgreSQL, TMForum events are delivered from the outbox, and `tmforum.outbox.lease` (default `10m`) must exceed
 the time a batch may take: ceil(hubs / delivery concurrency) x (connect + read timeout) of the `notifications`
-client. With at most 100 hubs per event, delivered 16 at a time, and Micronaut's defaults (30s + 10s), that is
-7 x 40s = 280s. Raising the connect or read timeout under
+client, for the most hubs any one event reaches. Hubs are delivered 16 at a time. At Micronaut's defaults
+(30s + 10s), 100 hubs take 7 x 40s = 280s, and the default lease covers up to 224 hubs per event (14 x 40s = 560s).
+One event can reach up to 10,000 hubs (100 pages of 100), which takes 625 x 40s, about 7h. A deployment with more
+than 224 hubs on one event must raise `tmforum.outbox.lease` to match. Raising the connect or read timeout under
 `micronaut.http.services.notifications.*`, or under `micronaut.http.client.*` while no `notifications` key is set,
 means raising `tmforum.outbox.lease` too. Otherwise another instance claims the rows again while they are still
 being delivered. The bound is documented on

@@ -16,9 +16,12 @@ import java.time.Duration;
  * The rows of a batch, and an update's two change events, are delivered concurrently, the hubs of one event at most
  * {@value NotificationSender#DELIVERY_CONCURRENCY} at a time, so a batch can take
  * ceil(hubs / {@value NotificationSender#DELIVERY_CONCURRENCY}) x (connect + read timeout) of the
- * {@value NotificationSender#SERVICE_ID} client. With at most {@value TMForumEventHandler#SUBSCRIPTION_PAGE_SIZE} hubs
- * per event and Micronaut's defaults (30s + 10s) that is 7 x 40s = 280s. {@code lease} must exceed it, or another
- * instance claims the rows again while they are still being delivered. The timeouts come from
+ * {@value NotificationSender#SERVICE_ID} client, for the most hubs any of its events reaches. {@code lease} must exceed
+ * it, or another instance claims the rows again while they are still being delivered. At Micronaut's defaults
+ * (30s + 10s), 100 hubs take 7 x 40s = 280s and the default {@code lease} of {@value #DEFAULT_LEASE} covers up to 224
+ * hubs per event (14 x 40s = 560s). An event can reach up to {@value TMForumEventHandler#SUBSCRIPTION_PAGE_SIZE} x
+ * {@value TMForumEventHandler#MAX_SUBSCRIPTION_PAGES} hubs (625 x 40s, about 7h), so a deployment with more hubs per
+ * event raises {@code lease}. The timeouts come from
  * {@value NotificationSender#SERVICE_PREFIX}.*, else {@code micronaut.http.client.*}; raising them means raising
  * {@code lease} too. A scheduled poll or housekeeping run still going after {@code lease} is cancelled and logged as
  * failed.
