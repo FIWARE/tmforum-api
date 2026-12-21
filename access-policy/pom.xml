@@ -119,8 +119,8 @@
 
     <build>
         <plugins>
-            <!-- exports only the IT environment (PDP stub, JWKS, tokens) and the UC-1 term fixture, so the test beans, the other
-                 fixtures and the logging config stay out of every consumer -->
+            <!-- exports only the IT environment (PDP stub, JWKS, tokens), the UC-1 term fixture and TunnelingProxy, so the
+                 test beans, the other fixtures and the logging config stay out of every consumer -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>

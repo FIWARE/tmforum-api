@@ -136,7 +136,7 @@
             <artifactId>junit-jupiter</artifactId>
         </dependency>
 
-        <!-- runtime for the @MicronautTest regression tests of the mapping library and the HTTP codec -->
+        <!-- TunnelingProxy for NotificationSenderClientTest -->
         <dependency>
             <groupId>org.fiware.tmforum</groupId>
             <artifactId>access-policy</artifactId>
@@ -144,6 +144,7 @@
             <type>test-jar</type>
             <scope>test</scope>
         </dependency>
+        <!-- runtime for the @MicronautTest regression tests of the mapping library and the HTTP codec -->
         <dependency>
             <groupId>io.micronaut.test</groupId>
             <artifactId>micronaut-test-junit5</artifactId>
