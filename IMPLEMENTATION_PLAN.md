@@ -24,8 +24,13 @@ Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/HttpJwkSetPr
   parameterized test.
 - Tests: add a parameterized test, either in `HttpJwkSetProviderHttpTest` or in a new
   `HttpJwkSetProviderClientTest`. It starts `ApplicationContext.run(config)` like `resolvesAgainstTheFetchedKeys`,
-  with two local `com.sun.net.httpserver.HttpServer`s: the JWKS origin and a "proxy". The proxy is a plain HTTP
-  server that receives absolute-form requests and counts hits on `/jwks`. Cases:
+  with two local servers: the JWKS origin and a "proxy". Before writing the proxy assertion, check how the netty
+  client in use talks to an HTTP proxy for a plain-http target: absolute-form (`GET http://host/jwks`) or a
+  `CONNECT host:port` tunnel (netty's `HttpProxyHandler` tunnels). `com.sun.net.httpserver.HttpServer` routes by path
+  and never dispatches a `CONNECT` to a `/jwks` context, so the proxy stub is a raw `ServerSocket` (or a root `/`
+  context, if absolute-form is confirmed) that counts every request it receives, whatever the method or target, and
+  answers it (`200` with the key set for absolute-form, `200 Connection established` plus a relay to the origin for
+  `CONNECT`). The cases assert on that count. Cases:
   1. `micronaut.http.services.jwks.proxy-type=http` plus `proxy-address` set to the proxy: the fetch goes through
      the proxy.
   2. The default client is proxied (`micronaut.http.client.proxy-*`) and `micronaut.http.services.jwks.proxy-type=direct`:
@@ -46,6 +51,7 @@ Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/HttpJwkSetPr
 ### Step 2: Named `notifications` client for hub-callback delivery
 Files: `common/src/main/java/org/fiware/tmforum/common/notification/NotificationSender.java`,
 `common/src/test/java/org/fiware/tmforum/common/notification/NotificationSenderTest.java` (plus a new context test),
+`storage-postgresql/src/main/java/org/fiware/tmforum/storage/postgresql/OutboxProperties.java` (Javadoc),
 and `README.md` (the `## Storage backends` / event delivery area, or a short new "HTTP clients" subsection).
 
 - Add `public static final String SERVICE_ID = "notifications"` and `SERVICE_PREFIX` to `NotificationSender`.
@@ -55,13 +61,24 @@ and `README.md` (the `## Storage backends` / event delivery area, or a short new
 - `NotificationSenderTest` builds the sender with `new NotificationSender(httpClient)`. It keeps compiling with the
   explicit constructor, so no change is needed beyond what the compiler reports.
 - Add one test showing that a `micronaut.http.services.notifications.*` setting reaches delivery and not the default
-  client. Use the same local-server/proxy pattern as step 1 with a callback on a local `HttpServer`, and make it
-  parameterized (named proxy versus default proxy plus `notifications` DIRECT). Build a minimal `ApplicationContext`
-  and get `NotificationSender` from it. If starting `common`'s context pulls in too many beans, build the client
-  through `HttpClientRegistry`/`@Client` in a small `@MicronautTest` like `ServerWiringRegressionTest`.
+  client. Use the same origin/proxy stubs as step 1 (the proxy counts every request, whatever its method or target)
+  with a callback on a local `HttpServer`, and make it parameterized (named proxy versus default proxy plus
+  `notifications` DIRECT). The test must resolve `NotificationSender` itself (`ctx.getBean(NotificationSender.class)`)
+  and assert where its delivery goes, so a dropped `@Client` qualifier or a constructor that falls back to the default
+  client fails it. Do not replace this with a client built through `HttpClientRegistry`/`@Client`: that only tests
+  Micronaut's routing. If `common`'s full context pulls in too many beans, shrink the context instead (e.g.
+  `ApplicationContext.builder()` with only the packages/properties `NotificationSender` needs, or disable unrelated
+  beans by property), but still get the sender from it.
 - Docs: in the root `README.md`, list the outgoing client ids and what each one reaches: `ngsi` and `ngsihealth`
-  (broker), `notifications` (TMForum hub callbacks, both backends) and, with access-policy, `pdp` and `jwks`. Say that
-  callback urls are absolute, so `micronaut.http.services.notifications.url` has no effect.
+  (broker), `notifications` (hub callbacks of both notification paths: TMForum events through `TMForumEventHandler`
+  on both backends, and the NGSI-LD-forwarded events through `NgsiLdEventHandler` on the brokers) and, with
+  access-policy, `pdp` and `jwks`. Say that callback urls are absolute, so
+  `micronaut.http.services.notifications.url` has no effect.
+- `storage-postgresql/src/main/java/org/fiware/tmforum/storage/postgresql/OutboxProperties.java`: its Javadoc derives
+  the `lease` bound from "connect + read timeout of the notification client" with Micronaut's defaults (30s + 10s).
+  Name the client there: the timeouts come from `micronaut.http.services.notifications.*` (falling back to
+  `micronaut.http.client.*`), and an operator who raises them must raise `tmforum.outbox.lease` so it still exceeds
+  ceil(hubs / `DELIVERY_CONCURRENCY`) x (connect + read timeout). Javadoc only, no code change.
 - Acceptance: `mvn test -pl common -am` is green. `TMForumEventHandlerTest`, `NgsiLdEventHandlerTest` and the
   storage-postgresql outbox tests still compile (`mvn test -pl storage-postgresql -am -DskipITs`).
 
@@ -69,11 +86,14 @@ and `README.md` (the `## Storage backends` / event delivery area, or a short new
 Files: `release-notes/RELEASE_NOTES_HTTP_CLIENT_IDS.md` (new), `README.md` `## Release notes` table, `AGENTS.md`.
 
 - The release note states:
-  - What changed: the key-set fetch uses client id `jwks` and hub delivery uses `notifications`.
+  - What changed: the key-set fetch uses client id `jwks`, and hub delivery of both notification paths (TMForum
+    events and NGSI-LD-forwarded events) uses `notifications`.
   - Why: the ticket's DSC scenario, a proxy plus a privately signed verifier certificate together with hubs.
   - The new prefixes, and the rejected `micronaut.http.services.jwks.url(s)/path`.
   - Compatibility: existing `micronaut.http.client.*` settings keep applying to both until a named prefix is set.
     Use the ssl inheritance behaviour verified in step 1. Moving the settings is optional.
+  - Outbox coupling (PostgreSQL): raising the connect or read timeout under `micronaut.http.services.notifications.*`
+    (or `micronaut.http.client.*`) requires raising `tmforum.outbox.lease` too, per the bound in `OutboxProperties`.
   - A sample env block for the ticket's scenario, e.g. `MICRONAUT_HTTP_SERVICES_JWKS_PROXY_TYPE: HTTP`,
     `MICRONAUT_HTTP_SERVICES_JWKS_PROXY_ADDRESS`, `MICRONAUT_HTTP_SERVICES_JWKS_SSL_INSECURE_TRUST_ALL_CERTIFICATES`
     (or a truststore), and no global `MICRONAUT_HTTP_CLIENT_*` overrides.
