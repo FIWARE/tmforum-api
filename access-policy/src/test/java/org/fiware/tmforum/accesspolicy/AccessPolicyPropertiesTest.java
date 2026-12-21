@@ -46,6 +46,9 @@ class AccessPolicyPropertiesTest {
 
 	private static final String PDP_SERVICE_URL_KEY = "micronaut.http.services.pdp.url";
 	private static final String PDP_SERVICE_URLS_KEY = "micronaut.http.services.pdp.urls";
+	private static final String JWKS_SERVICE_URL_KEY = "micronaut.http.services.jwks.url";
+	private static final String JWKS_SERVICE_URLS_KEY = "micronaut.http.services.jwks.urls";
+	private static final String JWKS_SERVICE_PATH_KEY = "micronaut.http.services.jwks.path";
 
 	private static String key(String suffix) {
 		return AccessPolicyProperties.PREFIX + "." + suffix;
@@ -412,6 +415,7 @@ class AccessPolicyPropertiesTest {
 	private static Stream<Arguments> acceptedJwtSettings() {
 		return Stream.of(
 				Arguments.of(Map.of(key("enabled"), "false")),
+				Arguments.of(Map.of(key("enabled"), "false", JWKS_SERVICE_URL_KEY, VALID_JWKS_URI)),
 				Arguments.of(Map.of(key("mode"), "observe")),
 				Arguments.of(Map.of(key("enabled"), "true", key("jwt.jwks-uri"), VALID_JWKS_URI,
 						key("jwt.issuer"), VALID_ISSUER, key("jwt.audience"), VALID_AUDIENCE,
@@ -487,10 +491,18 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("zero decision ttl", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
 						key("decision-ttl"), "0s")), key("decision-ttl")),
 				Arguments.of("negative decision ttl", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
-						key("decision-ttl"), "PT-1S")), key("decision-ttl")));
+						key("decision-ttl"), "PT-1S")), key("decision-ttl")),
+				// the key set is fetched from the absolute jwt.jwks-uri, so a jwks service endpoint would never be used
+				Arguments.of("jwks service url", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
+						JWKS_SERVICE_URL_KEY, VALID_JWKS_URI)), JWKS_SERVICE_URL_KEY),
+				Arguments.of("jwks service urls", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
+						JWKS_SERVICE_URLS_KEY, List.of(VALID_JWKS_URI))), JWKS_SERVICE_URLS_KEY),
+				Arguments.of("jwks service path", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
+						JWKS_SERVICE_PATH_KEY, "/certs")), JWKS_SERVICE_PATH_KEY));
 	}
 
-	@DisplayName("An enabled access control needs exactly one absolute http(s) PDP endpoint, a path and positive timeouts.")
+	@DisplayName("An enabled access control needs exactly one absolute http(s) PDP endpoint, a path and positive "
+			+ "timeouts, and no jwks service endpoint.")
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("invalidPdpEndpoints")
 	void invalidPdpEndpointFailsStartup(String name, Map<String, Object> configuration, String rejectedKey) {
@@ -504,7 +516,9 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("service urls", enabledWith(Map.of(PDP_SERVICE_URLS_KEY, List.of(VALID_PDP_URL)))),
 				Arguments.of("service url with root path", enabledWith(Map.of(PDP_SERVICE_URL_KEY, VALID_PDP_URL + "/"))),
 				Arguments.of("service url and service path", enabledWith(Map.of(PDP_SERVICE_URL_KEY, VALID_PDP_URL,
-						"micronaut.http.services.pdp.path", "/base"))));
+						"micronaut.http.services.pdp.path", "/base"))),
+				Arguments.of("jwks service without endpoint", enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL,
+						"micronaut.http.services.jwks.proxy-type", "direct"))));
 	}
 
 	@DisplayName("Either PDP endpoint starts an enabled access control with a PDP client.")

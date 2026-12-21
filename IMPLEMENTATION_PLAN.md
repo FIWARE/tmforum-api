@@ -47,6 +47,21 @@ Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/HttpJwkSetPr
   ARCHITECTURE.md config sample.
 - Acceptance: `mvn test -pl access-policy -am` is green, and no other bean in access-policy injects the default
   client.
+- Findings (micronaut-http-client 5.2.17, recorded during step 1):
+  - The client talks to an HTTP proxy only via a `CONNECT` tunnel (netty `HttpProxyHandler`), even for plain http.
+  - Without any `services.<id>.*` key, a named client uses the default `HttpClientConfiguration` (case 3 holds).
+    With one, `ServiceHttpClientConfiguration` copies the default (proxy, timeouts, `ssl`). Any `services.<id>.ssl.*`
+    key replaces the copied `ssl` block as a whole, so nothing from `micronaut.http.client.ssl.*` is merged in.
+  - Case 2 does not work out of the box. The service inherits the default `proxy-address`, and
+    `resolveProxy` builds `new Proxy(DIRECT, address)`, which throws `IllegalArgumentException` on every request.
+    Step 1 adds `DirectProxyAddressListener`, a `BeanCreatedEventListener<ServiceHttpClientConfiguration>` that drops
+    the inherited address of every service whose type is DIRECT (Java rejects that combination for any service, so
+    it covers `jwks` and `pdp`). It lives in access-policy behind `access-policy.enabled`, like every bean there.
+    Step 2 removes that gate instead of copying the class: access-policy is on every module's classpath through
+    `common`, so the one ungated copy covers `notifications`, `ngsi` and `ngsihealth` too. Moving it down to `common`
+    does not work, since access-policy sits below `common` and its own DIRECT tests would lose the listener. Step 2
+    adds a disabled-access-policy `notifications` case to `DirectProxyAddressListenerTest`, and step 3 records the
+    one ungated bean as the exception to the access-policy gate rule in `AGENTS.md`.
 
 ### Step 2: Named `notifications` client for hub-callback delivery
 Files: `common/src/main/java/org/fiware/tmforum/common/notification/NotificationSender.java`,
@@ -63,7 +78,7 @@ and `README.md` (the `## Storage backends` / event delivery area, or a short new
 - Add one test showing that a `micronaut.http.services.notifications.*` setting reaches delivery and not the default
   client. Use the same origin/proxy stubs as step 1 (the proxy counts every request, whatever its method or target)
   with a callback on a local `HttpServer`, and make it parameterized (named proxy versus default proxy plus
-  `notifications` DIRECT). The test must resolve `NotificationSender` itself (`ctx.getBean(NotificationSender.class)`)
+  `notifications` DIRECT; the DIRECT case needs `DirectProxyAddressListener`, ungated as step 1's findings say). The test must resolve `NotificationSender` itself (`ctx.getBean(NotificationSender.class)`)
   and assert where its delivery goes, so a dropped `@Client` qualifier or a constructor that falls back to the default
   client fails it. Do not replace this with a client built through `HttpClientRegistry`/`@Client`: that only tests
   Micronaut's routing. If `common`'s full context pulls in too many beans, shrink the context instead (e.g.

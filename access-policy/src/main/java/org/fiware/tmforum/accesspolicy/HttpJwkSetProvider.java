@@ -28,6 +28,10 @@ import java.util.function.Supplier;
 @Requires(property = AccessPolicyProperties.ENABLED_PROPERTY, value = "true")
 public class HttpJwkSetProvider implements JwkSetProvider {
 
+	/** Own client id, so proxy, ssl and timeouts of the key-set fetch never leak into other default-client callers. */
+	static final String SERVICE_ID = "jwks";
+	static final String SERVICE_PREFIX = "micronaut.http.services." + SERVICE_ID;
+
 	static final Duration JWKS_REFRESH_INTERVAL = Duration.ofMinutes(5);
 	/** Lifetime of a failure or a fallback, and the minimum distance between two fetches forced by {@link #refresh()}. */
 	static final Duration JWKS_MIN_REFRESH_INTERVAL = Duration.ofSeconds(30);
@@ -43,7 +47,7 @@ public class HttpJwkSetProvider implements JwkSetProvider {
 	private final AtomicReference<Mono<JWKSet>> cache;
 
 	@Inject
-	public HttpJwkSetProvider(AccessPolicyProperties properties, @Client HttpClient httpClient) {
+	public HttpJwkSetProvider(AccessPolicyProperties properties, @Client(id = SERVICE_ID) HttpClient httpClient) {
 		this(() -> Mono.from(httpClient.retrieve(
 				HttpRequest.GET(properties.getJwt().getJwksUri())
 						.accept(MediaType.APPLICATION_JSON_TYPE, MediaType.of(JWK_SET_MEDIA_TYPE)),
