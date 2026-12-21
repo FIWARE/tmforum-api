@@ -307,6 +307,27 @@ guarantee only, so this difference is pending acceptance as well.
 The inline-reference limitations are listed in
 [RELEASE_NOTES_INLINE_REFERENCES.md](release-notes/RELEASE_NOTES_INLINE_REFERENCES.md#known-limitations).
 
+## Outgoing HTTP clients
+
+Every outgoing call uses a named Micronaut client, so `micronaut.http.services.<id>.*` (proxy, ssl, timeouts) applies
+to that call alone. Without any key under the prefix, the call uses the default client settings
+(`micronaut.http.client.*`). Once one key is set, the service copies the default settings and overrides them key by key,
+except `ssl`: a single `services.<id>.ssl.*` key replaces the whole default ssl block. With `proxy-type: direct`, a
+client bypasses a proxy set on the default client.
+
+| Client id       | Reaches                                                                                                                                                                                       |
+|-----------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `ngsi`          | the NGSI-LD broker (broker backends only), base url `micronaut.http.services.ngsi.url`                                                                                                        |
+| `ngsihealth`    | the broker's health endpoint for readiness (broker backends only)                                                                                                                             |
+| `notifications` | the hub callbacks of both notification paths: TMForum events (`TMForumEventHandler`, both backends) and the NGSI-LD-forwarded events (`NgsiLdEventHandler`, broker backends only)           |
+| `pdp`           | the policy decision point, with [access-policy](access-policy/README.md) enabled                                                                                                              |
+| `jwks`          | the verifier's key set (`access-policy.jwt.jwks-uri`), with access-policy enabled; `url`, `urls` and `path` are rejected                                                                      |
+
+Callback urls are absolute, so `micronaut.http.services.notifications.url` has no effect. On PostgreSQL,
+`tmforum.outbox.lease` must exceed the delivery time those timeouts allow: raising the `notifications` connect or read
+timeout means raising the lease too (see
+[OutboxProperties](storage-postgresql/src/main/java/org/fiware/tmforum/storage/postgresql/OutboxProperties.java)).
+
 ## References to other deployments
 
 A reference whose `href` names one of the hosts in `references.external-hosts` (`REFERENCES_EXTERNAL_HOSTS`) is

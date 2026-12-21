@@ -10,17 +10,19 @@ import io.micronaut.http.HttpHeaders;
 import io.micronaut.http.HttpRequest;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.client.HttpClient;
-import lombok.RequiredArgsConstructor;
+import io.micronaut.http.client.annotation.Client;
 import lombok.extern.slf4j.Slf4j;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
 
-@RequiredArgsConstructor
 @Bean
 @Slf4j
 public class NotificationSender {
+    public static final String SERVICE_ID = "notifications";
+    public static final String SERVICE_PREFIX = "micronaut.http.services." + SERVICE_ID;
+
     private final HttpClient httpClient;
 
     public static final int DELIVERY_CONCURRENCY = 16;
@@ -33,6 +35,13 @@ public class NotificationSender {
             .intervalFunction(IntervalFunction.ofExponentialBackoff())
             .failAfterMaxAttempts(true)
             .build());
+
+    /**
+     * Named, so {@value #SERVICE_PREFIX}.* configures hub delivery apart from the other outgoing calls.
+     */
+    public NotificationSender(@Client(id = SERVICE_ID) HttpClient httpClient) {
+        this.httpClient = httpClient;
+    }
 
     private Mono<HttpResponse<Object>> sendToClient(TMForumNotification notification) {
         HttpRequest<?> req = HttpRequest.POST(notification.callback(), notification.event())

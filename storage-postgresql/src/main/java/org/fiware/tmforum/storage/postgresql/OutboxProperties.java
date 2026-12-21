@@ -15,11 +15,13 @@ import java.time.Duration;
  * per-entity order, each row backs off on its own; consumers order by {@code eventTime}, the row's creation time.
  * The rows of a batch, and an update's two change events, are delivered concurrently, the hubs of one event at most
  * {@value NotificationSender#DELIVERY_CONCURRENCY} at a time, so a batch can take
- * ceil(hubs / {@value NotificationSender#DELIVERY_CONCURRENCY}) x (connect + read timeout) of the notification
- * client. With at most {@value TMForumEventHandler#SUBSCRIPTION_PAGE_SIZE} hubs per event and Micronaut's defaults
- * (30s + 10s) that is 7 x 40s = 280s. {@code lease} must exceed it, or another instance claims the rows again while
- * they are still being delivered. A scheduled poll or housekeeping run still going after {@code lease} is cancelled
- * and logged as failed.
+ * ceil(hubs / {@value NotificationSender#DELIVERY_CONCURRENCY}) x (connect + read timeout) of the
+ * {@value NotificationSender#SERVICE_ID} client. With at most {@value TMForumEventHandler#SUBSCRIPTION_PAGE_SIZE} hubs
+ * per event and Micronaut's defaults (30s + 10s) that is 7 x 40s = 280s. {@code lease} must exceed it, or another
+ * instance claims the rows again while they are still being delivered. The timeouts come from
+ * {@value NotificationSender#SERVICE_PREFIX}.*, else {@code micronaut.http.client.*}; raising them means raising
+ * {@code lease} too. A scheduled poll or housekeeping run still going after {@code lease} is cancelled and logged as
+ * failed.
  */
 @ConfigurationProperties(OutboxProperties.PREFIX)
 public record OutboxProperties(

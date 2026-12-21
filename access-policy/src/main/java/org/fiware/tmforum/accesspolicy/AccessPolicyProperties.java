@@ -20,8 +20,9 @@ public class AccessPolicyProperties {
 
 	public static final String PREFIX = "access-policy";
 	/**
-	 * Key every bean of the feature is {@code @Requires}-gated on with value {@code true}. That gate compares the raw
-	 * string exactly, so the guard accepts only lowercase {@code true} or {@code false} here.
+	 * Key every bean of the feature (but {@link DirectProxyAddressListener}) is {@code @Requires}-gated on with value
+	 * {@code true}. That gate compares the raw string exactly, so the guard accepts only lowercase {@code true} or
+	 * {@code false} here.
 	 */
 	public static final String ENABLED_PROPERTY = PREFIX + ".enabled";
 
