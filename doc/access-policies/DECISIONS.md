@@ -269,7 +269,9 @@ Those that do have existing entities with no policies and infrastructure callers
 **Decision.** Two independently switchable layers, and no local exemption:
 
 * `access-policy.enabled: false` by default, with every bean `@Requires`-gated — off means the beans
-  do not exist, not that they are configured to do nothing.
+  do not exist, not that they are configured to do nothing. The one exception is
+  `DirectProxyAddressListener`: it fixes `proxy-type: direct` for the named http clients of every module
+  (`notifications`, `ngsi`, ...), not only `pdp` and `jwks`, so it exists either way.
 * `default-decision: allow` — an entity no policy governs behaves as it does today, and a deployment
   with no policies makes zero PDP calls.
 * While the feature is enabled, **every access decision is the PAP's**. The API validates the token
