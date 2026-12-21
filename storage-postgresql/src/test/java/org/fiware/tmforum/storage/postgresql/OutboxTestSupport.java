@@ -51,12 +51,17 @@ final class OutboxTestSupport {
         };
     }
 
+    /**
+     * Clears the test entities and the whole outbox. The outbox is cleared unfiltered, because the dispatcher's
+     * gauges count every row of the table, whatever its type: a row of another test's type, e.g. the
+     * {@code test-versioned-catalog} rows {@code PostgresEntityRepositoryIT} leaves behind, would otherwise be
+     * counted as unowned here and make the assertion depend on the order the test classes run in.
+     */
     static void cleanUp(ConnectionFactory connectionFactory) {
         Object types = TEST_TYPES.toArray(String[]::new);
         query(connectionFactory, "DELETE FROM " + QUALIFIED_ENTITY_TABLE + " WHERE type = ANY($1)", row -> row,
                 types);
-        query(connectionFactory, "DELETE FROM " + QUALIFIED_OUTBOX_TABLE + " WHERE entity_type = ANY($1)",
-                row -> row, types);
+        query(connectionFactory, "DELETE FROM " + QUALIFIED_OUTBOX_TABLE, row -> row);
     }
 
     static <T> List<T> query(ConnectionFactory connectionFactory, String sql, Function<Readable, T> rowMapper,

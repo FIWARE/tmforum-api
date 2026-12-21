@@ -1,0 +1,16 @@
+{
+  "id": "urn:ngsi-ld:category:equivalence",
+  "href": "urn:ngsi-ld:category:equivalence",
+  "description": "Every mapped attribute of a category",
+  "isRoot": false,
+  "lifecycleStatus": "Active",
+  "lastUpdate": "2026-02-01T08:30:00Z",
+  "name": "Compute",
+  "parentId": "urn:ngsi-ld:category:root",
+  "version": "1.0",
+  "productOffering": [{ "id": "urn:ngsi-ld:product-offering:compute", "name": "Compute EU" }],
+  "subCategory": [{ "id": "urn:ngsi-ld:category:gpu", "name": "GPU", "version": "1.0" }],
+  "validFor": { "startDateTime": "2026-01-01T00:00:00Z", "endDateTime": "2027-01-01T00:00:00Z" },
+  "@baseType": "Category",
+  "@type": "Category"
+}

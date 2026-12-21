@@ -44,6 +44,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -361,6 +362,11 @@ public abstract class AbstractEntityRepositoryContractTest<T, O> {
         assertGetDoesNotResolveReferences(requireReferenceFixture());
     }
 
+    @Test
+    void findEntitiesReturnsReferenceListsIntact() {
+        assertListedReferencesIntact(requireReferenceFixture());
+    }
+
     private <R> void assertCreatedReferencesRoundTripIntact(ReferenceFixture<R> references) {
         R created = references.newEntity(references.newId());
         URI id = create(references, created);
@@ -391,6 +397,31 @@ public abstract class AbstractEntityRepositoryContractTest<T, O> {
             return;
         }
         assertSameReferences(expected, read, "Read after the update.");
+    }
+
+    private <R> void assertListedReferencesIntact(ReferenceFixture<R> references) {
+        R created = references.newEntity(references.newId());
+        URI id = create(references, created);
+        Map<String, List<?>> written = references.references(created);
+        assertTrue(written.values().stream().anyMatch(list -> list.size() > 1),
+                "The fixture has to carry a list of two or more references.");
+
+        PagedResult<R> page = repository().findEntities(FIRST_OFFSET, LIST_LIMIT, references.entityClass(), null,
+                join(List.of(id)), references.storedType()).block(TIMEOUT);
+
+        assertNotNull(page);
+        assertEquals(1, page.items().size(), "The id filter lists the created entity only.");
+        Map<String, List<?>> listed = references.references(page.items().getFirst());
+        if (knownDeviations().contains(KnownDeviation.MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY)) {
+            assertFalse(repository().listsCompleteEntities(),
+                    "An adapter that drops lists from listed entities must not claim to list complete ones.");
+            Map<String, List<?>> shortLists = new HashMap<>(written);
+            shortLists.values().removeIf(list -> list.size() > 1);
+            assertSameReferences(shortLists, listed,
+                    "The list keeps its elements now, drop " + KnownDeviation.MULTI_ELEMENT_LIST_DROPPED_FROM_QUERY);
+            return;
+        }
+        assertSameReferences(written, listed, "Listed after the create.");
     }
 
     // the reference at targetId omits the name its target carries, so that a resolving read would fill it in

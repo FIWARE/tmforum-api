@@ -84,7 +84,7 @@ public class OrganizationApiController extends AbstractPartyApiController<Organi
 
 	@Override
 	public Mono<HttpResponse<Object>> deleteOrganization(String id) {
-		return delete(id, Organization.TYPE_ORGANIZATION);
+		return delete(id, Organization.class, Organization.TYPE_ORGANIZATION);
 	}
 
 	@Override

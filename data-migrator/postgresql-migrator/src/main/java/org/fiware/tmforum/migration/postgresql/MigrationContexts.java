@@ -86,8 +86,16 @@ public class MigrationContexts implements AutoCloseable {
 	// Micronaut prepends these to every context's environments, deduceEnvironment(false) notwithstanding
 	UnaryOperator<String> environmentVariables = System::getenv;
 
+	private final Map<String, Object> commandProperties = new HashMap<>();
 	private ApplicationContext source;
 	private ApplicationContext target;
+
+	/**
+	 * Adds properties a single command sets in whichever context it starts; call it before starting one.
+	 */
+	public void addProperties(Map<String, Object> properties) {
+		commandProperties.putAll(properties);
+	}
 
 	/**
 	 * Starts both contexts; the target runs the Flyway migrations, so it needs the database.
@@ -108,8 +116,13 @@ public class MigrationContexts implements AutoCloseable {
 	 * Starts the target context only, for commands that work on PostgreSQL alone; {@link #source()} stays unavailable.
 	 */
 	public void startTarget() {
+		startTarget(Map.of());
+	}
+
+	// targetOverrides lets tests start the target without a database
+	void startTarget(Map<String, Object> targetOverrides) {
 		rejectInheritedEnvironments();
-		startTargetContext(Map.of());
+		startTargetContext(targetOverrides);
 	}
 
 	/**
@@ -215,6 +228,7 @@ public class MigrationContexts implements AutoCloseable {
 		properties.put(STRICT_RELATIONSHIPS_PROPERTY, false);
 		properties.put(API_EXTENSION_PROPERTY, false);
 		properties.put(ESCAPE_PROPERTY, sourceEscaped);
+		properties.putAll(commandProperties);
 		return properties;
 	}
 

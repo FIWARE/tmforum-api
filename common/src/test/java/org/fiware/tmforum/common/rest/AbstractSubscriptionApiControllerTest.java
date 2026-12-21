@@ -1,6 +1,8 @@
 package org.fiware.tmforum.common.rest;
 
 import io.github.wistefan.mapping.EntityVOMapper;
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpStatus;
 import org.fiware.tmforum.common.CommonConstants;
 import org.fiware.tmforum.common.configuration.GeneralProperties;
 import org.fiware.tmforum.common.configuration.NgsiLdBrokerProperties;
@@ -10,6 +12,7 @@ import org.fiware.tmforum.common.exception.TmForumException;
 import org.fiware.tmforum.common.exception.TmForumExceptionReason;
 import org.fiware.tmforum.common.mapping.SubscriptionMapper;
 import org.fiware.tmforum.common.notification.DirectEntityEventPublisher;
+import org.fiware.tmforum.common.notification.EntityChangeNotifier;
 import org.fiware.tmforum.common.notification.EntityEventPublisher;
 import org.fiware.tmforum.common.notification.EventConstants;
 import org.fiware.tmforum.common.notification.NgsiLdEventHandler;
@@ -66,6 +69,7 @@ class AbstractSubscriptionApiControllerTest {
 	private static final String EVENT_GROUP = EventConstants.EVENT_GROUP_CATALOG;
 	private static final String ENTITY_TYPE = "product-catalog";
 	private static final URI SUBSCRIPTION_ID = URI.create("urn:ngsi-ld:tm-forum-subscription:1");
+	private static final List<String> HUB_TYPES = List.of(TMForumSubscription.TYPE_TM_FORUM_SUBSCRIPTION);
 
 	private static class TestSubscriptionController extends AbstractSubscriptionApiController {
 		TestSubscriptionController(QueryParser queryParser, EntityRepository repository, GeneralProperties generalProperties) {
@@ -76,7 +80,8 @@ class AbstractSubscriptionApiControllerTest {
 				GeneralProperties generalProperties, NgsiLdEventHandler ngsiLdEventHandler) {
 			super(queryParser, null, repository, Map.of(EVENT_GROUP, ENTITY_TYPE), null, ngsiLdEventHandler,
 					generalProperties, mock(EntityVOMapper.class), mock(SubscriptionMapper.class, RETURNS_DEEP_STUBS));
-			setEventPublisher(new DirectEntityEventPublisher(repository, mock(TMForumEventHandler.class)));
+			setEventPublisher(new DirectEntityEventPublisher(repository, mock(TMForumEventHandler.class),
+					new EntityChangeNotifier(List.of())));
 		}
 	}
 
@@ -197,23 +202,29 @@ class AbstractSubscriptionApiControllerTest {
 	}
 
 	@Test
-	public void deleteRemovesTheBrokerSubscriptionBeforeTheEntity() {
-		EntityRepository repository = mock(EntityRepository.class);
-		SubscriptionRepository subscriptionRepository = mock(SubscriptionRepository.class);
-		GeneralProperties properties = new GeneralProperties();
-		TestSubscriptionController controller = new TestSubscriptionController(new QueryParser(new GeneralProperties()), repository,
-				properties);
-		controller.setSubscriptionRepository(subscriptionRepository);
-		URI id = URI.create("urn:ngsi-ld:tm-forum-subscription:1");
+	public void deleteReadsThenRemovesTheBrokerSubscriptionThenTheEntity() {
+		Backend backend = backend(true);
 
-		when(subscriptionRepository.deleteDomainSubscriptionByTmForumSubscription(id)).thenReturn(Mono.empty());
-		when(repository.deleteDomainEntity(id)).thenReturn(Mono.empty());
+		HttpResponse<Object> response = backend.controller().delete(SUBSCRIPTION_ID.toString()).block();
 
-		controller.delete(id.toString()).block();
+		assertEquals(HttpStatus.NO_CONTENT, response.getStatus());
+		InOrder order = inOrder(backend.repository(), backend.subscriptionRepository(), backend.publisher());
+		order.verify(backend.repository()).get(SUBSCRIPTION_ID, TMForumSubscription.class);
+		order.verify(backend.subscriptionRepository()).deleteDomainSubscriptionByTmForumSubscription(SUBSCRIPTION_ID);
+		order.verify(backend.publisher()).deleteWithEvent(SUBSCRIPTION_ID, HUB_TYPES);
+	}
 
-		InOrder order = inOrder(subscriptionRepository, repository);
-		order.verify(subscriptionRepository).deleteDomainSubscriptionByTmForumSubscription(id);
-		order.verify(repository).deleteDomainEntity(id);
+	@Test
+	public void deleteOfAnUnreadableHubRemovesNothing() {
+		Backend backend = backend(true);
+		when(backend.repository().get(SUBSCRIPTION_ID, TMForumSubscription.class)).thenReturn(Mono.empty());
+
+		TmForumException error = assertThrows(TmForumException.class,
+				() -> backend.controller().delete(SUBSCRIPTION_ID.toString()).block());
+
+		assertEquals(TmForumExceptionReason.NOT_FOUND, error.getExceptionReason());
+		verify(backend.subscriptionRepository(), never()).deleteDomainSubscriptionByTmForumSubscription(any());
+		verify(backend.publisher(), never()).deleteWithEvent(any(), any());
 	}
 
 	/** Broker: both NGSI-LD collaborators wired. PostgreSQL: neither is. */
@@ -221,8 +232,8 @@ class AbstractSubscriptionApiControllerTest {
 		return Stream.of(Arguments.of("broker", true), Arguments.of("postgresql", false));
 	}
 
-	private record Backend(TestSubscriptionController controller, EntityEventPublisher publisher,
-			SubscriptionRepository subscriptionRepository) {
+	private record Backend(TestSubscriptionController controller, EntityRepository repository,
+			EntityEventPublisher publisher, SubscriptionRepository subscriptionRepository) {
 	}
 
 	private static Backend backend(boolean broker) {
@@ -242,7 +253,9 @@ class AbstractSubscriptionApiControllerTest {
 		when(subscriptionRepository.deleteDomainSubscriptionByTmForumSubscription(any())).thenReturn(Mono.empty());
 		when(publisher.createWithEvent(any())).thenReturn(Mono.empty());
 		when(publisher.deleteWithEvent(any(), any())).thenReturn(Mono.empty());
-		return new Backend(controller, publisher, subscriptionRepository);
+		when(repository.get(SUBSCRIPTION_ID, TMForumSubscription.class))
+				.thenReturn(Mono.just(new TMForumSubscription(SUBSCRIPTION_ID.toString())));
+		return new Backend(controller, repository, publisher, subscriptionRepository);
 	}
 
 	@ParameterizedTest(name = "{0}")
@@ -284,7 +297,8 @@ class AbstractSubscriptionApiControllerTest {
 
 		verify(backend.subscriptionRepository(), broker ? times(1) : never())
 				.deleteDomainSubscriptionByTmForumSubscription(SUBSCRIPTION_ID);
-		verify(backend.publisher()).deleteWithEvent(SUBSCRIPTION_ID,
-				List.of(TMForumSubscription.TYPE_TM_FORUM_SUBSCRIPTION));
+		InOrder order = inOrder(backend.repository(), backend.publisher());
+		order.verify(backend.repository()).get(SUBSCRIPTION_ID, TMForumSubscription.class);
+		order.verify(backend.publisher()).deleteWithEvent(SUBSCRIPTION_ID, HUB_TYPES);
 	}
 }

@@ -1,6 +1,9 @@
 package org.fiware.tmforum.migration.postgresql;
 
+import io.micronaut.context.ApplicationContext;
 import io.r2dbc.spi.ConnectionFactory;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
+import org.fiware.tmforum.accesspolicy.ResourceConstraintDetector;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.ExitCode;
@@ -9,7 +12,9 @@ import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.ParameterException;
 import picocli.CommandLine.Spec;
+import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.net.URI;
 import java.nio.file.Path;
@@ -33,11 +38,13 @@ public class Application implements Runnable {
 	private static final String DEFAULT_PAGE_SIZE = "100";
 	private static final String DEFAULT_SAMPLE_SIZE = "50";
 	private static final String DEFAULT_FULL_CHECK_THRESHOLD = "1000";
-	private static final String TARGET_POSTGRESQL = "postgresql";
-	private static final String TARGET_BROKER = "broker";
+	static final String TARGET_POSTGRESQL = "postgresql";
+	static final String TARGET_BROKER = "broker";
 	static final String CONFIRM_CUTOVER_FINAL = "--confirm-cutover-final";
 	static final String CONFIRMATION_MISSING = "cleanup-subscriptions breaks hub notifications on the broker, which a "
 			+ "rollback relies on. Run it after the rollback window with " + CONFIRM_CUTOVER_FINAL + ", or use --dry-run.";
+	// a dry run whose findings change who may order: a rollout pipeline gates on it before deploying
+	static final int ORDER_FINDINGS_EXIT_CODE = 3;
 	private static final String DEFAULT_REPLAY_TIMEOUT_SECONDS = "30";
 	private static final String DEFAULT_REPLAY_REPORT = "replay-report.json";
 	static final String BACKFILL_SKIPPED_FAILED_IMPORT = "Reference backfill skipped: the import failed.";
@@ -246,6 +253,101 @@ public class Application implements Runnable {
 			report.print(spec.commandLine().getOut());
 			return exitCode(report.succeeded());
 		}
+	}
+
+	@Command(name = "migrate-access-policies", description = "Move each offering's and specification's legacy access "
+			+ "policy (term accessPolicy, authorizationPolicy characteristic) to its top-level accessPolicy, and flag "
+			+ "bodies whose visibility or orderability changes with the plain access-policy release. A dry run unless --apply is given.")
+	int migrateAccessPolicies(@Mixin MigrationContexts contexts,
+			@Option(names = "--storage", required = true,
+					description = "Store to migrate: " + TARGET_POSTGRESQL + " or " + TARGET_BROKER + ".") String storage,
+			@Option(names = "--dry-run", description = "Report only, the default; reads nothing but the store.")
+			boolean dryRun,
+			@Option(names = "--apply", description = "Write the top-level accessPolicy.") boolean apply,
+			@Option(names = "--remove-legacy", description = "Also remove the authorizationPolicy characteristic in the "
+					+ "same write; a term's accessPolicy always stays. Freeze writes on specifications while it runs.")
+			boolean removeLegacy,
+			@Option(names = "--schema-location", required = true, description = "@schemaLocation set where it is "
+					+ "absent: the deployment's own copy of tmf-access-policy.json, or a schema that allOfs it.")
+			URI schemaLocation,
+			@Option(names = "--access-policy-config", description = "The API's configuration file (YAML or "
+					+ "properties); only its access-policy.resource-constraints keys and access-policy.pdp.matches-action "
+					+ "are read. Without it the flags use the defaults.") Path accessPolicyConfig,
+			@Option(names = "--page-size", defaultValue = DEFAULT_PAGE_SIZE,
+					description = "Entities per request; Orion-LD caps it at 1000.") int pageSize) {
+		if (dryRun && apply) {
+			throw new ParameterException(spec.commandLine(), "--dry-run and --apply exclude each other.");
+		}
+		boolean broker = TARGET_BROKER.equals(storage);
+		if (!broker && !TARGET_POSTGRESQL.equals(storage)) {
+			throw new ParameterException(spec.commandLine(), String.format(
+					"Unknown --storage '%s', expected %s or %s.", storage, TARGET_POSTGRESQL, TARGET_BROKER));
+		}
+		MigrateAccessPoliciesCommand.Options options;
+		try {
+			options = new MigrateAccessPoliciesCommand.Options(apply, removeLegacy, schemaLocation, pageSize);
+			if (accessPolicyConfig != null) {
+				contexts.addProperties(ResourceConstraintsConfig.read(accessPolicyConfig));
+			}
+		} catch (IllegalArgumentException | IOException e) {
+			throw new ParameterException(spec.commandLine(), e.getMessage());
+		}
+		if (broker && apply) {
+			contexts.brokerWriteModeProblem().ifPresent(problem -> {
+				throw new ParameterException(spec.commandLine(), problem);
+			});
+		}
+		// reads must see every entity, whatever the environment configures
+		contexts.addProperties(Map.of(AccessPolicyProperties.ENABLED_PROPERTY, false));
+		EntityTypeRegistry registry = EntityTypeRegistry.scan();
+		try (contexts) {
+			ApplicationContext context;
+			AccessPolicyStore store;
+			if (broker) {
+				contexts.startSource();
+				context = contexts.source();
+				store = new BrokerAccessPolicyStore(context, registry);
+			} else {
+				contexts.startTarget();
+				context = contexts.target();
+				store = new PostgresAccessPolicyStore(context);
+			}
+			boolean matchesAction = context.getBean(AccessPolicyProperties.class).getPdp().isMatchesAction();
+			MigrateAccessPoliciesReport report = new MigrateAccessPoliciesCommand(store, registry,
+					context.getBean(ObjectMapper.class), vocabulary(context), matchesAction, options)
+					.run(accessPolicyHeader(storage, options, accessPolicyConfig, matchesAction));
+			if (broker) {
+				recordEscaperDrift(contexts, report::error);
+			}
+			report.print(spec.commandLine().getOut());
+			return accessPolicyExitCode(report, apply);
+		}
+	}
+
+	/** {@link #ORDER_FINDINGS_EXIT_CODE} for a successful dry run reporting order findings, else the usual code. */
+	static int accessPolicyExitCode(MigrateAccessPoliciesReport report, boolean apply) {
+		return report.succeeded() && !apply && report.hasOrderFindings() ? ORDER_FINDINGS_EXIT_CODE
+				: exitCode(report.succeeded());
+	}
+
+	/** The detector vocabulary the started context binds, from {@code --access-policy-config} or the defaults. */
+	static ResourceConstraintDetector.Vocabulary vocabulary(ApplicationContext context) {
+		return ResourceConstraintDetector.Vocabulary.of(
+				context.getBean(AccessPolicyProperties.class).getResourceConstraints());
+	}
+
+	static List<String> accessPolicyHeader(String storage, MigrateAccessPoliciesCommand.Options options,
+			Path accessPolicyConfig, boolean matchesAction) {
+		return List.of(
+				options.apply()
+						? "Access policy migration" + (options.removeLegacy() ? " (removing legacy characteristics):" : ":")
+						: "Access policy migration (dry run, nothing written):",
+				"storage: " + storage + ", schema location: " + options.schemaLocation(),
+				accessPolicyConfig == null
+						? "vocabulary: defaults (no --access-policy-config; pass the API's configuration file to read "
+								+ "bodies as the deployed API does)"
+						: "vocabulary: access-policy.resource-constraints of " + accessPolicyConfig,
+				"pdp.matches-action: " + matchesAction);
 	}
 
 	@Command(name = "replay", description = "Send recorded API requests to the broker-backed and the PostgreSQL-backed "
