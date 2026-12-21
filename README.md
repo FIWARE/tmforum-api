@@ -430,3 +430,4 @@ general:
 | unreleased | [Per-entity access policies](./release-notes/RELEASE_NOTES_ACCESS_POLICIES.md) |
 | next  | [Selectable storage backend, PostgreSQL by default](./release-notes/RELEASE_NOTES_STORAGE_BACKENDS.md) |
 | next  | [Hub duplicate detection by registration key](./release-notes/RELEASE_NOTES_HUB_DUPLICATE_KEY.md) |
+| next  | [Separate http clients for the key-set fetch and hub delivery](./release-notes/RELEASE_NOTES_HTTP_CLIENT_IDS.md) |
