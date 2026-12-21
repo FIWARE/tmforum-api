@@ -61,7 +61,7 @@ Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/HttpJwkSetPr
     `common`, so the one ungated copy covers `notifications`, `ngsi` and `ngsihealth` too. Moving it down to `common`
     does not work, since access-policy sits below `common` and its own DIRECT tests would lose the listener. Step 2
     adds a disabled-access-policy `notifications` case to `DirectProxyAddressListenerTest`, and step 3 records the
-    one ungated bean as the exception to the access-policy gate rule in `AGENTS.md`.
+    listener as the only access-policy bean that does work while access-policy is disabled, in `AGENTS.md`.
 
 ### Step 2: Named `notifications` client for hub-callback delivery
 Files: `common/src/main/java/org/fiware/tmforum/common/notification/NotificationSender.java`,
@@ -116,6 +116,7 @@ Files: `release-notes/RELEASE_NOTES_HTTP_CLIENT_IDS.md` (new), `README.md` `## R
 - In `AGENTS.md` (Important Files), add one line: outgoing clients are named (`ngsi`, `ngsihealth`, `notifications`,
   `pdp`, `jwks`), and a new outgoing call gets its own id, never the default `@Client`.
   Step agents must not edit `AGENTS.md`, so the step-3 PR leaves it out and hands it to a plan-mode agent through
-  `[plan-update]`, together with a second line: `DirectProxyAddressListener` is the one access-policy bean not gated
-  by `access-policy.enabled` (it fixes `proxy-type: direct` for the named clients of every module).
+  `[plan-update]`, together with a second line: `DirectProxyAddressListener` is the only access-policy bean that does work
+  while access-policy is disabled (it drops an inherited `proxy-address` for `proxy-type: direct` on the named
+  clients of every module). Do not call it the one ungated bean: `AccessPolicyProperties` has no `@Requires` either.
 - Acceptance: the docs only. `mvn clean install -DskipTests -DskipITs` still builds.
