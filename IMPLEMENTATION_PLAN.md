@@ -115,4 +115,7 @@ Files: `release-notes/RELEASE_NOTES_HTTP_CLIENT_IDS.md` (new), `README.md` `## R
 - Add a `next` row for the note to the README release-notes table.
 - In `AGENTS.md` (Important Files), add one line: outgoing clients are named (`ngsi`, `ngsihealth`, `notifications`,
   `pdp`, `jwks`), and a new outgoing call gets its own id, never the default `@Client`.
+  Step agents must not edit `AGENTS.md`, so the step-3 PR leaves it out and hands it to a plan-mode agent through
+  `[plan-update]`, together with a second line: `DirectProxyAddressListener` is the one access-policy bean not gated
+  by `access-policy.enabled` (it fixes `proxy-type: direct` for the named clients of every module).
 - Acceptance: the docs only. `mvn clean install -DskipTests -DskipITs` still builds.
