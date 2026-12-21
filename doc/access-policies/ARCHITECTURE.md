@@ -1274,6 +1274,7 @@ access-policy:
     # such a service url carries no path; a base path goes into micronaut.http.services.pdp.path
   jwt:
     jwks-uri: https://verifier:3000/.well-known/jwks   # https, unless the host is loopback
+    # fetched on the http client micronaut.http.services.jwks (proxy, ssl, timeouts; no url/urls/path)
     issuer: https://verifier.example.org
     audience: tmforum-api       # required while enabled: the aud this API answers to
     identity-claim: verifiableCredential.issuer

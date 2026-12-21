@@ -47,6 +47,16 @@ Files: `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/HttpJwkSetPr
   ARCHITECTURE.md config sample.
 - Acceptance: `mvn test -pl access-policy -am` is green, and no other bean in access-policy injects the default
   client.
+- Findings (micronaut-http-client 5.2.17, recorded during step 1):
+  - The client talks to an HTTP proxy only via a `CONNECT` tunnel (netty `HttpProxyHandler`), even for plain http.
+  - Without any `services.<id>.*` key, a named client uses the default `HttpClientConfiguration` (case 3 holds).
+    With one, `ServiceHttpClientConfiguration` copies the default (proxy, timeouts, `ssl`). Any `services.<id>.ssl.*`
+    key replaces the copied `ssl` block as a whole, so nothing from `micronaut.http.client.ssl.*` is merged in.
+  - Case 2 does not work out of the box. The service inherits the default `proxy-address`, and
+    `resolveProxy` builds `new Proxy(DIRECT, address)`, which throws `IllegalArgumentException` on every request.
+    Step 1 adds `JwksDirectProxyListener`, a `BeanCreatedEventListener<ServiceHttpClientConfiguration>` that drops the
+    inherited address of the `jwks` service when its type is DIRECT. Step 2 needs the same for `notifications`
+    (its own listener in `common`, since the access-policy one is gated by `access-policy.enabled`).
 
 ### Step 2: Named `notifications` client for hub-callback delivery
 Files: `common/src/main/java/org/fiware/tmforum/common/notification/NotificationSender.java`,
@@ -63,7 +73,7 @@ and `README.md` (the `## Storage backends` / event delivery area, or a short new
 - Add one test showing that a `micronaut.http.services.notifications.*` setting reaches delivery and not the default
   client. Use the same origin/proxy stubs as step 1 (the proxy counts every request, whatever its method or target)
   with a callback on a local `HttpServer`, and make it parameterized (named proxy versus default proxy plus
-  `notifications` DIRECT). The test must resolve `NotificationSender` itself (`ctx.getBean(NotificationSender.class)`)
+  `notifications` DIRECT; the DIRECT case needs the listener described in step 1's findings). The test must resolve `NotificationSender` itself (`ctx.getBean(NotificationSender.class)`)
   and assert where its delivery goes, so a dropped `@Client` qualifier or a constructor that falls back to the default
   client fails it. Do not replace this with a client built through `HttpClientRegistry`/`@Client`: that only tests
   Micronaut's routing. If `common`'s full context pulls in too many beans, shrink the context instead (e.g.
