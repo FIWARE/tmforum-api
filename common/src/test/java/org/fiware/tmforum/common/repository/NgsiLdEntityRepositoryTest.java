@@ -1,13 +1,17 @@
 package org.fiware.tmforum.common.repository;
 
+import io.github.wistefan.mapping.EntityVOMapper;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.MutableHttpResponse;
 import org.fiware.ngsi.api.EntitiesApiClient;
 import org.fiware.ngsi.model.EntityListVO;
+import org.fiware.ngsi.model.EntityVO;
 import org.fiware.tmforum.common.configuration.GeneralProperties;
 import org.fiware.tmforum.common.configuration.NgsiLdBrokerProperties;
 import org.fiware.tmforum.common.exception.QueryException;
 import org.fiware.tmforum.common.querying.NgsiLdQueryRenderer;
+import org.fiware.tmforum.common.querying.MyPojo;
+import org.fiware.tmforum.common.querying.QueryParser;
 import org.fiware.tmforum.storage.PagedResult;
 import org.fiware.tmforum.storage.query.AttributePath;
 import org.fiware.tmforum.storage.query.ComparisonOperator;
@@ -30,16 +34,79 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class NgsiLdEntityRepositoryTest {
+
+	@Test
+	void cursorRequestsSystemAttributesInASingleBrokerCall() {
+		EntitiesApiClient client = mock(EntitiesApiClient.class);
+		EntityVOMapper mapper = mock(EntityVOMapper.class);
+		NgsiLdEntityRepository adapter = new NgsiLdEntityRepository(new GeneralProperties(), properties, client, mapper, null, null, new NgsiLdQueryRenderer(properties));
+		EntityListVO rows = new EntityListVO();
+		rows.add(CursorPaginationTest.entity("urn:ngsi-ld:my-pojo:one").type("my-pojo"));
+		rows.add(CursorPaginationTest.entity("urn:ngsi-ld:my-pojo:two").type("my-pojo"));
+		when(client.queryEntities(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+				any(), any(), any(), any(), any(), any()))
+				.thenReturn(Mono.just(HttpResponse.ok(rows).header(properties.getCountHeader(), "6")));
+		when(mapper.fromEntityVO(any(), eq(MyPojo.class))).thenAnswer(invocation ->
+				Mono.just(new MyPojo(invocation.getArgument(0, EntityVO.class).getId().toString())));
+
+		EntityQuery query = new EntityQuery(MyPojo.class,
+				new QueryParser(new GeneralProperties()).parse(MyPojo.class, "status=new").filter(), List.of());
+		var page = adapter.findEntitiesAfter(2, MyPojo.class, query, null, "my-pojo", "").block();
+
+		assertNotNull(page);
+		assertEquals(2, page.items().size());
+		assertNotNull(page.nextCursor());
+		assertNull(page.totalCount());
+		verify(client).queryEntities(eq(properties.getTenant()), any(), any(), eq("my-pojo"), any(), eq("status==\"new\""),
+				eq("createdAt,href"), any(), any(), any(), any(), any(), eq(2), eq(0), eq(true), eq("sysAttrs"), any());
+		verify(client, times(1)).queryEntities(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+				any(), any(), any(), any(), any(), any());
+		verify(client, never()).retrieveEntityById(any(), any(), any(), any(), any(), any());
+	}
+
+	@Test
+	void cursorEmitsAnEmptyPageForBothMappingPaths() {
+		EntitiesApiClient client = mock(EntitiesApiClient.class);
+		NgsiLdEntityRepository adapter = new NgsiLdEntityRepository(new GeneralProperties(), properties, client, null, null, null, new NgsiLdQueryRenderer(properties));
+		when(client.queryEntities(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+				any(), any(), any(), any(), any(), any()))
+				.thenReturn(Mono.just(HttpResponse.ok(new EntityListVO())));
+
+		var page = adapter.findEntitiesAfter(2, MyPojo.class, null, null, "my-pojo", "").block();
+		var mixed = adapter.findEntitiesPolymorphicAfter(2, "my-pojo,subtype", null, null, "", type -> MyPojo.class).block();
+		assertNotNull(page);
+		assertNotNull(mixed);
+		assertEquals(List.of(), page.items());
+		assertEquals(List.of(), mixed.items());
+		assertNull(page.nextCursor());
+	}
+
+	@Test
+	void missingSortKeysAreRejectedDuringTheProbeAsAnInvalidQuery() {
+		EntitiesApiClient client = mock(EntitiesApiClient.class);
+		NgsiLdEntityRepository adapter = new NgsiLdEntityRepository(new GeneralProperties(), properties, client, null, null, null, new NgsiLdQueryRenderer(properties));
+		EntityListVO rows = new EntityListVO();
+		rows.add(new EntityVO().type("my-pojo"));
+		when(client.queryEntities(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+				any(), any(), any(), any(), any(), any()))
+				.thenReturn(Mono.just(HttpResponse.ok(rows)));
+		EntityQuery query = new EntityQuery(MyPojo.class, null,
+				List.of(new SortKey(new AttributePath(List.of("billDate"), false), null, false)));
+		assertThrows(QueryException.class,
+				() -> adapter.findEntitiesAfter(2, MyPojo.class, query, null, "my-pojo", "").block());
+	}
 
 	private static final String COUNT_HEADER = "NGSILD-Results-Count";
 

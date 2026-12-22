@@ -20,6 +20,42 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PaginationFilterTest {
 
+	@Test
+	void cursorLinksPreserveFiltersAndSortWithoutInventingOffsetsOrTotals() {
+		HttpRequest<?> request = HttpRequest.GET("/resource?cursor=old&state=new&sort=-billDate&fields=id&limit=2")
+				.setAttribute(ForwardedForFilter.REQ_ATTR, URI.create("https://example.com/api"))
+				.setAttribute(PaginationFilter.OFFSET_ATTR, 0)
+				.setAttribute(PaginationFilter.LIMIT_ATTR, 2)
+				.setAttribute(PaginationFilter.RETURNED_COUNT_ATTR, 2)
+				.setAttribute(PaginationFilter.CURSOR_ATTR, true)
+				.setAttribute(PaginationFilter.NEXT_CURSOR_ATTR, "next-token");
+		MutableHttpResponse<Object> response = HttpResponse.ok();
+		filter.addPaginationLink(request, response);
+
+		String links = response.header("Link");
+		assertTrue(links.contains("https://example.com/api/resource?"));
+		assertTrue(links.contains("cursor=next-token"));
+		assertTrue(links.contains("state=new") && links.contains("sort=-billDate") && links.contains("fields=id"));
+		assertTrue(links.contains("cursor=&limit=2"));
+		assertFalse(links.contains("offset=") || links.contains("rel=\"prev\"") || links.contains("rel=\"last\""));
+		assertNull(response.header(TOTAL_COUNT_HEADER));
+		assertEquals("2", response.header(RESULT_COUNT_HEADER));
+		assertEquals(HttpStatus.PARTIAL_CONTENT, response.getStatus());
+	}
+
+	@Test
+	void finalCursorPageHasNoNextLink() {
+		HttpRequest<?> request = HttpRequest.GET("/resource?cursor=last&limit=2")
+				.setAttribute(PaginationFilter.OFFSET_ATTR, 0)
+				.setAttribute(PaginationFilter.LIMIT_ATTR, 2)
+				.setAttribute(PaginationFilter.RETURNED_COUNT_ATTR, 0)
+				.setAttribute(PaginationFilter.CURSOR_ATTR, true);
+		MutableHttpResponse<Object> response = HttpResponse.ok();
+		filter.addPaginationLink(request, response);
+		assertFalse(response.header("Link").contains("rel=\"next\""));
+		assertEquals(HttpStatus.OK, response.getStatus());
+	}
+
 	private static final URI BASE_URI = URI.create("https://example.com");
 
 	/** Number of entities matching the query, only known if the broker reports it. */

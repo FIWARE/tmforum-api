@@ -9,6 +9,7 @@ import io.micronaut.http.annotation.Filter;
 import io.micronaut.http.filter.HttpServerFilter;
 import io.micronaut.http.filter.ServerFilterChain;
 import io.micronaut.http.uri.UriBuilder;
+import org.fiware.tmforum.common.querying.QueryParser;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 
@@ -55,6 +56,8 @@ public class PaginationFilter implements HttpServerFilter, Ordered {
 	public static final String LIMIT_ATTR = "pagination-limit";
 	public static final String RETURNED_COUNT_ATTR = "pagination-returned-count";
 	public static final String TOTAL_COUNT_ATTR = "pagination-total-count";
+	public static final String CURSOR_ATTR = "pagination-cursor";
+	public static final String NEXT_CURSOR_ATTR = "pagination-next-cursor";
 
 	private static final String OFFSET_PARAM = "offset";
 	private static final String LIMIT_PARAM = "limit";
@@ -81,6 +84,20 @@ public class PaginationFilter implements HttpServerFilter, Ordered {
 		Integer totalCount = request.getAttribute(TOTAL_COUNT_ATTR, Integer.class).orElse(null);
 
 		URI baseUri = (URI) request.getAttribute(ForwardedForFilter.REQ_ATTR).orElse(URI.create(""));
+		if (request.getAttribute(CURSOR_ATTR, Boolean.class).orElse(false)) {
+			String nextCursor = request.getAttribute(NEXT_CURSOR_ATTR, String.class).orElse(null);
+			List<String> entries = new ArrayList<>();
+			entries.add(buildCursorLink(request, baseUri, limit,
+					request.getParameters().get(QueryParser.CURSOR_KEY), "self"));
+			entries.add(buildCursorLink(request, baseUri, limit, "", "first"));
+			if (nextCursor != null) {
+				entries.add(buildCursorLink(request, baseUri, limit, nextCursor, "next"));
+				response.status(HttpStatus.PARTIAL_CONTENT);
+			}
+			response.header(HttpHeaders.LINK, String.join(", ", entries));
+			response.header(RESULT_COUNT_HEADER, String.valueOf(returnedCount));
+			return;
+		}
 		List<String> linkEntries = buildLinkEntries(request, baseUri, offset, limit, returnedCount, totalCount);
 		response.header(HttpHeaders.LINK, String.join(", ", linkEntries));
 		response.header(RESULT_COUNT_HEADER, String.valueOf(returnedCount));
@@ -139,6 +156,18 @@ public class PaginationFilter implements HttpServerFilter, Ordered {
 		builder.queryParam(OFFSET_PARAM, offset);
 		builder.queryParam(LIMIT_PARAM, limit);
 
+		return String.format("<%s>; rel=\"%s\"", builder.build(), rel);
+	}
+
+	private static String buildCursorLink(HttpRequest<?> request, URI baseUri, int limit, String cursor, String rel) {
+		Map<String, List<String>> remainingParams = new LinkedHashMap<>(request.getParameters().asMap());
+		remainingParams.remove(OFFSET_PARAM);
+		remainingParams.remove(LIMIT_PARAM);
+		remainingParams.remove(QueryParser.CURSOR_KEY);
+		UriBuilder builder = UriBuilder.of(baseUri).path(request.getPath());
+		remainingParams.forEach((key, values) -> values.forEach(value -> builder.queryParam(key, value)));
+		builder.queryParam(QueryParser.CURSOR_KEY, cursor == null ? "" : cursor);
+		builder.queryParam(LIMIT_PARAM, limit);
 		return String.format("<%s>; rel=\"%s\"", builder.build(), rel);
 	}
 

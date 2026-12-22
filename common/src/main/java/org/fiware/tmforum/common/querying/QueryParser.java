@@ -106,6 +106,7 @@ public class QueryParser {
     public static final String LIMIT_KEY = "limit";
     public static final String FIELDS_KEY = "fields";
     public static final String SORT_KEY = "sort";
+    public static final String CURSOR_KEY = "cursor";
 
     // the "," in tm-forum values is an or
     public static final String TMFORUM_OR_VALUE = ",";
@@ -174,6 +175,7 @@ public class QueryParser {
         values.remove(LIMIT_KEY);
         values.remove(FIELDS_KEY);
         values.remove(SORT_KEY);
+        values.remove(CURSOR_KEY);
         // if something is left, we have filter
         return !values.isEmpty();
     }
@@ -188,6 +190,7 @@ public class QueryParser {
                         || p.startsWith(FIELDS_KEY)
                         || p.startsWith(OFFSET_KEY)
                         || p.startsWith(SORT_KEY)
+                        || p.equals(CURSOR_KEY) || p.startsWith(CURSOR_KEY + "=")
                 )
                 .toList();
         // not part of the query
