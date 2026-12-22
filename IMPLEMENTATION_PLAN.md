@@ -31,6 +31,7 @@ Files:
 - `product-shared-models/src/main/java/org/fiware/tmforum/product/OfferingContractCheck.java`: `prepare(...)` loses `Object tmfResource`.
 - `product-ordering-management/.../rest/ProductOrderingApiController.java` (`prepareContractCheck`) and `quote/.../rest/QuoteApiController.java` (`prepareContractCheck`): stop passing the order or quote.
 - `product-ordering-management/.../rest/ProductOrderingApiControllerTest.java` and `quote/.../rest/QuoteApiControllerTest.java`: change the mocks from `contractCheckFor(any(), any(), any(), any())` to three arguments.
+- `product-shared-models/src/test/java/org/fiware/tmforum/product/OfferingContractCheckTest.java`: drop the `new Object()` argument from `OfferingContractCheck.prepare(...)` (~line 22).
 
 Unit tests in `access-policy/src/test/java/org/fiware/tmforum/accesspolicy/ContractPolicyCheckTest.java`:
 - Replace the `renderTmf` render-once tests (around lines 454 and 466) with these:
@@ -38,7 +39,11 @@ Unit tests in `access-policy/src/test/java/org/fiware/tmforum/accesspolicy/Contr
   - an offering without a policy is not rendered;
   - the `ValidationRequest.Resource` passed to the decider/cache carries the offering's type and id and never the order.
 - Replace `resourceSidePolicies` / `aResourceSideRuleForAnotherAction*` (around lines 587-690) with one parameterized test. Cases are a use rule on `ovc:leftOperand: "$.credentialSubject.country"`, an `odrl:target`, a `tmf:relatedParty` owner clause, and a policy-level `target`. For each, check that the policy now reaches the PDP (it is no longer refused without a call), with PDP permit -> completes and PDP deny -> `ContractPolicyDeniedException` whose source is the PDP denial (the "does not grant use" message), not the unreadable or fail-closed source.
-- Add a test with two resolved policies on one offering, where one is a claim rule. Both are sent to the PDP and the verdicts combine as in `PolicyDecider`. No policy is refused before the PDP is asked. This is the only coverage of criterion 3 (see step 2.4).
+- Add a test with two resolved policies on one offering, the second a claim rule. This is the only coverage of criterion 3 (see step 2.4). `PolicyDecider.decide` stops at the first denial (`takeUntil(d -> !d.permitted())`, deny-overrides), so parameterize over:
+  - first permitted, claim rule permitted -> completes, two PDP calls;
+  - first permitted, claim rule denied -> `ContractPolicyDeniedException` whose source is the claim rule's PDP denial, two PDP calls;
+  - first denied -> `ContractPolicyDeniedException` from that denial, exactly one PDP call (the claim rule is never asked).
+  In every case no `UnreadablePolicy` or fail-closed source appears, so no policy is refused before the PDP is asked.
 
 Existing ITs whose expectations change (keep the build green):
 - `product-ordering-management/src/test/java/org/fiware/tmforum/productordering/AccessPolicyOrderingIT.java`:
