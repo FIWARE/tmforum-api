@@ -61,11 +61,14 @@ class PolicyEnforcingEntityRepositoryContextTest {
 	private static final Subject CONSUMER = Subject.of("did:web:consumer", Map.of(), Instant.EPOCH,
 			TestTokens.UNVALIDATED_TOKEN);
 
-	/** Configuration-properties definitions, which Micronaut registers ungated; they carry no behaviour. */
+	/**
+	 * Configuration-properties definitions, which Micronaut registers ungated and carry no behaviour, plus the
+	 * listener that serves the named clients of every module.
+	 */
 	private static final Set<String> PROPERTIES_BEANS = Set.of(AccessPolicyProperties.class.getName(),
 			AccessPolicyProperties.Jwt.class.getName(), AccessPolicyProperties.Pdp.class.getName(),
 			AccessPolicyProperties.Audit.class.getName(), AccessPolicyProperties.CursorMemoSettings.class.getName(),
-			AccessPolicyProperties.ResourceConstraints.class.getName());
+			AccessPolicyProperties.ResourceConstraints.class.getName(), DirectProxyAddressListener.class.getName());
 	/** Joins once {@code access-policy.*} is configured at all, so it can reject a non-canonical {@code enabled}. */
 	private static final Set<String> CONFIGURED_BEANS = Stream.concat(PROPERTIES_BEANS.stream(),
 			Stream.of(AccessPolicyConfigurationGuard.class.getName())).collect(Collectors.toSet());
@@ -108,7 +111,7 @@ class PolicyEnforcingEntityRepositoryContextTest {
 				assertSame(referenceAdapter, primaryReferences,
 						"With the feature off, the adapter must be the injected reference port.");
 				assertEquals(offBeans, mainBeansOfThisModule(context),
-						"With the feature off, no access-policy bean may exist beyond its configuration.");
+						"With the feature off, no access-policy bean may exist beyond its configuration and the proxy listener.");
 			}
 		}
 	}

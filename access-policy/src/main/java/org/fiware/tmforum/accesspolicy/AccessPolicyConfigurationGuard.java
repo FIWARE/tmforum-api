@@ -28,7 +28,8 @@ import java.util.stream.Collectors;
  * feature without the token settings, without exactly one PDP endpoint, or with a PDP path or timeout every call would
  * fail on, an index load timeout every load would fail on, or a cursor-memo ttl that stores nothing, and on a
  * resource-constraints IRI that is not absolute http(s), which the detector would never match, on a JWKS URI that is
- * not https outside loopback, and on a missing audience, both of which let a token of another relying party through.
+ * not https outside loopback, and on a missing audience, both of which let a token of another relying party through,
+ * and on a {@code jwks} service endpoint, which the absolute JWKS URI would silently override.
  * Warns about an enabled {@code total-count: upstream}, which leaks the size of the hidden set.
  */
 @Slf4j
@@ -68,6 +69,10 @@ public class AccessPolicyConfigurationGuard {
 	private static final String PDP_SERVICE_URLS_KEY = PolicyDecisionPoint.SERVICE_PREFIX + ".urls";
 	private static final String PDP_SERVICE_PATH_KEY = PolicyDecisionPoint.SERVICE_PREFIX + ".path";
 	private static final String PDP_SERVICE_KEYS = PDP_SERVICE_URL_KEY + " / " + PDP_SERVICE_URLS_KEY;
+	private static final List<String> JWKS_SERVICE_ENDPOINT_KEYS = List.of(HttpJwkSetProvider.SERVICE_PREFIX + ".url",
+			HttpJwkSetProvider.SERVICE_PREFIX + ".urls", HttpJwkSetProvider.SERVICE_PREFIX + ".path");
+	private static final String JWKS_SERVICE_ENDPOINT = "is ignored, the key set is fetched from the absolute "
+			+ JWKS_URI_KEY + "; set the endpoint there";
 	private static final String ROOT_PATH = "/";
 	private static final String HTTPS_SCHEME = "https";
 	private static final Set<String> HTTP_SCHEMES = Set.of("http", HTTPS_SCHEME);
@@ -146,6 +151,7 @@ public class AccessPolicyConfigurationGuard {
 		checkRequestScopes(environment);
 		if (enabled.filter(TRUE::equals).isPresent()) {
 			checkJwt(environment);
+			checkJwksService(environment);
 			checkPdpEndpoint(environment);
 			checkPdpPath(environment);
 			checkPositive(environment, PDP_TIMEOUT_KEY);
@@ -217,6 +223,14 @@ public class AccessPolicyConfigurationGuard {
 			throw invalid(AUDIENCE_KEY, audience, NO_AUDIENCE);
 		}
 		checkJwksScheme(jwksUri);
+	}
+
+	// the client sends the absolute jwt.jwks-uri as it is, so a service endpoint would silently never be used
+	private static void checkJwksService(Environment environment) {
+		JWKS_SERVICE_ENDPOINT_KEYS.forEach(key -> environment.getProperty(key, Argument.listOf(String.class))
+				.orElse(List.of()).stream().filter(raw -> !raw.isBlank()).findFirst().ifPresent(raw -> {
+					throw invalid(key, raw, JWKS_SERVICE_ENDPOINT);
+				}));
 	}
 
 	// an http key set can be substituted by anyone on the path, which forges any identity; loopback has no such path
