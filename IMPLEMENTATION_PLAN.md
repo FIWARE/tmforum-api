@@ -26,6 +26,7 @@ Files:
   - Remove `subjectSideOnly`, `RESOURCE_SIDE_POLICY`, `RESOURCE_SIDE_REASON`, the `RenderOnce` class and the `ResourceConstraintDetector` constructor parameter and field. Call `decider.decideOn(policyResolver.resolve(entity, id, PolicyAction.USE), PolicyAction.USE, resource, subject)` directly.
   - Drop the `Object tmfResource` parameter: `contractCheckFor(Class<T> entityClass, String resourceType, URI resourceId)`. `resourceType`/`resourceId` stay for audit and logs.
   - Reword `UNRENDERABLE_RESOURCE` to say that the offering cannot be rendered, and update the class Javadoc. The current text ("its access policies against the order or quote", "not provably subject-only ... denied") must become "against the offering that carries them". Keep the doc terse.
+- `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/ContractPolicyDeniedException.java`: reword `UNRENDERABLE_MESSAGE` (the body the caller receives on an `ENTITY_UNRENDERABLE` denial) from "the order or quote could not be checked" to "the offering could not be checked against its access policy".
 - `access-policy/src/main/java/org/fiware/tmforum/accesspolicy/PolicyResourceRenderer.java`: remove `renderTmf`. Its only caller was the order render. Check with `git grep renderTmf`.
 - `product-shared-models/src/main/java/org/fiware/tmforum/product/OfferingContractCheck.java`: `prepare(...)` loses `Object tmfResource`.
 - `product-ordering-management/.../rest/ProductOrderingApiController.java` (`prepareContractCheck`) and `quote/.../rest/QuoteApiController.java` (`prepareContractCheck`): stop passing the order or quote.
@@ -43,6 +44,7 @@ Existing ITs whose expectations change (keep the build green):
 - `product-ordering-management/src/test/java/org/fiware/tmforum/productordering/AccessPolicyOrderingIT.java`:
   - `aResourceSideReadRuleRefusesTheOrderOnlyUnderAPdpIgnoringAction` with `resourceSideReadRules`/`ResourceSideReadRule`: under `matches-action: false` this now answers `201`. Replace it with `aResourceSideRuleIsDecidedAgainstTheOffering`, which has no `matchesAction` argument. It must not call `properties.getPdp().setMatchesAction`, because step 3 removes that property.
   - Rename `decidesTheContractPolicyAgainstTheOrder` to `...AgainstTheOffering`.
+  - The `@AfterEach` (~line 207) also calls `properties.getPdp().setMatchesAction(true)`. Leave it in step 1, since the property still exists, and remove it in step 3.
 - `quote/src/test/java/org/fiware/tmforum/quote/AccessPolicyQuoteIT.java`: same rename for `decidesTheContractPolicyAgainstTheQuote`.
 
 Acceptance:
@@ -54,7 +56,7 @@ Acceptance:
 Add parameterized ITs to `AccessPolicyOrderingIT` and `AccessPolicyQuoteIT`. Reuse the existing helpers (`storeOffering`, `withTopLevelPolicy`, `rule`, `assertDeniedWithoutWrite`, `pdp()`) and `StubPolicyDecisionPoint` (`permit`/`deny` per action, `permitRelatedParty`, `permitEntity`). The k3s setup has no odrl-pap, so "decided by the PAP" is asserted against the stub. Put fixture values in named constants.
 
 1. **Claim rule (criterion 1):** an offering whose `use` permission is constrained by `{"ovc:leftOperand": "$.credentialSubject.country", "odrl:operator": "odrl:isAnyOf", "odrl:rightOperand": ["DE","AT","CH"]}` (or another operator odrl-pap supports), with an unconstrained `read` permission. Make one test parameterized over (admitted identity -> `201` and the order/quote is stored; other identity -> `403`).
-   - The `403` body carries the "does not grant use" message (`ContractPolicyDeniedException.POLICY_MESSAGE`). It must not carry "cannot be evaluated for use".
+   - The `403` body carries the "does not grant use" message (from `ContractPolicyDeniedException.POLICY_MESSAGE`). It must not carry "cannot be evaluated for use" (`UNREADABLE_POLICY_MESSAGE`). Those constants are `private` and stay so: the IT asserts on named substring constants of its own, `GRANTS_NO_USE = "does not grant use"` and `UNEVALUABLE_FOR_USE = "cannot be evaluated for use"`.
    - The stub recorded a `use` request for the policy uid, so the PDP was asked.
 2. **Resource is the offering:** the recorded `use` request's `resource.type`/`resource.id` are the offering's, and `resource.entity` carries no field that exists only on the order or quote, such as `productOrderItem` or `quoteItem`.
 3. **Resource-side rule cannot be self-granted (criterion 2):** parameterize over
@@ -77,7 +79,11 @@ Acceptance: `mvn integration-test -pl product-ordering-management,quote -DskipTe
   - Add a WARN when `access-policy.pdp.matches-action` is set: "ignored: the use check sends the offering, so no rule is refused for its action". Use a named constant for the key and the message. It is not a `REMOVED_KEYS` entry, because an existing deployment must keep booting.
   - Update the class Javadoc.
 - `access-policy/src/test/.../ResourceConstraintDetectorTest.java`: drop the `refusedAtUse`/`constrainsResourceFor` cases. Keep `constrainsResource` and `applicableRules` coverage.
-- `AccessPolicyPropertiesTest` (it also tests `AccessPolicyConfigurationGuard`) and `PolicyEnforcingEntityRepositoryContextTest`: drop the `matchesAction` default assertion and add a case for "set `pdp.matches-action` -> boots and warns" (capture it with a logback `ListAppender`).
+- `AccessPolicyPropertiesTest` (it also tests `AccessPolicyConfigurationGuard`) uses `pdp.matches-action` in three places, and all three go:
+  - the default case (~105, `isMatchesAction()` -> `true`);
+  - the binding case (~211, `"false"` -> `isMatchesAction()` false);
+  - the guard's typed-value case `Map.of(key("pdp.matches-action"), "ture")` (~269), which expects the boot to fail. Once the `typedKey` is gone it boots, so turn it into the "set `pdp.matches-action` -> boots and warns" case (capture the WARN with a logback `ListAppender`).
+- `AccessPolicyOrderingIT`: remove the `setMatchesAction(true)` reset in `@AfterEach` (~207).
 - `data-migrator/postgresql-migrator`:
   - `MigrateAccessPoliciesCommand`: remove `flagRefusedAtUse`, the `matchesAction` field/constructor parameter, `REFUSED_AT_USE`, `USE_RULE` and `ANY_RULE`.
   - `MigrateAccessPoliciesReport`: remove `Outcome.REFUSED_AT_USE` from the enum and from the flagged-outcome list.
