@@ -38,7 +38,7 @@ Unit tests in `access-policy/src/test/java/org/fiware/tmforum/accesspolicy/Contr
   - an offering without a policy is not rendered;
   - the `ValidationRequest.Resource` passed to the decider/cache carries the offering's type and id and never the order.
 - Replace `resourceSidePolicies` / `aResourceSideRuleForAnotherAction*` (around lines 587-690) with one parameterized test. Cases are a use rule on `ovc:leftOperand: "$.credentialSubject.country"`, an `odrl:target`, a `tmf:relatedParty` owner clause, and a policy-level `target`. For each, check that the policy now reaches the PDP (it is no longer refused without a call), with PDP permit -> completes and PDP deny -> `ContractPolicyDeniedException` whose source is the PDP denial (the "does not grant use" message), not the unreadable or fail-closed source.
-- Add a test with two policies on one offering, where one is a claim rule. Both are sent to the PDP and the verdicts combine as in `PolicyDecider`. No policy is refused before the PDP is asked.
+- Add a test with two resolved policies on one offering, where one is a claim rule. Both are sent to the PDP and the verdicts combine as in `PolicyDecider`. No policy is refused before the PDP is asked. This is the only coverage of criterion 3 (see step 2.4).
 
 Existing ITs whose expectations change (keep the build green):
 - `product-ordering-management/src/test/java/org/fiware/tmforum/productordering/AccessPolicyOrderingIT.java`:
@@ -60,11 +60,12 @@ Add parameterized ITs to `AccessPolicyOrderingIT` and `AccessPolicyQuoteIT`. Reu
    - The stub recorded a `use` request for the policy uid, so the PDP was asked.
 2. **Resource is the offering:** the recorded `use` request's `resource.type`/`resource.id` are the offering's, and `resource.entity` carries no field that exists only on the order or quote, such as `productOrderItem` or `quoteItem`.
 3. **Resource-side rule cannot be self-granted (criterion 2):** parameterize over
-   - a `tmf:relatedParty` owner clause, using `permitRelatedParty` for the caller. The caller writes itself as `relatedParty` of the order or quote, while the offering's `relatedParty` does not name it. Expect `403` and no write.
-   - an `odrl:target` rule, using `permitEntity` with the order's or quote's own id. Expect `403`, because the PDP sees the offering id.
+   - a `tmf:relatedParty` owner clause, as a POST. Use `permitRelatedParty` for the caller. The caller writes itself as `relatedParty` of the order or quote, while the offering's `relatedParty` does not name it. Expect `403` and no write.
+   - an `odrl:target` rule, as a PATCH. A created order's or quote's id is server-generated (`IdHelper.toNgsiLd(UUID.randomUUID()...)` in both controllers), so it is unknown before a POST. Store the order or quote first, as `decidesOnlyTheOfferingsAPatchAdds` does, then call `permitEntity` with its stored id and send a PATCH that adds a second offering carrying the `odrl:target` policy (only added offerings are decided). Expect `403` and the stored items unchanged, because the PDP sees the offering id.
 
-   Add the positive control: the same `permitEntity` on the offering id gives `201`.
-4. **No veto across policies (criterion 3):** an offering whose term or category container holds a second permitting policy next to the claim-rule policy. The claim-rule verdict decides, and the other policy's permit is not discarded. If the composition helpers make this awkward, cover it with the unit test from step 1 and note that here.
+   For both cases also assert `pdp().forwardedEntityIds(uid, IDENTITY)` equals the offering id alone, never the order's or quote's id.
+   Add the positive control as a POST: `permitEntity` on the offering id gives `201`.
+4. **No veto across policies (criterion 3):** covered by the step 1 unit test with two resolved policies on one offering, not by an IT. At `use`, `PolicyResolver` skips the container index (`action == PolicyAction.USE ? Mono.empty()`), and `aContainerIsNotAskedAtUse`, `aLegacyTermPolicyGovernsReadsButNotOrders` and `aTermContractPolicyDecidesNothing` assert that container and term policies never decide `use`, so a second policy from a term or category cannot reach the PDP at `use`. The limit that remains, by design (AP-12 consequences): an *unreadable* policy still fails closed and still vetoes. Only the subject-side refusal stops vetoing.
 
 Acceptance: `mvn integration-test -pl product-ordering-management,quote -DskipTests` passes, also with `-Dbroker=postgresql`. The new ITs carry no broker-only tag.
 
@@ -101,7 +102,7 @@ Acceptance:
 - `doc/access-policies/DECISIONS.md`: add **AP-12 — At `use` the PDP judges the offering, not the order**.
   - Context: the caller-written resource, and the detector's false positives on `ovc:leftOperand` claim paths.
   - Decision: send the offering that carries the policy, and refuse nothing up front.
-  - Consequences: claim rules work at `use`; order-field rules never match; a `tmf:relatedParty`/`odrl:target` rule is judged against the provider's offering; `pdp.matches-action` is gone; the detector remains only for cache keys; unreadable policies still fail closed.
+  - Consequences: claim rules work at `use`; order-field rules never match; a `tmf:relatedParty`/`odrl:target` rule is judged against the provider's offering; `pdp.matches-action` is gone; the detector remains only for cache keys; an unreadable policy still fails closed and vetoes the write, so only the subject-side refusal stops vetoing.
   - Rejected alternatives: the ticket's fallbacks 1 and 2.
 - `doc/access-policies/ARCHITECTURE.md`:
   - Rewrite "Action matching" (~line 505-516), keeping action matching as a PDP requirement but without the switch.
