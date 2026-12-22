@@ -128,7 +128,7 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 
 	private OfferingContractCheck prepareContractCheck(ProductOrder productOrder) {
 		return OfferingContractCheck.prepare(contractPolicyCheck, ProductOrder.TYPE_PRODUCT_ORDER, productOrder.getId(),
-				tmForumMapper.map(productOrder), OFFERINGS.offeringIds(productOrder.getProductOrderItem()));
+				OFFERINGS.offeringIds(productOrder.getProductOrderItem()));
 	}
 
 	private Mono<ProductOrder> getOrderCheckingMono(ProductOrder productOrder, List<ReferencedEntity> contractOfferings) {

@@ -198,7 +198,7 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 
 	@ParameterizedTest(name = "catalog permits: {0}, contract permits: {1} -> {2}")
 	@MethodSource("verdicts")
-	public void decidesTheContractPolicyAgainstTheQuote(boolean catalogPermits, boolean contractPermits,
+	public void decidesTheContractPolicyAgainstTheOffering(boolean catalogPermits, boolean contractPermits,
 			HttpStatus expected) {
 		rule(ACCESS_POLICY_UID, catalogPermits);
 		contractRule(contractPermits);
@@ -220,12 +220,10 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 		assertFalse(payload.containsKey(SCOPE), "No request scope is configured, so none may be sent.");
 		assertEquals(USE_ACTION, payload.get(ACTION));
 		Map<String, Object> resource = map(payload.get(RESOURCE));
-		assertEquals(Quote.TYPE_QUOTE, resource.get(TYPE));
-		assertEquals(offeringId, firstItemOfferingId(jsonMapper.valueToTree(resource.get(ENTITY))),
-				"The PDP must see the offering in the rendered quote.");
+		assertEquals(ProductOffering.TYPE_PRODUCT_OFFERING, resource.get(TYPE));
+		assertEquals(offeringId, resource.get(ID), "The resource must be the offering, never the quote.");
+		assertEquals(offeringId, map(resource.get(ENTITY)).get(ID), "The PDP must see the rendered offering.");
 		if (expected == HttpStatus.CREATED) {
-			assertEquals(body(response).get(ID).asString(), resource.get(ID),
-					"The resource id must be the id of the created quote.");
 			assertEquals(quotesBefore + 1, quoteCount());
 		} else {
 			assertDeniedWithoutWrite(response, offeringId, quotesBefore);
@@ -306,8 +304,8 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 			return;
 		}
 		Map<String, Object> resource = map(map(map(contractRequest().get(JSON_INPUT)).get(PAYLOAD)).get(RESOURCE));
-		assertEquals(Quote.TYPE_QUOTE, resource.get(TYPE));
-		assertEquals(quoteId, resource.get(ID), "The resource id must be the id of the patched quote.");
+		assertEquals(ProductOffering.TYPE_PRODUCT_OFFERING, resource.get(TYPE));
+		assertEquals(addedOfferingId, resource.get(ID), "The resource must be the added offering, never the quote.");
 	}
 
 	static Stream<Arguments> patchVerdicts() {
@@ -833,11 +831,6 @@ public class AccessPolicyQuoteIT extends AbstractApiIT implements TestPropertyPr
 			ids.add(item.get(ID).asString());
 		}
 		return ids;
-	}
-
-	private static String firstItemOfferingId(JsonNode quote) {
-		ArrayNode items = (ArrayNode) quote.get(QUOTE_ITEM);
-		return items.get(0).get(PRODUCT_OFFERING).get(ID).asString();
 	}
 
 	@SuppressWarnings("unchecked")
