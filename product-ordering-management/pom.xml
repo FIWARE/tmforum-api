@@ -138,6 +138,14 @@
         </dependency>
 
         <!-- testing -->
+        <!-- AccessPolicyTestEnvironment and the UC-1 term fixture for the access-policy ITs -->
+        <dependency>
+            <groupId>org.fiware.tmforum</groupId>
+            <artifactId>access-policy</artifactId>
+            <version>${project.version}</version>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter-api</artifactId>

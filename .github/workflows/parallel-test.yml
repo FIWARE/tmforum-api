@@ -7,18 +7,21 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v2
+      - uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: '25'
           java-package: jdk
 
+      # integration-test is activeByDefault, and activating build-only alone would switch it
+      # off - the k3s plugin is bound there, so it would never be downloaded and every test job
+      # below would go to Maven Central for it. -Dk3s.skip=true keeps it bound but idle.
       - name: Build project
         id: build
         run: |
-          mvn clean install -Pbuild-only
+          .github/scripts/mvn-retry.sh -B -ntp clean install -Pbuild-only,integration-test -Dk3s.skip=true
 
       - name: Upload m2
         id: upload
@@ -38,9 +41,9 @@ jobs:
         module: [ customer-bill-management, customer-management, document-management, party-catalog, party-role, product-catalog, product-inventory, product-ordering-management, resource-catalog, resource-function-activation, resource-inventory, service-catalog, usage-management, service-inventory, agreement, account, quote, software-management, all-in-one ]
 
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v2
+      - uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: '25'
@@ -60,4 +63,4 @@ jobs:
       - name: Execute tests
         id: test
         run: |
-          mvn test integration-test verify -B --projects ${{matrix.module}} -Dmicronaut.environments=in-memory,orion-ld
+          .github/scripts/mvn-retry.sh test integration-test verify -B -ntp --projects ${{matrix.module}} -Dmicronaut.environments=in-memory,orion-ld

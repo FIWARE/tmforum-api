@@ -1,0 +1,20 @@
+{
+  "id": "urn:ngsi-ld:product-specification:42",
+  "lifecycleStatus": "Active",
+  "name": "Compute",
+  "version": "1.0",
+  "relatedParty": [
+    {
+      "id": "urn:ngsi-ld:organization:provider",
+      "role": "provider",
+      "@referredType": "Organization"
+    },
+    {
+      "id": "urn:ngsi-ld:organization:customer",
+      "role": "customer",
+      "@referredType": "Organization"
+    }
+  ],
+  "@schemaLocation": "classpath:access-policy/product-specification-extension-schema.json",
+  "region": [ "eu-central" ]
+}

@@ -1,0 +1,12 @@
+[
+  {
+    "id": "urn:ngsi-ld:organization:provider-a",
+    "role": "provider",
+    "@referredType": "Organization"
+  },
+  {
+    "id": "urn:ngsi-ld:organization:customer-c",
+    "role": "customer",
+    "@referredType": "Organization"
+  }
+]

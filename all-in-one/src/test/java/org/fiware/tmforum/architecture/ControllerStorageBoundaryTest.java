@@ -9,8 +9,10 @@ import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.syntax.elements.GivenClassesConjunction;
+import org.fiware.tmforum.accesspolicy.PolicyEnforcingEntityRepository;
 import org.fiware.tmforum.common.notification.EntityEventPublisher;
 import org.fiware.tmforum.common.rest.AbstractApiController;
+import org.fiware.tmforum.common.rest.AbstractSubscriptionApiController;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,6 +44,10 @@ class ControllerStorageBoundaryTest {
 	private static final String LAMBDA_PREFIX = "lambda$";
 	// the one method the exemption is for; a method of that name anywhere else is not exempt
 	private static final String EVENTLESS_WRITER_OWNER = AbstractApiController.class.getName();
+	private static final Set<String> GATED_WRITE_METHODS = Set.of("updateWithEvent", "deleteWithEvent");
+	// they read the target through the policy-decorated port before writing it (AP-23); lambdas stay in the class
+	private static final Set<String> GATED_WRITERS = Set.of(AbstractApiController.class.getName(),
+			AbstractSubscriptionApiController.class.getName());
 
 	private static JavaClasses mainClasses;
 
@@ -59,13 +65,21 @@ class ControllerStorageBoundaryTest {
 		DescribedPredicate<JavaMethodCall> eventlessWrites = DescribedPredicate.describe(
 				"a storage write outside " + EVENTLESS_WRITER_OWNER + "#" + EVENTLESS_WRITER,
 				call -> WRITE_METHODS.contains(call.getName()) && !isEventlessWriter(call.getOrigin()));
+		DescribedPredicate<JavaMethodCall> ungatedWrites = DescribedPredicate.describe(
+				"an EntityEventPublisher update or delete outside " + GATED_WRITERS,
+				call -> GATED_WRITE_METHODS.contains(call.getName())
+						&& call.getTargetOwner().isAssignableTo(EntityEventPublisher.class)
+						&& !GATED_WRITERS.contains(call.getOriginOwner().getName()));
 		return Stream.of(
 						noModuleClasses().should().dependOnClassesThat(adapterPrivateTypes),
 						// every API write goes through EntityEventPublisher, so each backend can attach its events
 						noClasses().that().resideInAPackage(ALL_PACKAGES)
 								.and().resideOutsideOfPackages(ADAPTER_PACKAGES, POSTGRES_ADAPTER_PACKAGES)
 								.and().doNotImplement(EntityEventPublisher.class)
+								// a pure port decorator: it writes nothing of its own and fires no events
+								.and().doNotHaveFullyQualifiedName(PolicyEnforcingEntityRepository.class.getName())
 								.should().callMethodWhere(eventlessWrites),
+						noClasses().that().resideInAPackage(ALL_PACKAGES).should().callMethodWhere(ungatedWrites),
 						noModuleClasses().should().dependOnClassesThat().resideInAPackage(NGSI_PACKAGES),
 						// Inert until Step 7 puts storage-postgresql on this module's classpath; product-catalog's
 						// StorageBoundaryTest enforces it meanwhile.

@@ -20,7 +20,7 @@ The [ui-module](ui) is a read-only browser for the APIs of the all-in-one deploy
 follows the references between them as hyperlinks. It is an image of its own (`tmforum-ui`), not part of the
 all-in-one: run it next to it as a sidecar, or on its own to debug. See [ui/README.md](ui/README.md).
 
-The project also contains 3 non-module folders:
+The project also contains 4 non-module folders:
 
 - [api](api) - contains the [OpenApi-Specifications](https://spec.openapis.org/oas/v3.1.0) of the NGSI-LD API used by
   the project. It does not contain the TMForum-API specs, since they are downloaded on built-time.
@@ -35,6 +35,10 @@ The project also contains 3 non-module folders:
     - [minio](k3s/minio) and [schema-provider](k3s/schema-provider): test dependencies
 - [conformance-test](conformance-test) - contains a dockerfile to be used for running the TMForum-Conformance Tests
   inside the K3S setup. Also contains a kubernetes manifest for running the api-implementations.
+- [doc](doc) - design documentation for features that need more than a release note. Currently:
+  [access policies](doc/access-policies/README.md), an optional per-entity access control layer for
+  the catalog, ordering and quote APIs. Its code is the [access-policy](access-policy) module;
+  [access-policy/README.md](access-policy/README.md) explains how to enable it and what it does not protect.
 
 ## Building
 
@@ -308,7 +312,9 @@ The inline-reference limitations are listed in
 A reference whose `href` names one of the hosts in `references.external-hosts` (`REFERENCES_EXTERNAL_HOSTS`) is
 external and is not validated against local storage. The list is empty by default, so every reference is validated.
 This deployment's own hosts (`general.serverHost`, `references.local-hosts`/`REFERENCES_LOCAL_HOSTS`) stay local
-even when they are listed. See [common/README.md](common/README.md#local-and-external-references).
+even when they are listed. With access policies enforced, a reference whose id names a governed type is validated
+locally under any `href` ([AP-9](doc/access-policies/DECISIONS.md#ap-9--hide-references-the-subject-may-not-read)).
+See [common/README.md](common/README.md#local-and-external-references).
 
 ## Extension with @schemaLocation
 
@@ -400,5 +406,6 @@ general:
 |Version| Notes link                                                                                 |
 |------|--------------------------------------------------------------------------------------------|
 | 1.5.0 | [Add TMF652, TMF641, TMF730](./release-notes/RELEASE_NOTES_ADD_NEW_TMFORUM_API_MODULES.md) |
+| unreleased | [Per-entity access policies](./release-notes/RELEASE_NOTES_ACCESS_POLICIES.md) |
 | next  | [Selectable storage backend, PostgreSQL by default](./release-notes/RELEASE_NOTES_STORAGE_BACKENDS.md) |
 | next  | [Hub duplicate detection by registration key](./release-notes/RELEASE_NOTES_HUB_DUPLICATE_KEY.md) |

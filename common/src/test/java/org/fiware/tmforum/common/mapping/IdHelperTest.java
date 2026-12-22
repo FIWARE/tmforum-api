@@ -8,6 +8,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.net.URI;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -59,6 +60,12 @@ class IdHelperTest {
 	@MethodSource("typeSegments")
 	void typeSegment(String id, Optional<String> expected) {
 		assertEquals(expected, IdHelper.typeSegment(URI.create(id)));
+	}
+
+	@Test
+	void entityTypesOfReadsEveryMappingEnabledType() {
+		assertEquals(Set.of(TYPE, SECOND_TYPE), IdHelper.entityTypesOf(Mapped.class));
+		assertThrows(IllegalArgumentException.class, () -> IdHelper.entityTypesOf(NotMapped.class));
 	}
 
 	@Test

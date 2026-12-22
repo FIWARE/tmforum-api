@@ -75,7 +75,7 @@ public class ResourceCategoryApiController extends AbstractApiController<Resourc
 
 	@Override
 	public Mono<HttpResponse<Object>> deleteResourceCategory(@NonNull String id) {
-		return delete(id, ResourceCategory.TYPE_RESOURCE_CATEGORY);
+		return delete(id, ResourceCategory.class, ResourceCategory.TYPE_RESOURCE_CATEGORY);
 	}
 
 	@Override

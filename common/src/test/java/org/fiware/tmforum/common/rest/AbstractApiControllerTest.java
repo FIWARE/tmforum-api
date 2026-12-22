@@ -1,6 +1,9 @@
 package org.fiware.tmforum.common.rest;
 
+import io.micronaut.core.propagation.PropagatedContext;
 import io.micronaut.http.HttpRequest;
+import io.micronaut.http.HttpResponse;
+import io.micronaut.http.HttpStatus;
 import io.micronaut.http.context.ServerRequestContext;
 import org.fiware.tmforum.common.CommonConstants;
 import org.fiware.tmforum.common.filter.PaginationFilter;
@@ -9,9 +12,14 @@ import org.fiware.tmforum.common.exception.TmForumException;
 import org.fiware.tmforum.common.notification.EntityEventPublisher;
 import org.fiware.tmforum.common.exception.TmForumExceptionReason;
 import org.fiware.tmforum.common.querying.MyPojo;
+import org.fiware.tmforum.common.querying.ParsedQuery;
+import org.fiware.tmforum.common.notification.EntityEventPublisher;
 import org.fiware.tmforum.common.querying.QueryParser;
 import org.fiware.tmforum.storage.PagedResult;
 import org.fiware.tmforum.storage.EntityRepository;
+import org.fiware.tmforum.storage.StorageErrorReason;
+import org.fiware.tmforum.storage.StorageException;
+import org.fiware.tmforum.storage.StorageOperation;
 import org.fiware.tmforum.storage.query.AttributePath;
 import org.fiware.tmforum.storage.query.ComparisonOperator;
 import org.fiware.tmforum.storage.query.EntityQuery;
@@ -24,19 +32,30 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.net.URI;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -95,10 +114,14 @@ class AbstractApiControllerTest {
 	}
 
 	private static final String LIST_TYPE = "my-pojo";
+	private static final String POLYMORPHIC_TYPES = LIST_TYPE + ",my-sub-pojo";
+	private static final String FOREIGN_TYPE = "product-offering";
 	private static final String COLOR_VALUE = "Red";
 	private static final String COLOR_FILTER = "color=" + COLOR_VALUE;
 	private static final AttributePath COLOR_PATH = new AttributePath(List.of("color"), true);
 	private static final String COLOR_SORT = "sort=-color";
+	private static final String PATCH_ID = "urn:ngsi-ld:my-pojo:1";
+	private static final URI PATCH_URI = URI.create(PATCH_ID);
 
 	private static class TestController extends AbstractApiController<MyPojo> {
 		TestController(QueryParser queryParser, EntityRepository repository) {
@@ -212,7 +235,7 @@ class AbstractApiControllerTest {
 		controller.setEventPublisher(publisher);
 
 		TmForumException exception = assertThrows(TmForumException.class,
-				() -> controller.delete(id, LIST_TYPE), message);
+				() -> controller.delete(id, MyPojo.class, LIST_TYPE), message);
 
 		assertEquals(TmForumExceptionReason.NOT_FOUND, exception.getExceptionReason(), message);
 		verifyNoInteractions(publisher);
@@ -231,11 +254,13 @@ class AbstractApiControllerTest {
 			List<String> expectedTypes) {
 		EntityEventPublisher publisher = mock(EntityEventPublisher.class);
 		when(publisher.deleteWithEvent(any(), any())).thenReturn(Mono.empty());
-		TestController controller = new TestController(new QueryParser(new GeneralProperties()),
-				mock(EntityRepository.class));
+		EntityRepository repository = mock(EntityRepository.class);
+		// the gated read precedes the delete, so the entity has to be readable
+		when(repository.get(any(), any())).thenReturn(Mono.just(new MyPojo(id)));
+		TestController controller = new TestController(new QueryParser(new GeneralProperties()), repository);
 		controller.setEventPublisher(publisher);
 
-		controller.delete(id, acceptedTypes).block();
+		controller.delete(id, MyPojo.class, acceptedTypes).block();
 
 		verify(publisher).deleteWithEvent(URI.create(id), expectedTypes);
 	}
@@ -332,6 +357,68 @@ class AbstractApiControllerTest {
 		verify(repository).findEntitiesPolymorphic(any(), any(), eq(LIST_TYPE), eq(expected), any(), any());
 	}
 
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("provideNarrowingTypes")
+	public void listsPassATypeFilterThatNarrowsTheEndpointTypes(String message, String typeFilter) {
+		EntityRepository repository = mock(EntityRepository.class);
+		TestController controller = new TestController(parsingTypes(typeFilter), repository);
+		when(repository.findEntities(any(), any(), any(), any(), any(), any()))
+				.thenReturn(Mono.just(new PagedResult<>(List.of(), 0, 10, null)));
+		when(repository.findEntitiesPolymorphic(any(), any(), any(), any(), any(), any()))
+				.thenReturn(Mono.just(new PagedResult<>(List.of(), 0, 10, null)));
+
+		ServerRequestContext.with(HttpRequest.GET("/resource?type=" + typeFilter), () -> {
+			controller.list(0, 10, POLYMORPHIC_TYPES, MyPojo.class).block();
+			controller.listPolymorphic(0, 10, POLYMORPHIC_TYPES, MyPojo.class, type -> MyPojo.class).block();
+		});
+
+		verify(repository).findEntities(any(), any(), any(), any(), any(), eq(typeFilter));
+		verify(repository).findEntitiesPolymorphic(any(), any(), eq(typeFilter), any(), any(), any());
+	}
+
+	/**
+	 * A parser that routes the filter into {@code ParsedQuery.types()}, as it does for a class whose {@code type}
+	 * resolves to a single-segment path; the test classes resolve it to an extension attribute instead.
+	 */
+	private static QueryParser parsingTypes(String types) {
+		QueryParser parser = spy(new QueryParser(new GeneralProperties()));
+		doReturn(new ParsedQuery(null, types, null)).when(parser).parse(any(), any());
+		return parser;
+	}
+
+	private static Stream<Arguments> provideNarrowingTypes() {
+		return Stream.of(
+				Arguments.of("One of the endpoint's types may be selected.", LIST_TYPE),
+				Arguments.of("All of the endpoint's types may be selected.", POLYMORPHIC_TYPES));
+	}
+
+	/** A type outside the endpoint's would be mapped to its class and pass the access policy ungoverned (AP-12). */
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("provideWideningTypes")
+	public void listsRejectATypeFilterThatWidensTheEndpointTypes(String message, String typeFilter) {
+		EntityRepository repository = mock(EntityRepository.class);
+		TestController controller = new TestController(parsingTypes(typeFilter), repository);
+		HttpRequest<?> request = HttpRequest.GET("/resource?type=" + typeFilter);
+
+		Supplier<TmForumException> list = () -> assertThrows(TmForumException.class,
+				() -> controller.list(0, 10, POLYMORPHIC_TYPES, MyPojo.class), message);
+		Supplier<TmForumException> listPolymorphic = () -> assertThrows(TmForumException.class,
+				() -> controller.listPolymorphic(0, 10, POLYMORPHIC_TYPES, MyPojo.class, type -> MyPojo.class), message);
+
+		assertEquals(TmForumExceptionReason.INVALID_DATA, ServerRequestContext.with(request, list).getExceptionReason(),
+				message);
+		assertEquals(TmForumExceptionReason.INVALID_DATA,
+				ServerRequestContext.with(request, listPolymorphic).getExceptionReason(), message);
+		verify(repository, never()).findEntities(any(), any(), any(), any(), any(), any());
+		verify(repository, never()).findEntitiesPolymorphic(any(), any(), any(), any(), any(), any());
+	}
+
+	private static Stream<Arguments> provideWideningTypes() {
+		return Stream.of(
+				Arguments.of("A type of another endpoint is rejected.", FOREIGN_TYPE),
+				Arguments.of("A foreign type next to an own one is rejected.", LIST_TYPE + "," + FOREIGN_TYPE));
+	}
+
 	private static Stream<Arguments> provideListQueries() {
 		QueryFilter colorFilter = new Comparison(COLOR_PATH, ComparisonOperator.EQUALS, ValueType.STRING,
 				List.of(COLOR_VALUE));
@@ -342,5 +429,169 @@ class AbstractApiControllerTest {
 				Arguments.of(COLOR_SORT, new EntityQuery(MyPojo.class, null, List.of(colorSort))),
 				Arguments.of(COLOR_FILTER + "&" + COLOR_SORT,
 						new EntityQuery(MyPojo.class, colorFilter, List.of(colorSort))));
+	}
+
+	@Test
+	public void patchAnswersNotFoundWithoutCheckingOrWritingWhenTheGatedReadIsEmpty() {
+		EntityRepository repository = mock(EntityRepository.class);
+		EntityEventPublisher publisher = mock(EntityEventPublisher.class);
+		TestController controller = controllerWithPublisher(repository, publisher);
+		when(repository.get(PATCH_URI, MyPojo.class)).thenReturn(Mono.empty());
+		AtomicBoolean checked = new AtomicBoolean();
+		Mono<Object> checkingMono = Mono.fromCallable(() -> checked.getAndSet(true));
+
+		TmForumException error = assertThrows(TmForumException.class,
+				() -> controller.patch(PATCH_ID, new MyPojo(PATCH_ID), checkingMono, MyPojo.class).block());
+
+		assertEquals(TmForumExceptionReason.NOT_FOUND, error.getExceptionReason());
+		assertFalse(checked.get(), "The checking mono must not run for an unreadable entity.");
+		verify(publisher, never()).updateWithEvent(any(), any(), any());
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("providePatchOverloads")
+	public void patchChecksInTheRequestContextAfterAnOffThreadRead(String overload, boolean withStored) {
+		EntityRepository repository = mock(EntityRepository.class);
+		EntityEventPublisher publisher = mock(EntityEventPublisher.class);
+		TestController controller = controllerWithPublisher(repository, publisher);
+		MyPojo patch = new MyPojo(PATCH_ID);
+		when(repository.get(PATCH_URI, MyPojo.class))
+				.thenReturn(Mono.just(new MyPojo(PATCH_ID)).publishOn(Schedulers.boundedElastic()));
+		when(publisher.updateWithEvent(PATCH_ID, patch, MyPojo.class)).thenReturn(Mono.just(patch));
+		AtomicBoolean requestWhenBuilt = new AtomicBoolean(!withStored);
+		AtomicBoolean requestWhenSubscribed = new AtomicBoolean();
+		Mono<Object> checkingMono = Mono.fromCallable(() -> {
+			requestWhenSubscribed.set(ServerRequestContext.currentRequest().isPresent());
+			return patch;
+		});
+
+		// built in the request, blocked outside it: only the propagation can carry the request into the check
+		Mono<MyPojo> patched = ServerRequestContext.with(HttpRequest.PATCH("/resource", patch),
+				(Supplier<Mono<MyPojo>>) () -> withStored
+						? controller.patch(PATCH_ID, patch, stored -> {
+					requestWhenBuilt.set(ServerRequestContext.currentRequest().isPresent());
+					return checkingMono;
+				}, MyPojo.class)
+						: controller.patch(PATCH_ID, patch, checkingMono, MyPojo.class));
+		patched.block();
+
+		assertTrue(requestWhenBuilt.get(), "The checking function must see the request.");
+		assertTrue(requestWhenSubscribed.get(), "The check must be subscribed with the request.");
+	}
+
+	private static Stream<Arguments> providePatchOverloads() {
+		return Stream.of(
+				Arguments.of("Mono check", false),
+				Arguments.of("Function check", true));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("provideWritesEnteredOffThread")
+	public void inRequestContextRestoresTheRequestForAWriteEnteredOffThread(String write,
+			BiFunction<TestController, Mono<MyPojo>, Mono<MyPojo>> enter) {
+		EntityRepository repository = mock(EntityRepository.class);
+		EntityEventPublisher publisher = mock(EntityEventPublisher.class);
+		TestController controller = controllerWithPublisher(repository, publisher);
+		MyPojo entity = new MyPojo(PATCH_ID);
+		when(repository.get(PATCH_URI, MyPojo.class)).thenReturn(Mono.just(entity));
+		when(publisher.createWithEvent(entity)).thenReturn(Mono.empty());
+		when(publisher.updateWithEvent(eq(PATCH_ID), any(MyPojo.class), eq(MyPojo.class))).thenReturn(Mono.just(entity));
+		AtomicBoolean requestWhenChecked = new AtomicBoolean();
+		Mono<MyPojo> checkingMono = Mono.fromCallable(() -> {
+			requestWhenChecked.set(ServerRequestContext.currentRequest().isPresent());
+			return entity;
+		});
+		PropagatedContext captured = ServerRequestContext.with(HttpRequest.POST("/resource", entity),
+				(Supplier<PropagatedContext>) PropagatedContext::getOrEmpty);
+
+		Mono.just(entity)
+				.publishOn(Schedulers.boundedElastic())
+				.flatMap(e -> controller.inRequestContext(captured, () -> enter.apply(controller, checkingMono)))
+				.block();
+
+		assertTrue(requestWhenChecked.get(), "The check must see the request restored by inRequestContext.");
+	}
+
+	private static Stream<Arguments> provideWritesEnteredOffThread() {
+		return Stream.of(
+				Arguments.of("create", (BiFunction<TestController, Mono<MyPojo>, Mono<MyPojo>>)
+						(controller, check) -> controller.create(check, MyPojo.class)),
+				Arguments.of("patch", (BiFunction<TestController, Mono<MyPojo>, Mono<MyPojo>>)
+						(controller, check) -> controller.patch(PATCH_ID, new MyPojo(PATCH_ID), check,
+								MyPojo.class)));
+	}
+
+	@ParameterizedTest
+	@MethodSource("provideRejectedUpdates")
+	public void patchMapsARejectedUpdateToItsTmForumReason(StorageErrorReason storageReason,
+			TmForumExceptionReason expectedReason) {
+		EntityRepository repository = mock(EntityRepository.class);
+		EntityEventPublisher publisher = mock(EntityEventPublisher.class);
+		TestController controller = controllerWithPublisher(repository, publisher);
+		MyPojo patch = new MyPojo(PATCH_ID);
+		when(repository.get(PATCH_URI, MyPojo.class)).thenReturn(Mono.just(new MyPojo(PATCH_ID)));
+		when(publisher.updateWithEvent(PATCH_ID, patch, MyPojo.class)).thenReturn(
+				Mono.error(new StorageException(StorageOperation.UPDATE, storageReason, "rejected")));
+
+		TmForumException error = assertThrows(TmForumException.class,
+				() -> controller.patch(PATCH_ID, patch, Mono.just(patch), MyPojo.class).block());
+
+		assertEquals(expectedReason, error.getExceptionReason());
+	}
+
+	private static Stream<Arguments> provideRejectedUpdates() {
+		return Stream.of(
+				Arguments.of(StorageErrorReason.CONFLICT, TmForumExceptionReason.CONFLICT),
+				Arguments.of(StorageErrorReason.INVALID_DATA, TmForumExceptionReason.INVALID_DATA),
+				// the entity was deleted between the gated read and the update
+				Arguments.of(StorageErrorReason.NOT_FOUND, TmForumExceptionReason.NOT_FOUND),
+				Arguments.of(StorageErrorReason.UNKNOWN, TmForumExceptionReason.UNKNOWN));
+	}
+
+	@Test
+	public void deleteReadsTheEntityBeforeDeletingIt() {
+		EntityRepository repository = mock(EntityRepository.class);
+		EntityEventPublisher publisher = mock(EntityEventPublisher.class);
+		TestController controller = controllerWithPublisher(repository, publisher);
+		when(repository.get(PATCH_URI, MyPojo.class)).thenReturn(Mono.just(new MyPojo(PATCH_ID)));
+		when(publisher.deleteWithEvent(PATCH_URI, List.of(LIST_TYPE))).thenReturn(Mono.empty());
+
+		HttpResponse<Object> response = controller.delete(PATCH_ID, MyPojo.class, LIST_TYPE).block();
+
+		assertEquals(HttpStatus.NO_CONTENT, response.getStatus());
+		InOrder order = inOrder(repository, publisher);
+		order.verify(repository).get(PATCH_URI, MyPojo.class);
+		order.verify(publisher).deleteWithEvent(PATCH_URI, List.of(LIST_TYPE));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("provideUndeletableIds")
+	public void deleteAnswersNotFoundWithoutDeletingWhenTheGatedReadFails(String description, String id,
+			boolean read) {
+		EntityRepository repository = mock(EntityRepository.class);
+		EntityEventPublisher publisher = mock(EntityEventPublisher.class);
+		TestController controller = controllerWithPublisher(repository, publisher);
+		when(repository.get(any(), any())).thenReturn(Mono.empty());
+
+		TmForumException error = assertThrows(TmForumException.class,
+				() -> controller.delete(id, MyPojo.class, LIST_TYPE).block());
+
+		assertEquals(TmForumExceptionReason.NOT_FOUND, error.getExceptionReason());
+		verify(repository, times(read ? 1 : 0)).get(any(), any());
+		// never called, not only never subscribed: an eager .then(deleteWithEvent(...)) fails this
+		verify(publisher, never()).deleteWithEvent(any(), any());
+	}
+
+	private static Stream<Arguments> provideUndeletableIds() {
+		return Stream.of(
+				Arguments.of("unreadable or missing entity", PATCH_ID, true),
+				Arguments.of("non-NGSI-LD id", "not-an-ngsi-ld-id", false));
+	}
+
+	private static TestController controllerWithPublisher(EntityRepository repository,
+			EntityEventPublisher publisher) {
+		TestController controller = new TestController(new QueryParser(new GeneralProperties()), repository);
+		controller.setEventPublisher(publisher);
+		return controller;
 	}
 }

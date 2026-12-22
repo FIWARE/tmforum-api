@@ -6,6 +6,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import lombok.Getter;
 import lombok.Setter;
+import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
+import org.fiware.tmforum.accesspolicy.GovernedExternalReferences;
 import org.fiware.tmforum.common.configuration.GeneralProperties;
 import org.fiware.tmforum.common.configuration.ReferenceProperties;
 import org.fiware.tmforum.common.domain.RefEntity;
@@ -39,6 +41,9 @@ class ReferenceClassifierTest {
 	private static final String SCHEME_LESS_SERVER_HOST = "tmf.local:8632";
 	private static final String INVALID_SERVER_HOST = "not a uri";
 	private static final int REPEATED_CALLS = 3;
+	private static final String UNGOVERNED_ID = "urn:ngsi-ld:individual:1f6e2b0c-0000-4000-8000-000000000000";
+	private static final String ADDITIONAL_TYPE = "partner-offering";
+	private static final String ADDITIONAL_ID = "urn:ngsi-ld:" + ADDITIONAL_TYPE + ":1";
 
 	@ParameterizedTest(name = "{0}")
 	@MethodSource("classifications")
@@ -90,6 +95,33 @@ class ReferenceClassifierTest {
 						referenceValue(FOREIGN_HREF), ReferenceScope.EXTERNAL),
 				Arguments.of("subclass shadowing href", SERVER_HOST, localHosts, externalHosts,
 						shadowingRef(FOREIGN_HREF), ReferenceScope.EXTERNAL));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("governedClassifications")
+	public void aGovernedIdIsLocalUnderAnExternalHrefOnlyInEnforce(String description, String id, String href,
+			AccessPolicyProperties.Mode mode, ReferenceScope expected) {
+		AccessPolicyProperties properties = new AccessPolicyProperties();
+		properties.setMode(mode);
+		properties.setAdditionalGovernedTypes(List.of(ADDITIONAL_TYPE));
+		ReferenceClassifier classifier = new ReferenceClassifier(externalHostProperties(List.of(FOREIGN_HOST)),
+				new GeneralProperties(), new GovernedExternalReferences(properties));
+		TestRef ref = new TestRef(id);
+		ref.setHref(URI.create(href));
+
+		assertEquals(expected, classifier.classify(ref));
+	}
+
+	private static Stream<Arguments> governedClassifications() {
+		AccessPolicyProperties.Mode enforce = AccessPolicyProperties.Mode.ENFORCE;
+		return Stream.of(
+				Arguments.of("governed, external href", ID, FOREIGN_HREF, enforce, ReferenceScope.LOCAL),
+				Arguments.of("additional governed type", ADDITIONAL_ID, FOREIGN_HREF, enforce, ReferenceScope.LOCAL),
+				Arguments.of("governed, observe", ID, FOREIGN_HREF, AccessPolicyProperties.Mode.OBSERVE,
+						ReferenceScope.EXTERNAL),
+				Arguments.of("ungoverned, external href", UNGOVERNED_ID, FOREIGN_HREF, enforce,
+						ReferenceScope.EXTERNAL),
+				Arguments.of("governed, unconfigured host", ID, UNKNOWN_HREF, enforce, ReferenceScope.LOCAL));
 	}
 
 	// TestServerHostConfigurer sets the server host only once the embedded server is up

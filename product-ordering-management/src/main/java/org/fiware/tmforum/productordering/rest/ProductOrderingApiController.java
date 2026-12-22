@@ -9,6 +9,7 @@ import org.fiware.productordering.api.ProductOrderApi;
 import org.fiware.productordering.model.ProductOrderCreateVO;
 import org.fiware.productordering.model.ProductOrderUpdateVO;
 import org.fiware.productordering.model.ProductOrderVO;
+import org.fiware.tmforum.accesspolicy.ContractPolicyCheck;
 import org.fiware.tmforum.common.exception.TmForumException;
 import org.fiware.tmforum.common.exception.TmForumExceptionReason;
 import org.fiware.tmforum.common.mapping.IdHelper;
@@ -19,6 +20,8 @@ import org.fiware.tmforum.common.rest.AbstractApiController;
 import org.fiware.tmforum.common.validation.ReferenceValidationService;
 import org.fiware.tmforum.common.validation.ReferencedEntity;
 import org.fiware.tmforum.product.PriceAlteration;
+import org.fiware.tmforum.product.OfferingContractCheck;
+import org.fiware.tmforum.product.OfferingReferences;
 import org.fiware.tmforum.product.ProductRefOrValue;
 import org.fiware.tmforum.productordering.TMForumMapper;
 import org.fiware.tmforum.productordering.domain.ProductOrder;
@@ -33,14 +36,21 @@ import java.util.stream.Collectors;
 @Controller("${api.product-ordering-management.basepath:/}")
 public class ProductOrderingApiController extends AbstractApiController<ProductOrder> implements ProductOrderApi {
 
+	private static final OfferingReferences<ProductOrderItem> OFFERINGS = new OfferingReferences<>(
+			ProductOrderItem::getProductOffering, ProductOrderItem::getProduct, ProductOrderItem::getProductOrderItem);
+
 	private final TMForumMapper tmForumMapper;
 	private final Clock clock;
+	// present only with access-policy.enabled
+	private final Optional<ContractPolicyCheck> contractPolicyCheck;
 
 	public ProductOrderingApiController(QueryParser queryParser, ReferenceValidationService validationService,
-										EntityRepository repository, TMForumMapper tmForumMapper, Clock clock, TMForumEventHandler eventHandler) {
+										EntityRepository repository, TMForumMapper tmForumMapper, Clock clock, TMForumEventHandler eventHandler,
+										Optional<ContractPolicyCheck> contractPolicyCheck) {
 		super(queryParser, validationService, repository, eventHandler);
 		this.tmForumMapper = tmForumMapper;
 		this.clock = clock;
+		this.contractPolicyCheck = contractPolicyCheck;
 	}
 
 	@Override
@@ -51,14 +61,19 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 						IdHelper.toNgsiLd(UUID.randomUUID().toString(), ProductOrder.TYPE_PRODUCT_ORDER)));
 		productOrder.setOrderDate(clock.instant());
 
-		return create(getCheckingMono(productOrder), ProductOrder.class)
+		OfferingContractCheck contractCheck = prepareContractCheck(productOrder);
+		return create(getOrderCheckingMono(productOrder,
+						contractCheck.offeringsToValidate(OFFERINGS.offeringsToValidate(productOrder.getProductOrderItem())))
+						.flatMap(checked -> contractCheck.check(
+								OFFERINGS.offeringIds(productOrder.getProductOrderItem())).thenReturn(checked)),
+				ProductOrder.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::created);
 	}
 
 	@Override
 	public Mono<HttpResponse<Object>> deleteProductOrder(@NonNull String id) {
-		return delete(id, ProductOrder.TYPE_PRODUCT_ORDER);
+		return delete(id, ProductOrder.class, ProductOrder.TYPE_PRODUCT_ORDER);
 	}
 
 	@Override
@@ -89,7 +104,14 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 			productOrder.setProductOrderItem(null);
 		}
 
-		return patch(id, productOrder, getCheckingMono(productOrder), ProductOrder.class)
+		OfferingContractCheck contractCheck = prepareContractCheck(productOrder);
+		return patch(id, productOrder, stored -> getOrderCheckingMono(productOrder, contractCheck.offeringsToValidate(
+						OFFERINGS.offeringsToValidate(productOrder.getProductOrderItem(), productOrder.getRelatedParty(),
+								stored.getProductOrderItem(), stored.getRelatedParty())))
+						.flatMap(checked -> contractCheck.check(OFFERINGS.offeringIdsToDecide(
+								productOrder.getProductOrderItem(), productOrder.getRelatedParty(),
+								stored.getProductOrderItem(), stored.getRelatedParty())).thenReturn(checked)),
+				ProductOrder.class)
 				.map(tmForumMapper::map)
 				.map(HttpResponse::ok);
 	}
@@ -104,9 +126,15 @@ public class ProductOrderingApiController extends AbstractApiController<ProductO
 				.map(HttpResponse::ok);
 	}
 
-	private Mono<ProductOrder> getCheckingMono(ProductOrder productOrder) {
+	private OfferingContractCheck prepareContractCheck(ProductOrder productOrder) {
+		return OfferingContractCheck.prepare(contractPolicyCheck, ProductOrder.TYPE_PRODUCT_ORDER, productOrder.getId(),
+				tmForumMapper.map(productOrder), OFFERINGS.offeringIds(productOrder.getProductOrderItem()));
+	}
+
+	private Mono<ProductOrder> getOrderCheckingMono(ProductOrder productOrder, List<ReferencedEntity> contractOfferings) {
 
 		List<List<? extends ReferencedEntity>> references = new ArrayList<>();
+		references.add(contractOfferings);
 		references.add(productOrder.getAgreement());
 		Optional.ofNullable(productOrder.getBillingAccount()).map(List::of).ifPresent(references::add);
 		references.add(productOrder.getChannel());

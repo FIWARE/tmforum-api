@@ -59,7 +59,8 @@ class ResourceSpecificationApiControllerTest {
 	/** The broker's answer to the update, a status or (null) no answer at all, and the expected response status. */
 	enum Failure {
 		BAD_REQUEST(HttpStatus.BAD_REQUEST, HttpStatus.BAD_REQUEST),
-		NOT_FOUND(HttpStatus.NOT_FOUND, HttpStatus.INTERNAL_SERVER_ERROR),
+		// the gated write maps a NOT_FOUND of the storage back to 404 (AP-23)
+		NOT_FOUND(HttpStatus.NOT_FOUND, HttpStatus.NOT_FOUND),
 		CONFLICT(HttpStatus.CONFLICT, HttpStatus.CONFLICT),
 		INTERNAL_SERVER_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, HttpStatus.INTERNAL_SERVER_ERROR),
 		// a storage that gave no answer is a 503 for every operation, named after neither backend
