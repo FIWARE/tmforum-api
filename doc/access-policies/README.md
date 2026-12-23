@@ -225,11 +225,13 @@ and an action. A missing one is a mapping error, not a denial.
 * **Permissions are and-ed, not or-ed.** Every permission of a policy becomes one more line in a
   single rego rule. Two permissions mean both must hold, so a `read` permission next to a `use`
   permission can never be satisfied. Write one permission.
-* **At `use` the resource is the order, not the offering.** The contract check sends the
-  `ProductOrder` or `Quote` being written as `resource`, with the offering's policy. A target or
-  constraint pinning `$.resource.type` to `product-offering` therefore denies every order of that
-  offering — it is visible and permanently unorderable. Constrain `$.protocol`, or accept all of
-  `product-offering`, `product-order` and `quote`.
+* **At `use` the resource is the offering, not the order.** The contract check sends the offering
+  that carries the policy as `resource`, rendered as the read gate renders it, never the
+  `ProductOrder` or `Quote` being written
+  ([AP-12](./DECISIONS.md#ap-12--at-use-the-pdp-judges-the-offering-not-the-order)). A constraint
+  pinning `$.resource.type` to `product-offering` therefore holds at both `read` and `use`, and a
+  path into `$.resource.entity.…` reads the offering's fields: a constraint on an order or quote
+  field (`productOrderItem`, `quoteItem`, …) is undefined and denies.
 * **An undefined operand denies the whole rule, even inside an `odrl:or`.** Rego has no null: a
   path that does not resolve makes the enclosing expression undefined, and an undefined branch
   takes the whole `or` with it. An anonymous caller carries no `$.identity`, so a policy mentioning
@@ -260,7 +262,9 @@ it.
 `vc:country`, `tmf:relatedParty`, `tmf:resource` and `odrl:spatial` are marked *new* in its
 vocabulary table: they describe what a PAP would have to implement for this project, not what the
 reference PAP does today. Until it does, a constraint on a credential claim is not available, and
-subject binding goes through `$.identity` — the DID the API resolved from the validated token.
+subject binding goes through `$.identity` — the DID the API resolved from the validated token. The
+API already forwards the verified credentials as `subject.claims` and, since AP-12, refuses no claim
+rule at `use`, so such a constraint needs only the PAP side.
 
 ## Running it
 

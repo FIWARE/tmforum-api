@@ -201,9 +201,17 @@ path into the credential, with `ovc:leftOperand`:
 ```
 
 Everyone sees the offering; a caller whose credential states a DACH country can order or quote it. The API does
-not read the path: it forwards the body and the offering, and the PAP evaluates the claim
-([AP-12](./DECISIONS.md#ap-12--at-use-the-pdp-judges-the-offering-not-the-order)).
-`AccessPolicyOrderingIT` and `AccessPolicyQuoteIT` carry the same rule.
+not read the path: it forwards the body, the offering and the caller's verified credentials (`subject.claims`),
+and leaves the claim to the PAP. Since [AP-12](./DECISIONS.md#ap-12--at-use-the-pdp-judges-the-offering-not-the-order)
+nothing on the API side refuses such a rule at `use`.
+
+> **Target vocabulary, like the rest of this file.** The reference ODRL-PAP does not evaluate this body today.
+> The API's `/validate` call puts it in JSON mode, where `ovc:leftOperand`, the bare `read`/`use` actions and
+> two and-ed permissions all deny ([README § What the PAP can evaluate today](./README.md#what-the-pap-can-evaluate-today)).
+> The rule needs a PAP that resolves `ovc:leftOperand` against the forwarded `subject.claims` in JSON mode.
+> `AccessPolicyOrderingIT` and `AccessPolicyQuoteIT` carry the same rule, but they run against
+> `StubPolicyDecisionPoint`, which never evaluates a body: they show that the rule reaches the PDP at `use` with
+> the offering as resource, not that any PAP decides the claim.
 
 ## A catalog restricted to a named partner
 

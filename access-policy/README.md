@@ -171,7 +171,7 @@ out, garbage) is governed by `fail-open` and `mode`: `fail-open: true` permits, 
 throw `PolicyDecisionPointUnavailableException`, answered `503` with `Retry-After` by
 `common/.../exception/PolicyDecisionPointUnavailableExceptionHandler`. Reference validation reads such a deny as a
 missing reference (`400`), so with the PDP down every write referencing a governed entity fails. Some denials ignore
-`fail-open` (an unrenderable entity, a failed container index, a non-subject-only contract policy). See
+`fail-open` (an unrenderable entity, a failed container index). See
 [ARCHITECTURE.md § Defaults and failure modes](../doc/access-policies/ARCHITECTURE.md#defaults-and-failure-modes).
 
 ## Adding a governed type
