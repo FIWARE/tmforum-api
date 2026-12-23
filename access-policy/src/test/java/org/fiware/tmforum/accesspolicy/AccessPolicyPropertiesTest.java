@@ -102,8 +102,6 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("pdp.timeout",
 						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().getTimeout(),
 						Duration.ofSeconds(2)),
-				Arguments.of("pdp.matches-action",
-						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().isMatchesAction(), true),
 				Arguments.of("jwt.jwks-uri",
 						(Function<AccessPolicyProperties, Object>) p -> p.getJwt().getJwksUri(), null),
 				Arguments.of("jwt.issuer",
@@ -208,8 +206,6 @@ class AccessPolicyPropertiesTest {
 				Arguments.of("default-decision-use", "deny",
 						(Function<AccessPolicyProperties, Object>) AccessPolicyProperties::getDefaultDecisionUse,
 						Decision.DENY),
-				Arguments.of("pdp.matches-action", "false",
-						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().isMatchesAction(), false),
 				Arguments.of("pdp.request-scopes.use", "contract.negotiation",
 						(Function<AccessPolicyProperties, Object>) p -> p.getPdp().getRequestScopes(),
 						Map.of("use", "contract.negotiation")),
@@ -266,7 +262,6 @@ class AccessPolicyPropertiesTest {
 				Arguments.of(Map.of(key("mode"), "audit"), "mode"),
 				Arguments.of(Map.of(key("default-decision"), "permit"), "default-decision"),
 				Arguments.of(Map.of(key("default-decision-use"), "permit"), "default-decision-use"),
-				Arguments.of(Map.of(key("pdp.matches-action"), "ture"), "pdp.matches-action"),
 				Arguments.of(Map.of(key("total-count"), "approximate"), "total-count"),
 				Arguments.of(Map.of(key("decision-ttl"), "60"), "decision-ttl"),
 				Arguments.of(Map.of(key("pdp.timeout"), "2"), "pdp.timeout"),
@@ -616,6 +611,28 @@ class AccessPolicyPropertiesTest {
 		}
 		assertEquals(warns, appender.list.stream().anyMatch(event -> event.getLevel() == Level.WARN
 				&& event.getFormattedMessage().contains(key("legacy-bindings"))), appender.list.toString());
+	}
+
+	@DisplayName("A leftover pdp.matches-action boots and warns, since the use check sends the offering and nothing reads it.")
+	@ParameterizedTest(name = "enabled {0}, pdp.matches-action {1}: warns {2}")
+	@CsvSource({"true, , false", "true, true, true", "true, false, true", "true, ture, true", "false, false, true"})
+	void ignoredMatchesActionWarns(boolean enabled, String matchesAction, boolean warns) {
+		Map<String, Object> configuration = new HashMap<>(enabledWith(Map.of(key("pdp.url"), VALID_PDP_URL)));
+		configuration.put(key("enabled"), Boolean.toString(enabled));
+		if (matchesAction != null) {
+			configuration.put(key("pdp.matches-action"), matchesAction);
+		}
+		Logger logger = (Logger) LoggerFactory.getLogger(AccessPolicyConfigurationGuard.class);
+		ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		logger.addAppender(appender);
+		try (ApplicationContext context = withCaches(configuration)) {
+			assertTrue(context.containsBean(AccessPolicyConfigurationGuard.class), "The guard should accept it.");
+		} finally {
+			logger.detachAppender(appender);
+		}
+		assertEquals(warns, appender.list.stream().anyMatch(event -> event.getLevel() == Level.WARN
+				&& event.getFormattedMessage().contains(key("pdp.matches-action"))), appender.list.toString());
 	}
 
 	// an enabled context also starts the eager DecisionCache and CompositionCache, which need their caches configured
