@@ -13,26 +13,20 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.net.URI;
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
  * Has the PDP decide, at action {@code use}, whether the current request may create or patch an order or quote
- * referencing the given entities: their access policies against the order or quote. Entities are read through the
- * {@code read} gate, so one the caller may not read is skipped like an unknown id instead of confirming its existence
- * with a {@code 403}; a read decision the PDP fails answers {@code 503}, as the use decision would. A policy whose
- * rules (only its {@code use}-applicable ones under {@code pdp.matches-action}) are not provably subject-only is
- * denied without asking the PDP, even under {@code fail-open}.
+ * referencing the given entities: their access policies against the offering that carries them, rendered as the
+ * {@code read} gate renders it, never the caller-written order or quote. Entities are read through the {@code read}
+ * gate, so one the caller may not read is skipped like an unknown id instead of confirming its existence with a
+ * {@code 403}; a read decision the PDP fails answers {@code 503}, as the use decision would.
  */
 @Slf4j
 @Singleton
@@ -44,12 +38,9 @@ public class ContractPolicyCheck {
 	static final String OBSERVED_CONTRACT_DENIAL = "Observe mode admits a write enforce would refuse: resource {} {}, "
 			+ "offering {}, subject {}, source {}, policy {}";
 	private static final String NO_POLICY_UID = "none";
-	static final String UNRENDERABLE_RESOURCE = "The contract check of {} denies {} {}: it cannot be rendered for the "
-			+ "PDP ({}).";
-	static final String RESOURCE_SIDE_POLICY = "Access policy {} of {} is refused for use: its verdict may depend on the "
-			+ "order or quote, which the caller writes. Its use rules must constrain subject attributes only.";
+	static final String UNRENDERABLE_RESOURCE = "The contract check of {} denies {} {}: the offering cannot be rendered "
+			+ "for the PDP ({}).";
 	private static final String NO_REQUEST = "The contract check of {} {} runs outside a request: it decides as anonymous.";
-	private static final String RESOURCE_SIDE_REASON = "a use rule must constrain subject attributes only";
 
 	private final EntityRepository delegate;
 	private final PolicyEnforcingEntityRepository entityDecorator;
@@ -59,13 +50,11 @@ public class ContractPolicyCheck {
 	private final PolicyResourceRenderer renderer;
 	private final AccessPolicyProperties properties;
 	private final AccessAuditPublisher auditPublisher;
-	private final ResourceConstraintDetector detector;
 
 	public ContractPolicyCheck(@StorageAdapter EntityRepository delegate,
 			PolicyEnforcingEntityRepository entityDecorator, PolicyCarriers policyCarriers,
 			PolicyResolver policyResolver, PolicyDecider decider, PolicyResourceRenderer renderer,
-			AccessPolicyProperties properties, AccessAuditPublisher auditPublisher,
-			ResourceConstraintDetector detector) {
+			AccessPolicyProperties properties, AccessAuditPublisher auditPublisher) {
 		this.delegate = delegate;
 		this.entityDecorator = entityDecorator;
 		this.policyCarriers = policyCarriers;
@@ -74,7 +63,6 @@ public class ContractPolicyCheck {
 		this.renderer = renderer;
 		this.properties = properties;
 		this.auditPublisher = auditPublisher;
-		this.detector = detector;
 	}
 
 	/**
@@ -86,7 +74,7 @@ public class ContractPolicyCheck {
 	 * as anonymous.
 	 */
 	public <T> Function<Collection<URI>, Mono<Void>> contractCheckFor(Class<T> entityClass, String resourceType,
-			URI resourceId, Object tmfResource) {
+			URI resourceId) {
 		if (!policyCarriers.isGoverned(entityClass)) {
 			return ids -> Mono.empty();
 		}
@@ -102,21 +90,20 @@ public class ContractPolicyCheck {
 		Function<URI, Mono<T>> read = request.<Function<URI, Mono<T>>>map(
 				r -> id -> entityDecorator.gatedOrUnavailable(r, id, entityClass))
 				.orElse(id -> delegate.get(id, entityClass));
-		// one render per write, shared by every offering's decision, and none when no policy is carried
-		Supplier<ValidationRequest.Resource> resource = new RenderOnce(() -> new ValidationRequest.Resource(
-				resourceType, resourceId.toString(), renderer.renderTmf(tmfResource)));
 		return ids -> Mono.defer(() -> {
 			Set<URI> distinct = withinLimit(entityClass, ids);
 			// sequential, so the first denial ends the check before another PDP call
 			return Flux.fromIterable(distinct)
-					.concatMap(id -> read.apply(id)
-							.flatMap(entity -> decider.decideOn(
-									policyResolver.resolve(entity, id, PolicyAction.USE)
-											.map(resolved -> subjectSideOnly(resolved, id)),
-									PolicyAction.USE, resource, subject))
-							.doOnNext(decision -> enforce(decision, request.orElse(null), id,
-									PolicyEnforcingEntityRepository.resourceType(id, entityClass), resourceType, resourceId,
-									subject)))
+					.concatMap(id -> {
+						String offeringType = PolicyEnforcingEntityRepository.resourceType(id, entityClass);
+						// the provider's offering, never the caller-written order: the caller cannot satisfy a rule on it
+						return read.apply(id)
+								.flatMap(entity -> decider.decideOn(policyResolver.resolve(entity, id, PolicyAction.USE),
+										PolicyAction.USE, () -> new ValidationRequest.Resource(offeringType,
+												id.toString(), renderer.render(entity)), subject))
+								.doOnNext(decision -> enforce(decision, request.orElse(null), id, offeringType,
+										resourceType, resourceId, subject));
+					})
 					.then();
 		});
 	}
@@ -140,28 +127,6 @@ public class ContractPolicyCheck {
 			throw new ContractOfferingLimitExceededException(distinct.size(), properties.getMaxContractOfferings());
 		}
 		return distinct;
-	}
-
-	/**
-	 * Refuses, fail-closed, every policy whose {@code use} verdict may depend on the resource: here that is the caller's
-	 * own order or quote, so such a policy (an owner clause, an item constraint, an odrl:target) is one the caller can
-	 * satisfy. Only {@code use}-applicable rules are checked when {@code pdp.matches-action} is set, else every rule.
-	 */
-	private ResolvedPolicies subjectSideOnly(ResolvedPolicies resolved, URI id) {
-		Map<String, ResolvedPolicy> subjectSide = new LinkedHashMap<>();
-		List<UnreadablePolicy> refused = new ArrayList<>();
-		resolved.policies().forEach((digest, policy) -> {
-			// without a PDP known to match on action, a read rule could be satisfied by the caller-written resource
-			if (detector.refusedAtUse(policy.body(), properties.getPdp().isMatchesAction())) {
-				log.warn(RESOURCE_SIDE_POLICY, policy.label(), id);
-				refused.add(new UnreadablePolicy(id.toString(), policy.label(), RESOURCE_SIDE_REASON, true));
-			} else {
-				subjectSide.put(digest, policy);
-			}
-		});
-		return refused.isEmpty() ? resolved
-				: new ResolvedPolicies(subjectSide, resolved.unreadable(), resolved.containerHeldOnly())
-						.withUnreadable(refused);
 	}
 
 	/** Audits the decision before enforcing it, so a refused write still leaves its record. */
@@ -193,32 +158,5 @@ public class ContractPolicyCheck {
 			throw new PolicyDecisionPointUnavailableException(decision.policyUid(), decision.reason());
 		}
 		throw new ContractPolicyDeniedException(id, decision.policyUid(), decision.source());
-	}
-
-	/** Renders on first use and replays the result, or its failure, afterwards. */
-	private static final class RenderOnce implements Supplier<ValidationRequest.Resource> {
-
-		private final Supplier<ValidationRequest.Resource> render;
-		private ValidationRequest.Resource rendered;
-		private EntityUnrenderableException failure;
-
-		private RenderOnce(Supplier<ValidationRequest.Resource> render) {
-			this.render = render;
-		}
-
-		@Override
-		public synchronized ValidationRequest.Resource get() {
-			if (rendered == null && failure == null) {
-				try {
-					rendered = render.get();
-				} catch (EntityUnrenderableException e) {
-					failure = e;
-				}
-			}
-			if (failure != null) {
-				throw failure;
-			}
-			return rendered;
-		}
 	}
 }

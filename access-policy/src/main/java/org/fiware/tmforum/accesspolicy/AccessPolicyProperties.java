@@ -246,13 +246,6 @@ public class AccessPolicyProperties {
 		 * on it; an action without an entry is sent without scope. Read per call.
 		 */
 		private Map<String, String> requestScopes = DEFAULT_REQUEST_SCOPES;
-
-		/**
-		 * Whether the PDP answers a request with action {@code a} only from rules whose action is {@code a} or broader.
-		 * Set false for a PDP that ignores action: the {@code use} check then refuses a policy any of whose rules,
-		 * {@code read} rules included, may constrain the caller-written order or quote.
-		 */
-		private boolean matchesAction = true;
 	}
 
 	/**

@@ -78,7 +78,7 @@ class QuoteApiControllerTest {
 		when(publisher.updateWithEvent(eq(QUOTE_ID), any(), eq(Quote.class)))
 				.thenAnswer(invocation -> Mono.just(invocation.getArgument(1)));
 		when(mapper.map(any(Quote.class))).thenReturn(new QuoteVO());
-		when(contractCheck.contractCheckFor(any(), any(), any(), any())).thenReturn(ids -> Mono.empty());
+		when(contractCheck.contractCheckFor(any(), any(), any())).thenReturn(ids -> Mono.empty());
 	}
 
 	static Stream<Arguments> writes() {

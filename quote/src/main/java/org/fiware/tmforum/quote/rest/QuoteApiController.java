@@ -71,7 +71,7 @@ public class QuoteApiController extends AbstractApiController<Quote> implements 
 
 	private OfferingContractCheck prepareContractCheck(Quote quote) {
 		return OfferingContractCheck.prepare(contractPolicyCheck, Quote.TYPE_QUOTE, quote.getId(),
-				tmForumMapper.map(quote), OFFERINGS.offeringIds(quote.getQuoteItem()));
+				OFFERINGS.offeringIds(quote.getQuoteItem()));
 	}
 
 	private Mono<Quote> getQuoteCheckingMono(Quote quote, List<ReferencedEntity> contractOfferings) {

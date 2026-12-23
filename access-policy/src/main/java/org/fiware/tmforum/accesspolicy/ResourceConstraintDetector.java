@@ -7,7 +7,6 @@ import jakarta.inject.Singleton;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -59,41 +58,6 @@ public final class ResourceConstraintDetector {
 	}
 
 	/**
-	 * {@link #constrainsResource(Map)} over the policy-level keys and the rules {@link #applicableRules} keeps for
-	 * {@code action}, so a rule for another action cannot make the policy resource-side; never throws.
-	 */
-	boolean constrainsResourceFor(Map<String, Object> policy, PolicyAction action) {
-		if (policy == null) {
-			return true;
-		}
-		try {
-			JsonLdKeys.Bindings bindings = collectContexts(policy, vocabulary);
-			if (opaque(bindings)) {
-				return true;
-			}
-			Map<Object, Object> policyLevel = new LinkedHashMap<>(policy);
-			policyLevel.keySet().removeIf(key -> isRuleKey(String.valueOf(key), bindings));
-			return constrainsResource(policyLevel, bindings) || applicableRules(policy, action, bindings).stream()
-					.anyMatch(rule -> !(rule.body() instanceof Map<?, ?>) || constrainsResource(rule.body(), bindings));
-		} catch (RuntimeException e) {
-			return true;
-		}
-	}
-
-	/**
-	 * Whether the {@code use} check refuses {@code policy} as resource-side: only its {@code use}-applicable rules
-	 * count under {@code pdp.matches-action}, else every rule; never throws.
-	 */
-	boolean refusedAtUse(Map<String, Object> policy, boolean matchesAction) {
-		return matchesAction ? constrainsResourceFor(policy, PolicyAction.USE) : constrainsResource(policy);
-	}
-
-	/** {@link #refusedAtUse(Map, boolean)} over {@code vocabulary}, for callers outside the API (the migrator). */
-	public static boolean refusedAtUse(Map<String, Object> policy, boolean matchesAction, Vocabulary vocabulary) {
-		return new ResourceConstraintDetector(vocabulary).refusedAtUse(policy, matchesAction);
-	}
-
-	/**
 	 * The top-level permission, prohibition and obligation rules that can apply to {@code action}: those whose
 	 * {@code action} is absent, not a plain string, or {@code action} in compact, prefixed or expanded form. Under a
 	 * context this cannot read every rule is kept. Throws on a body it cannot walk.
@@ -142,10 +106,6 @@ public final class ResourceConstraintDetector {
 	private static boolean names(String iri, PolicyAction action) {
 		return iri == null || JsonLdKeys.isUnexpandedCompactIri(iri) || iri.equals(action.value())
 				|| iri.equals(ODRL_NAMESPACE + action.value());
-	}
-
-	private static boolean isRuleKey(String key, JsonLdKeys.Bindings bindings) {
-		return ruleType(key, bindings) != null;
 	}
 
 	/** The ODRL rule type a top-level key names, bare or in the ODRL namespace; null for any other key. */

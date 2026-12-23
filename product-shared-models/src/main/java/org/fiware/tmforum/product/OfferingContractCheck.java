@@ -31,11 +31,11 @@ public final class OfferingContractCheck {
 	 * an oversized body answers {@code 400} before any read.
 	 */
 	public static OfferingContractCheck prepare(Optional<ContractPolicyCheck> contractPolicyCheck,
-			String resourceType, URI resourceId, Object tmfResource, Collection<URI> bodyOfferingIds) {
+			String resourceType, URI resourceId, Collection<URI> bodyOfferingIds) {
 		return contractPolicyCheck.map(policyCheck -> {
 			policyCheck.refuseExcessOfferings(ProductOffering.class, bodyOfferingIds);
 			return new OfferingContractCheck(
-					policyCheck.contractCheckFor(ProductOffering.class, resourceType, resourceId, tmfResource), true);
+					policyCheck.contractCheckFor(ProductOffering.class, resourceType, resourceId), true);
 		}).orElse(DISABLED);
 	}
 

@@ -30,9 +30,9 @@ asks. Everything here follows the conventions already used in
 
 | Operand | Meaning | Status |
 |---|---|---|
-| `tmf:resource` | the resource **type**, the NGSI-LD type segment of the governed entity's id (`product-offering`, `catalog`, …). In `read` rules only: a `use` rule that reads it is refused ([What the PDP receives](#what-the-pdp-receives)) | exists in the reference PDP |
-| `tmf:resourceId` | the governed entity's id. In `read` rules only, as for `tmf:resource` | **new** |
-| `tmf:relatedParty` | the caller's role on the entity. The right operand is a `role` string; `odrl:eq` holds when some entry of the forwarded entity's `relatedParty` has that `role` and an `id` the PAP resolves (e.g. `urn:ngsi-ld:organization:<uuid>` to a DID) to the subject's identity. In `read` rules only: at `use` the forwarded entity is the caller's own order, so a `use` rule that reads it is refused ([What the PDP receives](#what-the-pdp-receives)) | **new** |
+| `tmf:resource` | the resource **type**, the NGSI-LD type segment of the governed entity's id (`product-offering`, `catalog`, …). At `use` it is the offering's type ([What the PDP receives](#what-the-pdp-receives)) | exists in the reference PDP |
+| `tmf:resourceId` | the governed entity's id; at `use` the offering's id | **new** |
+| `tmf:relatedParty` | the caller's role on the entity. The right operand is a `role` string; `odrl:eq` holds when some entry of the forwarded entity's `relatedParty` has that `role` and an `id` the PAP resolves (e.g. `urn:ngsi-ld:organization:<uuid>` to a DID) to the subject's identity. At `use` the forwarded entity is the offering too, so the role is the caller's role on the offering, never on its order ([What the PDP receives](#what-the-pdp-receives)) | **new** |
 | `tmf:catalog`, `tmf:category` | the containing catalog / category, read by the PAP from the forwarded entity. That entity shows only the links it holds itself (e.g. `ProductOffering.category`), not container-side ones such as `Category.productOffering`, so such a constraint sees less than the API's composition does | **new** |
 | `vc:type`, `vc:role` | credential type, role claim | exist in the reference PDP |
 | `vc:<claim>` | any claim of a presented, verified credential — `vc:country`, `vc:legalName`, … | **new** (generic form) |
@@ -51,7 +51,9 @@ party id to a DID is the PAP's job.
 
 Which operands count as subject-side (`vc:*`, `dspace:membershipType`, `odrl:spatial`), and which prefixes and
 remote `@context`s the API expands to tell, is configuration: `access-policy.resource-constraints.*`
-([ARCHITECTURE.md § Configuration](./ARCHITECTURE.md#configuration)). The defaults are the table above.
+([ARCHITECTURE.md § Configuration](./ARCHITECTURE.md#configuration)). It only decides whether a verdict is
+shared across entities in the decision cache, never whether a policy is evaluated. The defaults are the table
+above.
 
 ## Where the policy goes
 
@@ -173,11 +175,43 @@ Everyone sees the offering; only a full member can order or quote it. This relie
 request's action ([Actions](#actions-which-permission-is-evaluated-where)): a PDP that let the `read`
 permission answer a `use` request would let everyone order.
 
-The `use` permission reads only the subject (`dspace:membershipType`), and it has to: at `use` the resource is
-the order or quote being created, written by the caller. A `use` rule that reads `tmf:resource`,
-`tmf:resourceId` or any other resource field is refused for every order or quote write (`POST`, a `PATCH` that
-adds the offering, or a `PATCH` that changes `relatedParty`) that the policy governs, without asking the PDP
-([What the PDP receives](#what-the-pdp-receives)).
+At `use` the resource is the offering, not the order or quote being written
+([What the PDP receives](#what-the-pdp-receives)), so a `use` rule may read the offering's fields as a `read`
+rule does. A rule on an order field never matches.
+
+## An order restricted by a credential claim
+
+A `use` permission can decide on any claim of the caller's credential. The ODRL-PAP addresses a claim by a JSON
+path into the credential, with `ovc:leftOperand`:
+
+```json
+"accessPolicy": {
+  "@context": [ "http://www.w3.org/ns/odrl.jsonld", { "ovc": "https://w3id.org/gaia-x/ovc/1/" } ],
+  "@type": "Offer",
+  "odrl:uid": "https://mp-operation.org/policy/offering/dach-orders",
+  "permission": [
+    { "action": "read" },
+    { "action": "use",
+      "constraint": { "@type": "ovc:Constraint",
+                      "ovc:leftOperand": "$.credentialSubject.country",
+                      "odrl:operator": "odrl:isAnyOf",
+                      "odrl:rightOperand": [ "DE", "AT", "CH" ] } }
+  ]
+}
+```
+
+Everyone sees the offering; a caller whose credential states a DACH country can order or quote it. The API does
+not read the path: it forwards the body, the offering and the caller's verified credentials (`subject.claims`),
+and leaves the claim to the PAP. Since [AP-12](./DECISIONS.md#ap-12--at-use-the-pdp-judges-the-offering-not-the-order)
+nothing on the API side refuses such a rule at `use`.
+
+> **Target vocabulary, like the rest of this file.** The reference ODRL-PAP does not evaluate this body today.
+> The API's `/validate` call puts it in JSON mode, where `ovc:leftOperand`, the bare `read`/`use` actions and
+> two and-ed permissions all deny ([README § What the PAP can evaluate today](./README.md#what-the-pap-can-evaluate-today)).
+> The rule needs a PAP that resolves `ovc:leftOperand` against the forwarded `subject.claims` in JSON mode.
+> `AccessPolicyOrderingIT` and `AccessPolicyQuoteIT` carry the same rule, but they run against
+> `StubPolicyDecisionPoint`, which never evaluates a body: they show that the rule reaches the PDP at `use` with
+> the offering as resource, not that any PAP decides the claim.
 
 ## A catalog restricted to a named partner
 
@@ -319,12 +353,10 @@ fixture below, because it sees the TMF resource as `GET` returns it, not a proje
 the PAP side, including the id-to-DID resolution. The
 owner's read costs a PDP call like any other, and a policy without the clause locks the owner out.
 
-The clause belongs on the `read` permission only. On the `use` permission it would be refused: at `use` the
-forwarded resource is the caller's order, on which the caller can name itself `provider`
-([What the PDP receives](#what-the-pdp-receives)). With the default `access-policy.pdp.matches-action: true` the
-API checks only the `use`-applicable rules for that, so the `read` rule's clause does not make the offering
-unorderable. An operator whose PDP ignores action sets the switch to `false`; every rule is then checked, and an
-offering whose policy carries this clause cannot be ordered.
+The clause works on a `use` permission too: at `use` the forwarded resource is the same offering, so the clause
+lets the offering's provider order or quote its own offering. The caller cannot satisfy it by naming itself
+`provider` on its order, because the order never reaches the PDP
+([What the PDP receives](#what-the-pdp-receives)).
 
 ## Actions: which permission is evaluated where
 
@@ -342,17 +374,14 @@ The ODRL `action` of a rule is the only discriminator. This project asks the PDP
   paths read the offering at `read` before the `use` check, so a catalog or category that hides it from the
   caller, or one that cannot be evaluated (unreadable, or nested too deep), still refuses the order with `400`.
   A catalog's or category's `use` rules have no effect.
-* **A `use` rule must constrain only the subject** (`vc:*`, `dspace:membershipType`, `odrl:spatial`, or what
-  `access-policy.resource-constraints` adds). At `use` the resource is the caller-written order or quote. A
-  `use`-applicable rule (action `use`, or absent, or not a plain string) or a policy-level `target` that reads
-  anything else is refused without asking the PDP, also under `fail-open: true`.
-* **A `read` rule may constrain the resource** (`tmf:relatedParty`, `tmf:resourceId`, …). The whole body reaches
-  the PDP at `use` too, so this relies on the PDP: it must answer a request with action `a` only from rules whose
-  action is `a` or broader. Exact action matching does, and so does ODRL's `includedIn` hierarchy (`read` is
-  included in `use`, so a `read` rule never answers a `use` request). The API assumes it by default
-  (`access-policy.pdp.matches-action: true`), so such a `read` rule leaves the offering orderable; with `false` the
-  policy is refused at `use` like a resource-side `use` rule. A PDP that ignores `action`, or lets a narrower rule
-  answer a broader request, must run with the switch off.
+* **At both actions the resource is the offering.** A rule of either action may constrain the subject (a
+  credential claim, `dspace:membershipType`, `odrl:spatial`) or the offering (`tmf:relatedParty`,
+  `tmf:resourceId`, an `odrl:target`). Nothing is refused before the PDP is asked; the order or quote being
+  written is never sent, so a rule on its fields never matches.
+* **The PDP must match on action.** The whole body reaches the PDP at both actions, so it must answer a request
+  with action `a` only from rules whose action is `a` or broader. Exact action matching does, and so does ODRL's
+  `includedIn` hierarchy (`read` is included in `use`, so a `read` rule never answers a `use` request). A PDP that
+  ignores `action` lets a `read` permission make the offering orderable.
 * Under exact matching a policy without a `read`-applicable permission hides its entity, and one without a
   `use`-applicable permission makes it unorderable. Under ODRL's hierarchy a `use` permission also grants `read`.
   Write both explicitly, as above, and the policy means the same under either.
@@ -422,45 +451,40 @@ names (`@referredType`, `@schemaLocation`), extension fields such as `region` as
 without a token, or with a rejected one, carries neither `token` nor `identity` and is decided as
 anonymous.
 
-At `use` the policy is still the offering's (or its specification's), but the resource is the order or quote
-being written, in its TMF format: on `POST` as `POST` answers it, on `PATCH` the patch body. The offering
-appears only as the reference in an item, directly or inline on the product:
+At `use` (creating or patching an order or quote) the policy is the offering's, or its specification's, and
+the resource is the offering, exactly as the `read` gate sends it. The order or quote being written is not
+sent:
 
 ```json
 "payload": {
   "protocol": "tmf",
   "action": "use",
   "resource": {
-    "type": "product-order",
-    "id": "urn:ngsi-ld:product-order:7",
+    "type": "product-offering",
+    "id": "urn:ngsi-ld:product-offering:42",
     "entity": {
-      "id": "urn:ngsi-ld:product-order:7",
-      "productOrderItem": [
-        { "id": "item-1", "action": "add",
-          "productOffering": { "id": "urn:ngsi-ld:product-offering:42" } }
+      "id": "urn:ngsi-ld:product-offering:42",
+      "name": "Compute S",
+      "lifecycleStatus": "Launched",
+      "relatedParty": [
+        { "id": "urn:ngsi-ld:organization:provider", "role": "provider", "@referredType": "Organization" }
       ]
     }
   }
 }
 ```
 
-An order or quote referencing several offerings sends each offering's policies with the same whole
-order, and nothing says which item the policy came from.
+An order or quote referencing several offerings sends each offering's policies with that offering.
 
-**That resource is caller-supplied.** Every field of the order — `relatedParty`, the items, the
-prices — is what the caller put in the request body; reference validation only checks that a
-referenced entity exists. A `use` rule must therefore decide on the subject alone (`vc:*`,
-`dspace:membershipType`): a caller can name its own organization `provider` on its order, so the
-owner exemption of [The owner keeps reading its own entity](#the-owner-keeps-reading-its-own-entity)
-does not carry over to `use`. The API enforces this: a policy whose `use`-applicable rules or policy-level keys
-it cannot prove subject-only (`odrl:target`, `tmf:relatedParty`, `tmf:resource`, `tmf:resourceId`, an item
-field, any unknown operand) is denied at `use` without asking the PDP, also under `fail-open: true`, and a
-`WARN` names its label.
+**That resource is provider-controlled.** Every field the PDP sees at `use` is the provider's, so a `use` rule
+may read the offering (`tmf:relatedParty`, `tmf:resourceId`, an `odrl:target`) as well as the subject, and the
+API refuses no rule up front
+([AP-12](./DECISIONS.md#ap-12--at-use-the-pdp-judges-the-offering-not-the-order)). What the caller writes on
+its order (`relatedParty`, the items, the prices) never reaches the PDP.
 
 `protocol` is `"tmf"` from this project. A `read` rule that reads it can deliberately differ from what another
 client of the same PAP is granted, and the difference is then visible in the policy text rather than hidden in
-deployment configuration. At `use` a `protocol` operand is not provably subject-side, so this project denies such
-a rule.
+deployment configuration. The same holds at `use`.
 
 ## Authoring for this project and the connector
 
@@ -480,10 +504,9 @@ connector expects it (with the term's own `@schemaLocation`); `migrate-access-po
 removes a term's `accessPolicy`.
 
 Do not copy the connector's scoping into the top-level policy. A rule scoped the `fdsc-edc` way, with an
-`odrl:target` (an `AssetCollection` with a `dspace:scope` refinement), constrains the resource. On the `use`
-permission it is refused for every order and quote, whatever `access-policy.pdp.matches-action` says. On the
-`read` permission it is refused too when that switch is off (it is on by default). Write the top-level permissions
-without `target`.
+`odrl:target` (an `AssetCollection` with a `dspace:scope` refinement), constrains the resource. This project
+forwards it, and the PAP judges the target against the forwarded offering at `read` and `use`, which the
+connector's `AssetCollection` does not describe. Write the top-level permissions without `target`.
 
 While `legacy-bindings` is on, the term's `accessPolicy` also decides visibility here, whole, at `read`. An
 EDC-style access policy with only `use` permissions then hides the offering under exact action matching. Either

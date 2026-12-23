@@ -19,6 +19,7 @@
 * New keys: `access-policy.legacy-bindings`, `access-policy.default-decision-use` (fail safe at `use` during
   the upgrade), `access-policy.pdp.request-scopes`, `access-policy.pdp.matches-action` (default `true`: only
   the `use`-applicable rules are checked for resource constraints) and `access-policy.resource-constraints.*`.
+  `matches-action` is obsolete since [the `use` check decides on the offering](RELEASE_NOTES_USE_DECIDED_ON_OFFERING.md).
 * `data-migrator`: `migrate-access-policies` moves a single legacy body to the top level and flags every entity
   whose visibility or orderability changes.
 
@@ -38,6 +39,8 @@ Design: [DECISIONS.md AP-11](../doc/access-policies/DECISIONS.md#ap-11--one-plai
   satisfy such a `read` rule with its own order; for one, set the switch to `false`. An order or quote is then
   refused, without asking the PDP, for a policy any of whose rules may constrain the resource, `read` rules
   included. `migrate-access-policies` flags bodies the check refuses as `refused-at-use`, following the switch.
+  Superseded: the `use` check now sends the offering and refuses nothing up front, and both the switch and the
+  flag are gone ([RELEASE_NOTES_USE_DECIDED_ON_OFFERING.md](RELEASE_NOTES_USE_DECIDED_ON_OFFERING.md)).
 * The `403` texts of an order or quote say "may not be ordered" and name the access policy's label instead of
   "may not be contracted" and the contract policy's uid.
 * Every deployment must serve `tmf-access-policy.json` (or a schema that `allOf`s it) at a URL the API reaches;

@@ -107,8 +107,7 @@ class AccessAuditRecordTest {
 		assertEquals(TYPE, record.resourceType(), "The resource stays the offering whose policy was evaluated.");
 		assertEquals(PolicyAction.USE.value(), record.action(), "The action should be recorded.");
 		if (source == AccessDecision.Source.ENTITY_UNRENDERABLE) {
-			assertTrue(record.detail().contains(WRITTEN_ID.toString()),
-					"An unrenderable contract decision is about the written resource.");
+			assertEquals(MODULE_REASON, record.detail(), "An unrenderable contract decision is about the offering.");
 		}
 	}
 

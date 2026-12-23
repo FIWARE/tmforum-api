@@ -351,12 +351,12 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
                                               over a link the entity holds
   UnreadablePolicy.java                record UnreadablePolicy(String location, String policyUid, String reason,
                                               boolean failClosed); decision(failOpen), which failClosed
-                                              (container-derived unreadables, refused use policies) ignores
+                                              (container-derived unreadables) ignores
   PolicyResolution.java                binding/action filter, then collapse by CanonicalJson.policyDigest; the body
                                               stays opaque
   ResourceConstraintDetector.java      whether a policy may depend on the resource: constrainsResource (decision
-                                              key), constrainsResourceFor(policy, action) and applicableRules (contract
-                                              check, data-migrator); nested Vocabulary from resource-constraints.*
+                                              key) and applicableRules (data-migrator); nested Vocabulary from
+                                              resource-constraints.*
   PolicyResolver.java                  composition walk, container index scan, resolveListed, over the *delegate* port
   ComposedReference.java               record ComposedReference(String id, Class<?> type): one composedOf entry
   ContainerIndex.java                  record ContainerIndex(String stamp, Map<contained id, containers>)
@@ -370,7 +370,7 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
   DecisionCache.java                   one PDP decision per DecisionKey; adds pdp.request-scopes' scope per action
   DecisionKey.java                     hex SHA-256 over policy digest, action, subject, sent scope (+ resource)
   ValidationRequest.java               the PDP wire model
-  ContractPolicyCheck.java             the use decision of an order or quote write; refuses resource-side use rules
+  ContractPolicyCheck.java             the use decision of an order or quote write, judged on the offering (AP-12)
   AccessDecision.java                  record AccessDecision(boolean permitted, String reason, String policyUid,
                                               Source source); Source POLICY | PDP_FAILURE | UNREADABLE_POLICY |
                                               ENTITY_UNRENDERABLE | DEFAULT
@@ -395,7 +395,7 @@ access-policy/src/main/java/org/fiware/tmforum/accesspolicy/
   AccessAuditSink.java                 SPI: write(record), called on the publisher's worker
   LoggingAccessAuditSink.java          default sink: INFO on org.fiware.tmforum.accesspolicy.audit, audit.* key-values
   AccessPolicyConfigurationGuard.java  fails the boot on removed keys, bad values and non-absolute resource-constraints
-                                              IRIs; WARNs while legacy-bindings is on
+                                              IRIs; WARNs while legacy-bindings is on and on an ignored obsolete key
   ListAudit.java                       one list's summary counters and its list-detail records; DISABLED is a no-op
   AccessAuditRequestId.java            X-Request-ID, else traceparent trace id, else UUID; once per request
 ```
@@ -508,12 +508,12 @@ scope; the map is empty by default and read per call.
 
 **Action matching.** The PDP must answer a request with action `a` only from rules whose action is
 `a` or broader than `a`, never from a narrower one. Exact action matching and ODRL's `includedIn`
-hierarchy (`read` is included in `use`) both satisfy it. The whole body reaches the PDP at `use`,
-`read` rules included, and a `read` rule may constrain the resource, which at `use` is the
-caller-written order or quote. By default (`pdp.matches-action: true`) the contract check assumes
-this requirement and skips such rules; an operator whose PDP ignores `action` sets it to `false`,
-and a policy whose `read` rule constrains the resource is then refused at `use` ([Writes: ordering and quoting](#writes-ordering-and-quoting),
-[AP-11](./DECISIONS.md#ap-11--one-plain-access-policy-as-a-schema-extension)).
+hierarchy (`read` is included in `use`) both satisfy it. The whole body reaches the PDP at both
+actions, so this is what keeps a `read` permission from making an offering orderable (UC-2). It is
+not a safety net against the caller: at `use` the resource is the provider's offering, not a
+caller-written order, so a rule of either action is judged against data the caller cannot shape
+([Writes: ordering and quoting](#writes-ordering-and-quoting),
+[AP-12](./DECISIONS.md#ap-12--at-use-the-pdp-judges-the-offering-not-the-order)).
 
 The project depends on this shape, not on the implementation behind it. The reference PDP is the
 [ODRL-PAP](https://github.com/SEAMWARE/odrl-pap); any service answering the same contract works.
@@ -539,8 +539,8 @@ the token and forwards two things, extracting nothing from either:
   ([Defaults and failure modes](#defaults-and-failure-modes)). The entity is rendered once per `get`,
   and only when it carries a policy.
   `resource.type` is the NGSI-LD type segment of the id (`product-offering`, `catalog`, …).
-  At `use` the resource is not the offering but the order or quote being written
-  ([Writes: ordering and quoting](#writes-ordering-and-quoting)).
+  At `use` the resource is the same offering, rendered the same way, not the order or quote being
+  written ([Writes: ordering and quoting](#writes-ordering-and-quoting)).
 * **`subject.token`** is the bearer token as presented, and only once it passed validation
   (signature, issuer, audience, expiry against the JWKS). A request without a token, or with a
   rejected one, carries no token and no identity and goes to the PDP as anonymous; a rejected token is
@@ -834,32 +834,22 @@ decision loop is `ContractPolicyCheck` in `access-policy`, which both controller
 turns a denial into the `403`. The check reads the subject on the request thread; should it ever run
 without a request, it decides as the anonymous subject, so a lost request context never permits more.
 
-* **What the PDP receives.** The policy comes from the offering, the resource does not. At action
-  `use`, `resource` is the order or quote being written:
-  `type` `product-order` or `quote`, `id` the id the create assigned or the patched id, and `entity`
-  that order or quote in its TMF format. On `POST` it is the order as `POST` answers it; on `PATCH`
-  it is the patch body, not the merged result. At `read`, `resource` is the governed entity itself
-  ([The PDP contract](#the-pdp-contract)). An order referencing several offerings sends each
-  offering's policies with the same whole order, and nothing tells the policy which item it came
-  from.
-* **The resource is caller-supplied.** Every field of that `entity` comes from the request body:
-  `relatedParty`, the items, the prices. Reference validation only checks that a referenced entity
-  exists, not that the caller may name it. A `use` rule must therefore constrain subject attributes
-  only: a caller can name itself `provider` on its own order, so the owner exemption of a `read`
-  rule does not carry over. The check enforces this in `ContractPolicyCheck.subjectSideOnly`.
-  By default (`pdp.matches-action: true`) it runs `constrainsResourceFor(policy, USE)`: the
-  policy-level keys (a policy-level `target`, `inheritFrom`, …) and the `permission`,
-  `prohibition` and `obligation` rules that can apply to `use` (`applicableRules`): those whose
-  `action` is absent, is not a plain string, or names `use` in compact, prefixed or expanded form.
-  A `read` rule with an owner clause or a target refinement does not make the policy unorderable.
-  This relies on a PDP that never answers a `use` request from a `read` rule
-  ([Action matching](#the-pdp-contract)); a PDP that ignores `action` would let a caller satisfy
-  a `read` rule's owner clause by naming itself in its own order. For such a PDP, set
-  `pdp.matches-action: false`: the check then runs `ResourceConstraintDetector.constrainsResource`
-  over the whole body, `read` rules included. A policy whose applicable part is not provably
-  subject-only (an `odrl:target`, a `tmf:*` or other resource operand, an unknown operand, an
-  untrusted remote context or an `@vocab`) is refused without a PDP call, also under
-  `fail-open: true`, as a fail-closed `UNREADABLE_POLICY`; a `WARN` names its label and offering.
+* **What the PDP receives.** At action `use`, `resource` is the offering that carries the policy,
+  exactly as the `read` gate sends it ([The PDP contract](#the-pdp-contract)): `type`
+  `product-offering`, `id` the offering's id, and `entity` the offering as `GET` returns it. A policy
+  composed from the offering's specification is sent with the offering too. An order referencing
+  several offerings sends each offering's policies with that offering, rendered once and only when it
+  carries a policy. The order or quote being written never reaches the PDP; the audit record still
+  names it (`writtenType`, `writtenId`).
+* **The resource is provider-controlled.** Every field the PDP sees comes from the provider's
+  offering, so no rule is refused up front: a claim rule (`ovc:leftOperand:
+  "$.credentialSubject.country"`), an `odrl:target` and a `tmf:relatedParty` owner clause all reach
+  the PDP, and the owner clause is judged against the offering's parties, not against a party the
+  caller wrote on its order. A rule on an order field (`relatedParty` of the order, items, prices)
+  finds no such field and never matches. `ResourceConstraintDetector` no longer takes part in the
+  `use` decision; it only decides whether the resource enters the cache key
+  ([Caching](#caching), [AP-12](./DECISIONS.md#ap-12--at-use-the-pdp-judges-the-offering-not-the-order)).
+  An unreadable policy still fails closed and refuses the write.
 * **Both offering paths count.** An item references its offering either directly
   (`productOrderItem[].productOffering`, `quoteItem[].productOffering`) or inline on the product
   (`…[].product.productOffering`). Nested `productOrderItem`s and `quoteItem`s are walked. With the
@@ -878,26 +868,26 @@ without a request, it decides as the anonymous subject, so a lost request contex
   `quoteItem`, `productOfferingQualificationItem`, `product.productSpecification`, an existing
   `product.id`) and names no `productOffering` is not checked.
 * **Status mapping.** A policy denial, a fail-closed unreadable policy, the default deny of an
-  offering without a policy at `use` (only under `default-decision: deny`) and an order or quote
-  that cannot be rendered answer `403`. The message names the offering and tells the consumer what
+  offering without a policy at `use` (only under `default-decision: deny`) and an offering that
+  cannot be rendered answer `403`. The message names the offering and tells the consumer what
   to do next (`<label>` is the policy's `odrl:uid`, `uid` or `@id`, else its SHA-256 digest):
   * a denying policy: `<offering> may not be ordered: its access policy <label> does not grant use
     to this caller. Present a credential that this policy accepts, or ask the offering's provider
     which one it requires.`
-  * a policy the server refuses to evaluate (not subject-only at `use`, or unreadable):
+  * a policy the server cannot evaluate (unreadable):
     `<offering> may not be ordered: its access policy <label> cannot be evaluated for use. Contact
     the offering's provider.` No credential satisfies it; only the provider can fix the policy. An
     unreadable entry without a label (a null or non-object body, a composed entity that cannot be
     read): `<offering> may not be ordered: one of its access policies cannot be evaluated for use.
     Contact the offering's provider.`
-  * an order or quote that cannot be rendered, a code defect logged at WARN: `<offering> may not be
-    ordered: the order or quote could not be checked against its access policy. Contact the
-    operator of this API.`
+  * an offering that cannot be rendered, a code defect logged at WARN: `<offering> may not be
+    ordered: the offering could not be checked against its access policy. Contact the operator of
+    this API.`
   * the default deny: `<offering> may not be ordered: no access policy grants use. Contact the
     offering's provider.` No caller can order it until its provider adds a top-level `accessPolicy`
     granting `use`.
 
-  The message never carries claims, the token, the PDP reason or the rendered order. A PDP without
+  The message never carries claims, the token, the PDP reason or the rendered offering. A PDP without
   verdict in `enforce`, unless `fail-open`, is `503`.
   `mode: observe` logs the would-be denial at INFO (`Observe mode admits a write enforce would
   refuse: …`) and permits.
@@ -1059,8 +1049,7 @@ stop constant rebuilds: past the limit every contained offering and category is 
 | `enabled` | `false` | the feature is opt-in and its beans do not exist when off |
 | `default-decision` | `allow` | an entity no policy governs behaves as it does today; a deployment with no policies makes zero PDP calls |
 | `default-decision-use` | unset (`default-decision`) | the decision at `use` for an offering no policy governs. `deny` fails safe while orders that were gated by a term's `contractPolicy`, an `authorizationPolicy` or a container are moved to top-level policies |
-| `pdp.matches-action` | `true` | asserts that the PDP answers a request with action `a` only from rules whose action is `a` or broader, so the `use` check looks at `use`-applicable rules only; set it to `false` for a PDP that ignores action, and the check then refuses a policy any of whose rules, `read` rules included, may constrain the caller-written order or quote |
-| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. A `POST` or `PATCH` of `/productOrder` or `/quote` whose contract check gets no verdict answers `503` the same way, and writes nothing. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, a PDP call without a verdict and an unreadable policy permit, on reads, lists and order or quote writes alike, with two exceptions. The unreadables a catalog or category write can cause still deny (see the failure-mode table). A policy whose `use` rules are not provably subject-only always refuses the order or quote ([Writes: ordering and quoting](#writes-ordering-and-quoting)) |
+| `fail-open` | `false` | an unreachable PDP or an unreadable policy denies. An enforced list ends at the first PDP call that gets no verdict and answers `503` with `Retry-After`. A `POST` or `PATCH` of `/productOrder` or `/quote` whose contract check gets no verdict answers `503` the same way, and writes nothing. An entity with an unreadable policy is left out of its page, never served unfiltered, and the list answers `400` once it has read `max-scan` entities without filling the page. With `true`, a PDP call without a verdict and an unreadable policy permit, on reads, lists and order or quote writes alike, with one exception: the unreadables a catalog or category write can cause still deny (see the failure-mode table) |
 | `max-scan` | `2000` | bounds the storage entities one list request reads, and so its renders and PDP calls, including the count `total-count: exact` computes on every page, and on an NGSI-LD broker the uncached stored-node reads (one `get` each) of a list. A page that cannot be filled within it answers `400` instead of a short page. Sequential paging resumes through the cursor memo with a fresh `max-scan` past its boundary, but a random deep `offset`, the first deep page after any governed write in the cluster, and a deep page after the entry lifetime are bounded by it, so raise it if clients page deep into large governed collections |
 | `max-concurrent-lists` | `32` | bounds the decided lists in flight across all requests, so list work is at most about this × `max-scan`. One more answers `503` instead of queueing in `enforce`; `observe` returns its page undecided |
 | `max-concurrent-lists-per-subject` | `4` | bounds the decided lists in flight per identity, anonymous callers per client address, so one caller cannot take every slot of `max-concurrent-lists` |
@@ -1077,7 +1066,7 @@ stop constant rebuilds: past the limit every contained offering and category is 
 | `cursor-memo.ttl` | `60s` | the longest age of a memoised prefix, measured from the walk origin `prefixSince` (the last scan from offset 0 the entry rests on), **not** the gap between two pages; capped at `decision-ttl`, so a larger value has no effect. Also the `expire-after-write` of the `cursor-memo` cache, so the shared stamp outlives every entry. Must be positive |
 | `legacy-bindings` | `true` | deprecated. While `true`, a term's `accessPolicy` and an `authorizationPolicy` characteristic are read as visibility policies, at `read` only; `false` ignores them at every action. Read per call. An enabled deployment logs a deprecation `WARN` at startup while it is on. Move the bodies to the top-level `accessPolicy` (`migrate-access-policies`), then set it to `false` |
 | `pdp.request-scopes` | empty | a `scope` string per action (`read`, `use`) sent in the PDP payload, for a PAP whose rules are keyed on it; an action without an entry is sent without `scope`. Read per call; part of the decision key when sent |
-| `resource-constraints.*` | the `DEFAULT_*` constants of `AccessPolicyProperties` | the vocabulary `ResourceConstraintDetector` reads a body with (`subject-side-operands`, `subject-side-namespaces`, `prefixes`, `trusted-remote-contexts`). Read at startup; a configured value replaces its default whole. An entry that is not an absolute http(s) IRI fails the boot. Too broad a subject-side entry shares one resource's verdict with another and lets a `use` rule depend on the caller-written order |
+| `resource-constraints.*` | the `DEFAULT_*` constants of `AccessPolicyProperties` | the vocabulary `ResourceConstraintDetector` reads a body with (`subject-side-operands`, `subject-side-namespaces`, `prefixes`, `trusted-remote-contexts`). Read at startup; a configured value replaces its default whole. An entry that is not an absolute http(s) IRI fails the boot. It is the cache-key vocabulary only: it decides whether a policy's verdict is shared across resources, never whether a policy is evaluated. Too broad a subject-side entry shares one resource's verdict with another |
 
 With `enabled: true` on an NGSI-LD broker, `general.countHeader` must be set, and the broker must
 send that header: the container index checks every scan against the reported `totalCount`, and
@@ -1104,7 +1093,6 @@ Failure modes that are not settings:
 |---|---|---|
 | the PDP is unreachable, times out or answers garbage | deny, or permit with `fail-open: true`; an enforced list, or an order or quote write, ends at the first such deny with `503` and `Retry-After`, the `WARN` log names the policy and the failure; reference validation reads such a deny as a missing reference (`400`), never `503`, which would tell an existing governed id from an unknown one. With `fail-open: false` every write referencing a governed entity therefore fails while the PDP is down. In the contract check a failing `read` decision answers `503` like a failing `use` decision, so an offering is never written unchecked ([Writes: ordering and quoting](#writes-ordering-and-quoting)) | `PDP_FAILURE` |
 | a carried policy is null or not a JSON object, a carrier fails, or a composed entity cannot be read | deny, or permit with `fail-open: true` | `UNREADABLE_POLICY` |
-| a policy whose rules (only its `use`-applicable ones under `pdp.matches-action`) or policy-level keys are not provably subject-only (`odrl:target`, a `tmf:*` operand, an item field, an unknown operand, an untrusted remote context or `@vocab`), checked on an order or quote write | **deny**, whatever `fail-open` is; the PDP is not called; a `WARN` names the policy label and the offering | `UNREADABLE_POLICY` |
 | a governed entity cannot be rendered for the PDP (no `PolicyResourceView` for its type, or the view or mapper throws) | **deny**, whatever `fail-open` is; the PDP is not called | `ENTITY_UNRENDERABLE` |
 | a reference names a governed type whose carrier is not on this module's classpath | the reference is dropped in `enforce`, even when the caller may read the entity, and validation answers `400` as for an unknown id; `observe` admits it and logs it at `INFO`. No module is affected today: every module whose refs may name a governed type depends on that type's shared-models module (document-management, service-catalog, service-inventory and service-order-management on `product-shared-models`, for `entitySpecRelationship`). The branch is a safety net for a type added without that dependency | `ENTITY_UNRENDERABLE` |
 | a list page cannot be filled within `max-scan` storage entities (read past the memoised boundary on a resumed page) and the match set continues | `400`, `ErrorDetails` asks the caller to narrow the filter or use a smaller offset or limit and does not name the budget; `WARN` log names path, offset, limit, budget | — |
@@ -1163,7 +1151,7 @@ leaves its record.
 
 On a contract record (action `use`), `resourceType`/`resourceId` name the offering whose policies
 were evaluated, and `writtenType`/`writtenId` the order or quote. There, `ENTITY_UNRENDERABLE`
-means the *written* resource could not be rendered for the PDP, and `detail` says so.
+means the offering could not be rendered for the PDP, and `detail` says so.
 
 **Reasons.** `AccessAuditReason` maps 1:1 from `AccessDecision.Source`. There is no "bypassed",
 because there is no local bypass.
@@ -1269,7 +1257,6 @@ access-policy:
     path: /validate
     timeout: 2s
     request-scopes: {}          # action (read, use) -> scope string sent in the PDP payload; none by default
-    matches-action: true        # false for a PDP that ignores action; widens the use check to every rule
     # instead of url, a micronaut.http.services.pdp.url(s) service may be set (path is then relative to it); exactly one
     # such a service url carries no path; a base path goes into micronaut.http.services.pdp.path
   jwt:
@@ -1308,9 +1295,9 @@ Following the project's conventions ([AGENTS.md](../../AGENTS.md)):
 * **Unit tests** (`*Test.java`, JUnit 5 + Mockito) for `PolicyResolver` (composition, depth limits,
   the container index, containers left out at `use`), `PolicyResolution` (opaque bodies forwarded
   canonically equal, `dspace:scope` included; digest collapse; labels; the binding filter before the
-  collapse), `ResourceConstraintDetector` (`constrainsResourceFor`, `applicableRules` under compact,
-  prefixed, expanded and remote-context forms, configured vocabulary), `ContractPolicyCheck` (only
-  `use`-applicable rules are refused) and the page-refill arithmetic, which is where the bugs will
+  collapse), `ResourceConstraintDetector` (`constrainsResource`, `applicableRules` under compact,
+  prefixed, expanded and remote-context forms, configured vocabulary), `ContractPolicyCheck` (the
+  offering as the `use` resource, no rule refused up front) and the page-refill arithmetic, which is where the bugs will
   be. Parameterized where the cases differ only in data — most of them do. `DspVocabularyGuardTest`
   keeps the DSP vocabulary out of `access-policy/src/main` except the `DEFAULT_*` constants, the
   `pdp/` fixtures of `ValidationRequestSerializationTest` pin the wire shape (no `scope` unless
