@@ -122,8 +122,7 @@ Durations need a unit (`60s`).
 | `pdp.path` | `/validate` | Decision endpoint below the PDP's base URL. |
 | `pdp.timeout` | `2s` | Timeout of one decision request. |
 | `pdp.request-scopes` | `{}` | A scope string per action (`read`, `use`) sent to the PDP, for a PAP whose rules are keyed on scope. An action without an entry is sent without scope. |
-| `pdp.matches-action` | `true` | Whether the PDP answers a request with action `a` only from rules whose action is `a` or broader; while `true`, an order or quote is refused, without asking the PDP, only for a policy whose `use`-applicable rules may constrain the caller-written resource. Set `false` for a PDP that ignores action: every rule is then checked, `read` rules included, so a `read` rule's owner clause or `odrl:target` makes the offering unorderable. |
-| `resource-constraints.*` | see [ARCHITECTURE.md](../doc/access-policies/ARCHITECTURE.md) | `subject-side-operands`, `subject-side-namespaces`, `prefixes` and `trusted-remote-contexts`: the vocabulary used to decide whether a policy constrains only the caller. A set value replaces the default whole; an entry that is not an absolute http(s) IRI fails the boot. |
+| `resource-constraints.*` | see [ARCHITECTURE.md](../doc/access-policies/ARCHITECTURE.md) | `subject-side-operands`, `subject-side-namespaces`, `prefixes` and `trusted-remote-contexts`: the cache-key vocabulary: it decides whether a policy's verdict may be shared across entities, never whether a policy is evaluated. A set value replaces the default whole; an entry that is not an absolute http(s) IRI fails the boot. |
 | `jwt.jwks-uri` | none | Where the token signing keys are published; required, a non-https URI is warned about. |
 | `micronaut.http.services.jwks.*` | unset | Http client of the key-set fetch alone (`proxy-type`, `proxy-address`, `ssl.*`, timeouts); `proxy-type: direct` also drops a default-client proxy (this holds for every named client of every module, `pdp` and `notifications` included, whether or not access-policy is enabled). A service that sets its own `proxy-address` still inherits the default `proxy-username`/`proxy-password`, so set or override those too. Without any such key the fetch uses `micronaut.http.client.*`; with one, it inherits those settings except that a `ssl.*` key replaces the whole default `ssl` block. `url`, `urls` and `path` fail the boot while enabled, the endpoint is `jwt.jwks-uri`. |
 | `jwt.issuer` | none | Expected `iss`; required. |
@@ -142,7 +141,9 @@ of them, on a `micronaut.http.services.jwks` endpoint, on a non-positive timeout
 `resource-constraints` entry that is not an absolute http(s) IRI. It also fails the boot on removed keys, so a leftover cannot be
 dropped silently: `owner-exempt`, `anonymous-decision`, `bypass-unauthenticated`, `bypass-roles` and `bypass-subjects`
 (the PDP decides every caller, an owner exemption is a rule in the policy) and `derive-catalog-visibility` (a
-catalog's visibility follows its own `accessPolicy` only). Governed types are not configurable beyond
+catalog's visibility follows its own `accessPolicy` only). An obsolete PDP key that only narrowed the order check
+still boots and is warned about as ignored
+([release note](../release-notes/RELEASE_NOTES_USE_DECIDED_ON_OFFERING.md)). Governed types are not configurable beyond
 `additional-governed-types`: which entity carries which policy is part of the TMForum model.
 
 ## How a request is decided
@@ -170,7 +171,7 @@ out, garbage) is governed by `fail-open` and `mode`: `fail-open: true` permits, 
 throw `PolicyDecisionPointUnavailableException`, answered `503` with `Retry-After` by
 `common/.../exception/PolicyDecisionPointUnavailableExceptionHandler`. Reference validation reads such a deny as a
 missing reference (`400`), so with the PDP down every write referencing a governed entity fails. Some denials ignore
-`fail-open` (an unrenderable entity, a failed container index, a non-subject-only contract policy). See
+`fail-open` (an unrenderable entity, a failed container index). See
 [ARCHITECTURE.md § Defaults and failure modes](../doc/access-policies/ARCHITECTURE.md#defaults-and-failure-modes).
 
 ## Adding a governed type

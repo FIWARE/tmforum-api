@@ -15,7 +15,8 @@ Short records of the decisions behind the design: context, decision, consequence
 | [AP-8](#ap-8--a-write-is-gated-by-the-read-before-it) | A write is gated by the read before it | Accepted |
 | [AP-9](#ap-9--hide-references-the-subject-may-not-read) | Hide references the subject may not read | Accepted |
 | [AP-10](#ap-10--carriers-and-resource-views-live-in-the-shared-models-modules) | Carriers and resource views live in the shared-models modules | Accepted (bindings amended by AP-11) |
-| [AP-11](#ap-11--one-plain-access-policy-as-a-schema-extension) | One plain access policy as a schema extension | Accepted |
+| [AP-11](#ap-11--one-plain-access-policy-as-a-schema-extension) | One plain access policy as a schema extension | Accepted (`use` resource amended by AP-12) |
+| [AP-12](#ap-12--at-use-the-pdp-judges-the-offering-not-the-order) | At `use` the PDP judges the offering, not the order | Accepted |
 
 ---
 
@@ -586,15 +587,9 @@ The individual choices:
    containers and their failures included. A container whose `read` policy hides the offering, and an
    unreadable or too-deep category (fail-closed, a too-deep one even under `fail-open`), still make the order
    or quote `400` as before. A missing category is a confirmed absence and restricts nothing at either action.
-   `ContractPolicyCheck` applies its resource-side refusal only to the rules that can apply to a `use`
-   request: `permission`, `prohibition` and `obligation` entries whose `action` is absent, not a plain string,
-   or `use` (`odrl:use`, `http://www.w3.org/ns/odrl/2/use`), plus the policy-level keys (`target`,
-   `inheritFrom`). A `read` rule with a UC-7 owner clause therefore does not make a policy unorderable. This
-   relies on the PDP requirement below, which `access-policy.pdp.matches-action` asserts. The switch defaults to
-   `true` (the product owner's decision on the PR): the PDP requirement holds for every PDP behind this API.
-   Nothing in this project can verify how the PDP matches actions, and a PDP that ignores `action` would let a
-   caller satisfy a `read` rule's owner clause by naming itself in its own order, so an operator with such a
-   PDP sets `false` and the refusal covers the whole body again.
+   *(Superseded by AP-12.)* `ContractPolicyCheck` refused, without a PDP call, every policy whose
+   `use`-applicable rules might constrain the caller-written order or quote, behind a switch asserting the PDP
+   requirement below. Since AP-12 the `use` resource is the offering and nothing is refused up front.
 4. **Filter, then collapse.** Both bindings are collected; the binding/action filter runs first, then
    bodies collapse by canonical digest, and different bodies must all permit. A body present under both
    bindings therefore survives at `use` through its `ACCESS_POLICY` entry, whose location and label are kept.
@@ -646,8 +641,8 @@ another component reads ([README § Upgrading](./README.md#upgrading-to-one-plai
   specification, so the provider writes it, with the `use` permission, before deploying
   ([upgrade procedure](./README.md#upgrading-to-one-plain-access-policy)). Accepted risk: under the default
   `default-decision: allow`, preventing the window rests on the operator. Two safety nets support it: the dry
-  run exits with code `3` when it reports `contract-policy-dropped`, `governs-orders`, `unorderable` or
-  `refused-at-use`, so a rollout pipeline can stop on it, and `access-policy.default-decision-use: deny` makes an offering without a
+  run exits with code `3` when it reports `contract-policy-dropped`, `governs-orders` or `unorderable`, so a
+  rollout pipeline can stop on it, and `access-policy.default-decision-use: deny` makes an offering without a
   policy unorderable at `use` while leaving `read` at `default-decision`, so the window fails safe instead of
   open.
 * **Visibility changes on deploy (choice 8).** A body without a `read`-applicable permission (an EDC-style term
@@ -660,15 +655,12 @@ another component reads ([README § Upgrading](./README.md#upgrading-to-one-plai
   other than `catalog`) now reach the PDP. The dry run flags all of these (`hidden-on-deploy`,
   `previously-unreadable`, `previously-ignored-rules`, `previously-not-read`) before the deploy
   ([upgrade procedure](./README.md#upgrading-to-one-plain-access-policy)).
-* **PDP requirement.** Every body reaches the PDP whole at `use`, `read` rules included, and a `read` rule may
-  constrain the resource (the UC-7 owner clause), which at `use` is the caller-written order or quote. Skipping
-  such rules in the subject-side check is sound only if the PDP answers a request with action `a` from rules
-  whose action is `a` or broader, never from a narrower one. Exact action matching and ODRL's `includedIn`
-  hierarchy (`read` is included in `use`, so a `read` rule never answers a `use` request) both qualify. A PDP
-  that ignores `action`, or lets a narrower rule answer a broader request, cannot express UC-2 and would let a
-  caller shape the resource a `read` rule checks. This holds for every PDP behind this API, the connector's
-  included. The narrower check is therefore the default (`pdp.matches-action: true`, choice 3); with `false` a
-  `read` rule that constrains the resource makes its policy unorderable, as before.
+* **PDP requirement.** Every body reaches the PDP whole at `use`, `read` rules included. The PDP must answer a
+  request with action `a` from rules whose action is `a` or broader, never from a narrower one. Exact action
+  matching and ODRL's `includedIn` hierarchy (`read` is included in `use`, so a `read` rule never answers a
+  `use` request) both qualify. A PDP that ignores `action`, or lets a narrower rule answer a broader request,
+  cannot express UC-2. This holds for every PDP behind this API, the connector's included. Since AP-12 the `use`
+  resource is the offering, so this requirement no longer guards against a caller-shaped resource.
 * Every deployment must serve `tmf-access-policy.json` (or a schema that `allOf`s it) at a URL the API
   reaches; an unreachable `@schemaLocation` answers `400`.
 * Log consumers must follow the audit rename: queries, dashboards and alerts on `scope` move to `action`.
@@ -688,3 +680,48 @@ another component reads ([README § Upgrading](./README.md#upgrading-to-one-plai
 * *Ask containers at `use` too.* Rejected: `use` asks only the policies the offering itself agreed to, its own
   and those of what it is composed of. A container's policy usually has only `read` rules, so under the PDP's
   default deny it would refuse every order of every offering it lists.
+
+## AP-12 — At `use` the PDP judges the offering, not the order
+
+**Context.** At `use`, `ContractPolicyCheck` sent the order or quote being written as the PDP resource. Every
+field of it is caller-written, so a rule on the resource could be satisfied by the caller: an owner clause
+admits whoever names itself `provider` on its own order. To prevent that, the check refused without a PDP call
+every policy whose `use`-applicable rules `ResourceConstraintDetector` could not prove subject-side, and a
+switch, `access-policy.pdp.matches-action`, decided whether `read` rules counted too. The detector knows the
+DSP and `vc` vocabularies, not the PAP's: it reads `ovc:leftOperand: "$.credentialSubject.country"`, a claim
+of the caller's credential, as a resource operand. No credential-claim rule could therefore be decided at
+`use`, and one such rule vetoed the whole policy, however its other rules read. The migrator's dry run
+reported such bodies as `refused-at-use`.
+
+**Decision.** At `use` the PDP resource is the offering that carries the policy, rendered as the `read` gate
+renders it (`type` `product-offering`, the offering's `id`, `entity` as `GET` returns it), and the check
+refuses nothing up front. A policy composed from the offering's specification is sent with the offering
+too. The order or quote stays the *written* resource of the audit record (`writtenType`, `writtenId`) and of
+the log lines, but never reaches the PDP.
+
+**Consequences.**
+* Credential-claim rules (`ovc:leftOperand`, `dspace:*`, `vc:*` operands) are decided at `use`, by the PDP.
+* A rule on an order field (the order's `relatedParty`, its items, its prices) finds no such field on the
+  offering and never matches. A provider that needs order contents in the decision has no way to express it;
+  nothing could express it safely before either.
+* A `tmf:relatedParty` owner clause and an `odrl:target` are judged against the provider's offering, so a
+  caller can no longer satisfy them by what it writes. They mean the same at `use` as at `read`.
+* `access-policy.pdp.matches-action` has no reader. A deployment that still sets it boots, and
+  `AccessPolicyConfigurationGuard` logs a `WARN` that the key is ignored. The action-matching requirement on
+  the PDP stays (AP-11), since it is what keeps a `read` rule from granting `use`.
+* `ResourceConstraintDetector` stays only for the cache key: it decides whether the resource digest enters a
+  `DecisionKey`, at `read` and at `use`. Its `access-policy.resource-constraints.*` vocabulary therefore only
+  narrows or widens verdict sharing. `read` and `use` decisions on one offering keep distinct keys, because the
+  key includes the action. `migrate-access-policies` still flags `unorderable` bodies, and no longer
+  `refused-at-use`.
+* An unreadable policy (a null or non-object body, a composed entity that cannot be read) still fails closed
+  and refuses the write, and so does an offering that cannot be rendered. Only the subject-side refusal stops
+  vetoing.
+
+**Alternatives.**
+* *Keep the order, classify operands by the PAP's definition.* Rejected: `ovc:leftOperand` holds a JSON path,
+  and telling a claim path from a resource path means mirroring the PAP's operand semantics here (against
+  AP-1). Every PAP extension would need a detector change before it could be used at `use`.
+* *Keep the order, refuse per rule instead of per policy.* Rejected: dropping rules from a body before
+  forwarding it rewrites the provider's policy, so the PDP decides a policy nobody wrote, and the
+  resource-side rules still could not be decided.
