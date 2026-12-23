@@ -51,11 +51,6 @@ public class PolicyResourceRenderer {
 		return toMap(() -> view(view.get(), entity));
 	}
 
-	/** A TMF object the caller already holds, serialized as {@link #render} does; same failure contract. */
-	public Map<String, Object> renderTmf(Object tmfObject) {
-		return toMap(() -> tmfObject);
-	}
-
 	private Map<String, Object> toMap(Supplier<Object> tmfObject) {
 		// FieldCleaningSerializer cuts any VO to the current request's fields, which must never choose what the PDP sees
 		Map<String, Object> rendered;

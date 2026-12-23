@@ -18,8 +18,8 @@ public class ContractPolicyDeniedException extends RuntimeException {
 	private static final String UNREADABLE_NO_UID_MESSAGE = "%s may not be ordered: one of its access policies cannot "
 			+ "be evaluated for use. Contact the offering's provider.";
 	// a server defect, not the caller's
-	private static final String UNRENDERABLE_MESSAGE = "%s may not be ordered: the order or quote could not be "
-			+ "checked against its access policy. Contact the operator of this API.";
+	private static final String UNRENDERABLE_MESSAGE = "%s may not be ordered: the offering could not be checked "
+			+ "against its access policy. Contact the operator of this API.";
 	private static final String NO_POLICY_MESSAGE = "%s may not be ordered: no access policy grants use. "
 			+ "Contact the offering's provider.";
 

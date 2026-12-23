@@ -44,14 +44,11 @@ public sealed interface AccessAuditRecord permits AccessAuditRecord.Decision, Ac
 
 	/**
 	 * The record of a contract check on the offering {@code id}, made while writing {@code writtenType}
-	 * {@code writtenId}. An {@code ENTITY_UNRENDERABLE} decision is about the written resource, and its detail says so.
+	 * {@code writtenId}.
 	 */
 	static Decision decision(AccessDecision decision, PolicyAction action, String type, @Nullable URI id,
 			@Nullable Subject subject, @Nullable HttpRequest<?> request, String writtenType, @Nullable URI writtenId) {
-		String detail = decision.source() == AccessDecision.Source.ENTITY_UNRENDERABLE
-				? String.format(Decision.WRITTEN_UNRENDERABLE, writtenType, writtenId, decision.reason())
-				: detailOf(decision);
-		return decision(decision, action, type, id, subject, request, detail, writtenType, writtenId);
+		return decision(decision, action, type, id, subject, request, detailOf(decision), writtenType, writtenId);
 	}
 
 	/** The identity of {@code subject}, or {@link #ANONYMOUS_SUBJECT}; never anything else of the subject. */
@@ -85,7 +82,6 @@ public sealed interface AccessAuditRecord permits AccessAuditRecord.Decision, Ac
 
 		static final Set<AccessDecision.Source> DETAILED_SOURCES = Set.of(AccessDecision.Source.PDP_FAILURE,
 				AccessDecision.Source.UNREADABLE_POLICY, AccessDecision.Source.ENTITY_UNRENDERABLE);
-		static final String WRITTEN_UNRENDERABLE = "the written %s %s could not be rendered: %s";
 	}
 
 	/**

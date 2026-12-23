@@ -20,7 +20,7 @@ class OfferingContractCheckTest {
 	@Test
 	void withoutAccessPoliciesNothingIsValidatedOrChecked() {
 		OfferingContractCheck check = OfferingContractCheck.prepare(Optional.empty(), RESOURCE_TYPE, RESOURCE_ID,
-				new Object(), List.of(OFFERING_ID));
+				List.of(OFFERING_ID));
 		List<ReferencedEntity> offerings = List.of(new ProductOfferingRef(OFFERING_ID.toString()));
 
 		assertEquals(List.of(), check.offeringsToValidate(offerings));

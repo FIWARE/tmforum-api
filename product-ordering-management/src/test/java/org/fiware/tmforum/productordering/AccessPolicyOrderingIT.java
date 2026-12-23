@@ -220,7 +220,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 
 	@ParameterizedTest(name = "catalog permits: {0}, contract permits: {1} -> {2}")
 	@MethodSource("verdicts")
-	public void decidesTheContractPolicyAgainstTheOrder(boolean catalogPermits, boolean contractPermits,
+	public void decidesTheContractPolicyAgainstTheOffering(boolean catalogPermits, boolean contractPermits,
 			HttpStatus expected) {
 		rule(ACCESS_POLICY_UID, catalogPermits);
 		contractRule(contractPermits);
@@ -242,12 +242,10 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		assertFalse(payload.containsKey(SCOPE), "No request scope is configured, so none may be sent.");
 		assertEquals(USE_ACTION, payload.get(ACTION));
 		Map<String, Object> resource = map(payload.get(RESOURCE));
-		assertEquals(ProductOrder.TYPE_PRODUCT_ORDER, resource.get(TYPE));
-		assertEquals(offeringId, firstItemOfferingId(jsonMapper.valueToTree(resource.get(ENTITY))),
-				"The PDP must see the offering in the rendered order.");
+		assertEquals(ProductOffering.TYPE_PRODUCT_OFFERING, resource.get(TYPE));
+		assertEquals(offeringId, resource.get(ID), "The resource must be the offering, never the order.");
+		assertEquals(offeringId, map(resource.get(ENTITY)).get(ID), "The PDP must see the rendered offering.");
 		if (expected == HttpStatus.CREATED) {
-			assertEquals(body(response).get(ID).asString(), resource.get(ID),
-					"The resource id must be the id of the created order.");
 			assertEquals(ordersBefore + 1, orderCount());
 		} else {
 			assertDeniedWithoutWrite(response, offeringId, ordersBefore);
@@ -328,8 +326,8 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 			return;
 		}
 		Map<String, Object> resource = map(map(map(contractRequest().get(JSON_INPUT)).get(PAYLOAD)).get(RESOURCE));
-		assertEquals(ProductOrder.TYPE_PRODUCT_ORDER, resource.get(TYPE));
-		assertEquals(orderId, resource.get(ID), "The resource id must be the id of the patched order.");
+		assertEquals(ProductOffering.TYPE_PRODUCT_OFFERING, resource.get(TYPE));
+		assertEquals(addedOfferingId, resource.get(ID), "The resource must be the added offering, never the order.");
 	}
 
 	static Stream<Arguments> patchVerdicts() {
@@ -512,31 +510,23 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 				"No decision may be audited as unreadable: " + audited);
 	}
 
-	static Stream<Arguments> resourceSideReadRules() {
-		return Stream.of(ResourceSideReadRule.values()).flatMap(rule -> Stream.of(
-				Arguments.of(rule, false, HttpStatus.FORBIDDEN),
-				Arguments.of(rule, true, HttpStatus.CREATED)));
-	}
-
 	/**
-	 * With {@code pdp.matches-action: false}, a {@code read} rule that may constrain the resource refuses the order
-	 * fail-closed: at use the resource is the caller-written order, which a PDP ignoring action would check. The stub
-	 * PDP answers each action from its own rules only, so the default {@code true} lets the order through.
+	 * A rule that may constrain the resource no longer refuses the order: at use the PDP decides it against the
+	 * provider's offering, which the caller cannot write.
 	 */
-	@ParameterizedTest(name = "{0}, matches-action: {1} -> {2}")
-	@MethodSource("resourceSideReadRules")
-	public void aResourceSideReadRuleRefusesTheOrderOnlyUnderAPdpIgnoringAction(ResourceSideReadRule rule,
-			boolean matchesAction, HttpStatus expected) {
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(ResourceSideReadRule.class)
+	public void aResourceSideRuleIsDecidedAgainstTheOffering(ResourceSideReadRule rule) {
 		pdp().permit(DSPACE_POLICY_UID, IDENTITY);
 		String offeringId = storeOffering(offering -> withTopLevelPolicy(offering, rule.policy()));
-		properties.getPdp().setMatchesAction(matchesAction);
 		int ordersBefore = orderCount();
 
 		HttpResponse<String> response = postOrder(orderReferencing(offeringId));
 
-		assertEquals(expected, response.getStatus(), response.body());
-		assertEquals(ordersBefore + (matchesAction ? 1 : 0), orderCount(),
-				"Only an order the use check lets through may be written.");
+		assertEquals(HttpStatus.CREATED, response.getStatus(), response.body());
+		assertEquals(ordersBefore + 1, orderCount());
+		assertEquals(1, pdp().requestCount(DSPACE_POLICY_UID, IDENTITY, USE_ACTION),
+				"The policy must be asked at use, not refused before the PDP.");
 	}
 
 	/** A read rule the use check may see as resource-side; both bodies carry an unconstrained use permission. */
@@ -968,11 +958,6 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 			ids.add(item.get(ID).asString());
 		}
 		return ids;
-	}
-
-	private static String firstItemOfferingId(JsonNode order) {
-		ArrayNode items = (ArrayNode) order.get(PRODUCT_ORDER_ITEM);
-		return items.get(0).get(PRODUCT_OFFERING).get(ID).asString();
 	}
 
 	@SuppressWarnings("unchecked")
