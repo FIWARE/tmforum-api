@@ -186,16 +186,10 @@ class ResourceConstraintDetectorTest {
 	@Test
 	void treatsANullPolicyAsResourceConstrained() {
 		assertTrue(DETECTOR.constrainsResource(null));
-		assertTrue(DETECTOR.constrainsResourceFor(null, PolicyAction.USE));
 	}
 
 	private static final String SUBJECT_CONSTRAINT = """
 			{ "leftOperand": "vc:country", "operator": "odrl:eq", "rightOperand": "DE" }""";
-	private static final String OWNER_CLAUSE = """
-			{ "leftOperand": "tmf:relatedParty", "operator": "odrl:eq", "rightOperand": "provider" }""";
-	private static final String SCOPE_REFINEMENT_TARGET = """
-			"target": { "@type": "AssetCollection", "refinement": {
-			  "leftOperand": "dspace:scope", "operator": "eq", "rightOperand": "catalog" } }""";
 
 	private static String rule(String action, String constraint) {
 		return """
@@ -211,69 +205,6 @@ class ResourceConstraintDetectorTest {
 
 	private static String rules(String... permissions) {
 		return rulesWith("", permissions);
-	}
-
-	private static Stream<Arguments> actionScopedPolicies() {
-		String readOwner = rule("\"read\"", OWNER_CLAUSE);
-		String useSubject = rule("\"use\"", SUBJECT_CONSTRAINT);
-		return Stream.of(
-				Arguments.of("read-only subject policy", rules(rule("\"read\"", SUBJECT_CONSTRAINT)),
-						PolicyAction.USE, false),
-				Arguments.of("read owner clause, subject-only use rule", rules(readOwner, useSubject),
-						PolicyAction.USE, false),
-				Arguments.of("read owner clause at read", rules(readOwner, useSubject), PolicyAction.READ, true),
-				Arguments.of("dspace:scope target refinement on a read rule",
-						rules("{ \"action\": \"read\", %s }".formatted(SCOPE_REFINEMENT_TARGET), useSubject),
-						PolicyAction.USE, false),
-				Arguments.of("use owner clause", rules(rule("\"use\"", OWNER_CLAUSE)), PolicyAction.USE, true),
-				Arguments.of("odrl:use owner clause", rules(rule("\"odrl:use\"", OWNER_CLAUSE)),
-						PolicyAction.USE, true),
-				Arguments.of("expanded use owner clause",
-						rules(rule("\"http://www.w3.org/ns/odrl/2/use\"", OWNER_CLAUSE)), PolicyAction.USE, true),
-				Arguments.of("owner clause without action", rules(rule(null, OWNER_CLAUSE)), PolicyAction.USE, true),
-				Arguments.of("owner clause under an object action",
-						rules(rule("{ \"@id\": \"odrl:read\" }", OWNER_CLAUSE)), PolicyAction.USE, true),
-				Arguments.of("owner clause under an array action", rules(rule("[ \"read\" ]", OWNER_CLAUSE)),
-						PolicyAction.USE, true),
-				Arguments.of("read owner clause in a prohibition", """
-						{ %s, "permission": [ %s ], "prohibition": [ %s ] }"""
-						.formatted(INLINE_CONTEXT, useSubject, readOwner), PolicyAction.USE, false),
-				Arguments.of("use owner clause in an obligation", """
-						{ %s, "permission": [ %s ], "obligation": [ %s ] }"""
-						.formatted(INLINE_CONTEXT, useSubject, rule("\"use\"", OWNER_CLAUSE)),
-						PolicyAction.USE, true),
-				Arguments.of("policy-level target", rulesWith("\"target\": \"urn:ngsi-ld:Catalog:p\", ",
-						rule("\"read\"", SUBJECT_CONSTRAINT)), PolicyAction.USE, true),
-				Arguments.of("rule that is not an object", rules("\"urn:rule\""), PolicyAction.USE, true),
-				Arguments.of("untrusted remote context", """
-						{ "@context": "https://example.org/context.jsonld",
-						  "permission": [ %s ] }""".formatted(readOwner), PolicyAction.USE, true));
-	}
-
-	@ParameterizedTest(name = "{0}")
-	@MethodSource("actionScopedPolicies")
-	void detectsResourceConstraintsOfTheActionsRules(String description, String policy, PolicyAction action,
-			boolean expected) {
-		assertEquals(expected, DETECTOR.constrainsResourceFor(parse(policy), action));
-	}
-
-	private static Stream<Arguments> refusedAtUse() {
-		String readOwner = rule("\"read\"", OWNER_CLAUSE);
-		String useSubject = rule("\"use\"", SUBJECT_CONSTRAINT);
-		return Stream.of(
-				Arguments.of("subject-only rules", rules(useSubject), false, false),
-				Arguments.of("read owner clause", rules(readOwner, useSubject), true, false),
-				Arguments.of("use owner clause", rules(rule("\"use\"", OWNER_CLAUSE)), true, true));
-	}
-
-	@ParameterizedTest(name = "{0}")
-	@MethodSource("refusedAtUse")
-	void refusesAtUseByTheConfiguredActionMatching(String description, String policy, boolean refusedByDefault,
-			boolean refusedWhenMatchingAction) {
-		assertEquals(refusedByDefault, ResourceConstraintDetector.refusedAtUse(parse(policy), false,
-				ResourceConstraintDetector.Vocabulary.DEFAULTS));
-		assertEquals(refusedWhenMatchingAction, ResourceConstraintDetector.refusedAtUse(parse(policy), true,
-				ResourceConstraintDetector.Vocabulary.DEFAULTS));
 	}
 
 	private static Stream<Arguments> applicableRuleCounts() {
@@ -353,9 +284,8 @@ class ResourceConstraintDetectorTest {
 		Map<String, Object> policy = parse("""
 				{ "permission": [ { "action": "%s", "target": "urn:ngsi-ld:ProductOffering:o" } ] }"""
 				.formatted(actionName));
-		ResourceConstraintDetector detector = new ResourceConstraintDetector(
-				vocabulary(c -> c.setPrefixes(Map.of("claims", CLAIMS_NAMESPACE))));
-		assertTrue(detector.constrainsResourceFor(policy, PolicyAction.USE));
+		assertEquals(1, ResourceConstraintDetector.applicableRules(policy, PolicyAction.USE,
+				vocabulary(c -> c.setPrefixes(Map.of("claims", CLAIMS_NAMESPACE)))).size());
 	}
 
 	private static String twoRules(String context, String permissionKey, String actionKey, String use, String read) {

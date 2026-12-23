@@ -199,8 +199,7 @@ class MigrateAccessPoliciesIT {
 
 	private MigrateAccessPoliciesCommand command(AccessPolicyStore store, boolean apply, boolean removeLegacy) {
 		return new MigrateAccessPoliciesCommand(store, EntityTypeRegistry.scan(), objectMapper(),
-				Vocabulary.DEFAULTS, false,
-				new MigrateAccessPoliciesCommand.Options(apply, removeLegacy, SCHEMA, PAGE_SIZE));
+				Vocabulary.DEFAULTS, new MigrateAccessPoliciesCommand.Options(apply, removeLegacy, SCHEMA, PAGE_SIZE));
 	}
 
 	private ObjectMapper objectMapper() {

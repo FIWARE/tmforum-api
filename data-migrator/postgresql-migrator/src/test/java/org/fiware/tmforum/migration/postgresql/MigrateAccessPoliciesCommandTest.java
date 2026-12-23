@@ -3,7 +3,6 @@ package org.fiware.tmforum.migration.postgresql;
 import io.github.wistefan.mapping.UnmappedProperty;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.env.Environment;
-import org.fiware.tmforum.accesspolicy.AccessPolicyProperties;
 import org.fiware.tmforum.accesspolicy.ResourceConstraintDetector.Vocabulary;
 import org.fiware.tmforum.common.domain.Entity;
 import org.fiware.tmforum.common.domain.EntityWithId;
@@ -244,48 +243,19 @@ class MigrateAccessPoliciesCommandTest {
 		assertEquals("productOfferingTerm[0].contractPolicy", dropped.getFirst().location());
 	}
 
-	private record RefusedCase(String name, Map<String, Object> body, boolean refusedIgnoringAction,
-			boolean refusedWhenMatchingAction) {
-		@Override
-		public String toString() {
-			return name;
-		}
-	}
-
-	static Stream<RefusedCase> refusedCases() {
-		return Stream.of(
-				new RefusedCase("subject-only rules", READ_AND_USE_POLICY, false, false),
-				new RefusedCase("owner clause on the read rule", OWNER_CLAUSE_READ_POLICY, true, false),
-				new RefusedCase("target on the use rule", TARGETED_USE_POLICY, true, true));
-	}
-
-	// the order check reads every rule when the PDP is not known to match on action, see ContractPolicyCheck
+	// the use check sends the offering, so a rule on the resource no longer makes the order check refuse the body
 	@ParameterizedTest
-	@MethodSource("refusedCases")
-	void flagsATopLevelPolicyTheOrderCheckRefuses(RefusedCase refusedCase) {
-		store.add(withTop(new ProductOffering(OFFERING_ID), refusedCase.body()));
+	@MethodSource("resourceSidePolicies")
+	void raisesNoOrderFindingForAResourceSideRule(Map<String, Object> body) {
+		store.add(withTop(new ProductOffering(OFFERING_ID), body));
 
-		MigrateAccessPoliciesReport ignoringAction = run(false, false, Vocabulary.DEFAULTS, false);
-		MigrateAccessPoliciesReport matchingAction = run(false, false, Vocabulary.DEFAULTS, true);
+		MigrateAccessPoliciesReport report = run(false, false);
 
-		assertEquals(refusedCase.refusedIgnoringAction() ? 1 : 0, ignoringAction.entries(Outcome.REFUSED_AT_USE).size(),
-				printed(ignoringAction));
-		assertEquals(refusedCase.refusedWhenMatchingAction() ? 1 : 0,
-				matchingAction.entries(Outcome.REFUSED_AT_USE).size(), printed(matchingAction));
-		assertEquals(refusedCase.refusedIgnoringAction(), ignoringAction.hasOrderFindings(), printed(ignoringAction));
+		assertFalse(report.hasOrderFindings(), printed(report));
 	}
 
-	@ParameterizedTest
-	@ValueSource(booleans = {true, false})
-	void flagsAMigratedBodyTheOrderCheckRefuses(boolean matchesAction) {
-		store.add(offering(term(OWNER_CLAUSE_READ_POLICY)));
-
-		MigrateAccessPoliciesReport report = run(false, false, Vocabulary.DEFAULTS, matchesAction);
-
-		assertEquals(1, report.entries(Outcome.MIGRATED).size(), printed(report));
-		List<Entry> refused = report.entries(Outcome.REFUSED_AT_USE);
-		assertEquals(matchesAction ? 0 : 1, refused.size(), printed(report));
-		refused.forEach(entry -> assertEquals(ACCESS_POLICY, entry.location(), printed(report)));
+	static Stream<Map<String, Object>> resourceSidePolicies() {
+		return Stream.of(OWNER_CLAUSE_READ_POLICY, TARGETED_USE_POLICY);
 	}
 
 	@Test
@@ -535,8 +505,8 @@ class MigrateAccessPoliciesCommandTest {
 				access-policy.resource-constraints.prefixes.ex=http://www.w3.org/ns/odrl/2/
 				""");
 
-		assertEquals(Map.of("access-policy.resource-constraints.prefixes.ex", "http://www.w3.org/ns/odrl/2/",
-				"access-policy.pdp.matches-action", "true"), ResourceConstraintsConfig.read(config));
+		assertEquals(Map.of("access-policy.resource-constraints.prefixes.ex", "http://www.w3.org/ns/odrl/2/"),
+				ResourceConstraintsConfig.read(config));
 	}
 
 	private MigrateAccessPoliciesReport run(boolean apply, boolean removeLegacy) {
@@ -544,12 +514,7 @@ class MigrateAccessPoliciesCommandTest {
 	}
 
 	private MigrateAccessPoliciesReport run(boolean apply, boolean removeLegacy, Vocabulary vocabulary) {
-		return run(apply, removeLegacy, vocabulary, new AccessPolicyProperties.Pdp().isMatchesAction());
-	}
-
-	private MigrateAccessPoliciesReport run(boolean apply, boolean removeLegacy, Vocabulary vocabulary,
-			boolean matchesAction) {
-		return new MigrateAccessPoliciesCommand(store, REGISTRY, OBJECT_MAPPER, vocabulary, matchesAction,
+		return new MigrateAccessPoliciesCommand(store, REGISTRY, OBJECT_MAPPER, vocabulary,
 				new MigrateAccessPoliciesCommand.Options(apply, removeLegacy, SCHEMA, PAGE_SIZE)).run(List.of());
 	}
 

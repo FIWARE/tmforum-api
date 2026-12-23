@@ -231,7 +231,6 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	@AfterEach
 	public void deleteOfferings() {
 		properties.setLegacyBindings(AccessPolicyProperties.DEFAULT_LEGACY_BINDINGS);
-		properties.getPdp().setMatchesAction(true);
 		properties.getAudit().setEnabled(false);
 		testEntityCleaner.deleteAll(String.join(",", ProductOffering.TYPE_PRODUCT_OFFERING, Category.TYPE_CATEGORY,
 				Catalog.TYPE_CATALOG));
