@@ -62,6 +62,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -157,6 +158,32 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	private static final String TYPE = "type";
 	private static final String ENTITY = "entity";
 
+	// ticket 221: use rules decided against the offering
+	private static final String CLAIM_POLICY_UID = "urn:policy:ticket-221:claim";
+	private static final String OWNER_POLICY_UID = "urn:policy:ticket-221:owner";
+	private static final String TARGET_POLICY_UID = "urn:policy:ticket-221:target";
+	private static final int USE_PERMISSION_INDEX = 1;
+	private static final String PAP_LEFT_OPERAND = "ovc:leftOperand";
+	private static final String PAP_OPERATOR = "odrl:operator";
+	private static final String PAP_RIGHT_OPERAND = "odrl:rightOperand";
+	private static final String CLAIM_OPERAND = "$.credentialSubject.country";
+	private static final String IS_ANY_OF = "odrl:isAnyOf";
+	private static final List<String> ADMITTED_COUNTRIES = List.of("DE", "AT", "CH");
+	private static final String ODRL_TARGET = "odrl:target";
+	private static final String ADMITTED_IDENTITY = "did:web:admitted.example.org";
+	private static final String OTHER_IDENTITY = "did:web:other.example.org";
+	private static final String CALLER_PARTY_ID = "urn:ngsi-ld:organization:ticket-221-caller";
+	// external, so the caller's party need not be stored to pass reference validation
+	private static final String EXTERNAL_PARTY_URL =
+			"https://" + EXTERNAL_HOST + "/tmf-api/party/v4/organization/" + CALLER_PARTY_ID;
+	private static final String OWNER_ROLE = "Owner";
+	private static final String ORGANIZATION = "Organization";
+	private static final String REFERRED_TYPE = "@referredType";
+	private static final String ROLE = "role";
+	private static final String RELATED_PARTY = "relatedParty";
+	private static final String GRANTS_NO_USE = "does not grant use";
+	private static final String UNEVALUABLE_FOR_USE = "cannot be evaluated for use";
+
 	private AccessPolicyTestEnvironment environment;
 
 	// field injection: TestPropertyProvider needs the instance before the context, so the constructor cannot inject
@@ -204,7 +231,6 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 	@AfterEach
 	public void deleteOfferings() {
 		properties.setLegacyBindings(AccessPolicyProperties.DEFAULT_LEGACY_BINDINGS);
-		properties.getPdp().setMatchesAction(true);
 		properties.getAudit().setEnabled(false);
 		testEntityCleaner.deleteAll(String.join(",", ProductOffering.TYPE_PRODUCT_OFFERING, Category.TYPE_CATEGORY,
 				Catalog.TYPE_CATALOG));
@@ -220,7 +246,7 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 
 	@ParameterizedTest(name = "catalog permits: {0}, contract permits: {1} -> {2}")
 	@MethodSource("verdicts")
-	public void decidesTheContractPolicyAgainstTheOrder(boolean catalogPermits, boolean contractPermits,
+	public void decidesTheContractPolicyAgainstTheOffering(boolean catalogPermits, boolean contractPermits,
 			HttpStatus expected) {
 		rule(ACCESS_POLICY_UID, catalogPermits);
 		contractRule(contractPermits);
@@ -242,12 +268,10 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		assertFalse(payload.containsKey(SCOPE), "No request scope is configured, so none may be sent.");
 		assertEquals(USE_ACTION, payload.get(ACTION));
 		Map<String, Object> resource = map(payload.get(RESOURCE));
-		assertEquals(ProductOrder.TYPE_PRODUCT_ORDER, resource.get(TYPE));
-		assertEquals(offeringId, firstItemOfferingId(jsonMapper.valueToTree(resource.get(ENTITY))),
-				"The PDP must see the offering in the rendered order.");
+		assertEquals(ProductOffering.TYPE_PRODUCT_OFFERING, resource.get(TYPE));
+		assertEquals(offeringId, resource.get(ID), "The resource must be the offering, never the order.");
+		assertEquals(offeringId, map(resource.get(ENTITY)).get(ID), "The PDP must see the rendered offering.");
 		if (expected == HttpStatus.CREATED) {
-			assertEquals(body(response).get(ID).asString(), resource.get(ID),
-					"The resource id must be the id of the created order.");
 			assertEquals(ordersBefore + 1, orderCount());
 		} else {
 			assertDeniedWithoutWrite(response, offeringId, ordersBefore);
@@ -328,8 +352,8 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 			return;
 		}
 		Map<String, Object> resource = map(map(map(contractRequest().get(JSON_INPUT)).get(PAYLOAD)).get(RESOURCE));
-		assertEquals(ProductOrder.TYPE_PRODUCT_ORDER, resource.get(TYPE));
-		assertEquals(orderId, resource.get(ID), "The resource id must be the id of the patched order.");
+		assertEquals(ProductOffering.TYPE_PRODUCT_OFFERING, resource.get(TYPE));
+		assertEquals(addedOfferingId, resource.get(ID), "The resource must be the added offering, never the order.");
 	}
 
 	static Stream<Arguments> patchVerdicts() {
@@ -512,31 +536,23 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 				"No decision may be audited as unreadable: " + audited);
 	}
 
-	static Stream<Arguments> resourceSideReadRules() {
-		return Stream.of(ResourceSideReadRule.values()).flatMap(rule -> Stream.of(
-				Arguments.of(rule, false, HttpStatus.FORBIDDEN),
-				Arguments.of(rule, true, HttpStatus.CREATED)));
-	}
-
 	/**
-	 * With {@code pdp.matches-action: false}, a {@code read} rule that may constrain the resource refuses the order
-	 * fail-closed: at use the resource is the caller-written order, which a PDP ignoring action would check. The stub
-	 * PDP answers each action from its own rules only, so the default {@code true} lets the order through.
+	 * A rule that may constrain the resource no longer refuses the order: at use the PDP decides it against the
+	 * provider's offering, which the caller cannot write.
 	 */
-	@ParameterizedTest(name = "{0}, matches-action: {1} -> {2}")
-	@MethodSource("resourceSideReadRules")
-	public void aResourceSideReadRuleRefusesTheOrderOnlyUnderAPdpIgnoringAction(ResourceSideReadRule rule,
-			boolean matchesAction, HttpStatus expected) {
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(ResourceSideReadRule.class)
+	public void aResourceSideRuleIsDecidedAgainstTheOffering(ResourceSideReadRule rule) {
 		pdp().permit(DSPACE_POLICY_UID, IDENTITY);
 		String offeringId = storeOffering(offering -> withTopLevelPolicy(offering, rule.policy()));
-		properties.getPdp().setMatchesAction(matchesAction);
 		int ordersBefore = orderCount();
 
 		HttpResponse<String> response = postOrder(orderReferencing(offeringId));
 
-		assertEquals(expected, response.getStatus(), response.body());
-		assertEquals(ordersBefore + (matchesAction ? 1 : 0), orderCount(),
-				"Only an order the use check lets through may be written.");
+		assertEquals(HttpStatus.CREATED, response.getStatus(), response.body());
+		assertEquals(ordersBefore + 1, orderCount());
+		assertEquals(1, pdp().requestCount(DSPACE_POLICY_UID, IDENTITY, USE_ACTION),
+				"The policy must be asked at use, not refused before the PDP.");
 	}
 
 	/** A read rule the use check may see as resource-side; both bodies carry an unconstrained use permission. */
@@ -554,6 +570,150 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 			}
 			return policy;
 		}
+	}
+
+	/**
+	 * Ticket 221, criterion 1: a use rule on a credential claim reaches the PDP, whose answer alone admits or refuses,
+	 * and the PDP sees the offering, not the order.
+	 */
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(ClaimHolder.class)
+	public void aClaimRuleIsDecidedByThePdpAgainstTheOffering(ClaimHolder holder) {
+		pdp().permit(CLAIM_POLICY_UID, holder.identity, READ_ACTION);
+		if (holder.admitted) {
+			// stands in for odrl-pap evaluating the claim
+			pdp().permit(CLAIM_POLICY_UID, holder.identity, USE_ACTION);
+		}
+		String offeringId = storeOffering(offering -> withTopLevelPolicy(offering, usePolicy(CLAIM_POLICY_UID,
+				constrainedBy(JsonNodeFactory.instance.objectNode().put(PAP_LEFT_OPERAND, CLAIM_OPERAND)
+						.put(PAP_OPERATOR, IS_ANY_OF)
+						.set(PAP_RIGHT_OPERAND, jsonMapper.valueToTree(ADMITTED_COUNTRIES))))));
+		int ordersBefore = orderCount();
+
+		HttpResponse<String> response = postOrder(orderReferencing(offeringId), holder.token);
+
+		if (holder.admitted) {
+			assertEquals(HttpStatus.CREATED, response.getStatus(), response.body());
+		} else {
+			assertUseDenied(response, offeringId, CLAIM_POLICY_UID);
+		}
+		assertEquals(ordersBefore + (holder.admitted ? 1 : 0), orderCount());
+		assertEquals(1, pdp().requestCount(CLAIM_POLICY_UID, holder.identity, USE_ACTION),
+				"The claim rule must be asked at use.");
+		Map<String, Object> resource = map(map(map(useRequest(CLAIM_POLICY_UID).get(JSON_INPUT)).get(PAYLOAD))
+				.get(RESOURCE));
+		assertEquals(ProductOffering.TYPE_PRODUCT_OFFERING, resource.get(TYPE));
+		assertEquals(offeringId, resource.get(ID), "The resource must be the offering, never the order.");
+		assertFalse(map(resource.get(ENTITY)).containsKey(PRODUCT_ORDER_ITEM),
+				"The PDP must see the rendered offering, not the order: " + resource.get(ENTITY));
+	}
+
+	/** A subject of the claim rule: both may read, only the admitted one holds the claim. */
+	enum ClaimHolder {
+		ADMITTED(ADMITTED_IDENTITY, true),
+		OTHER(OTHER_IDENTITY, false);
+
+		private final String identity;
+		private final String token;
+		private final boolean admitted;
+
+		ClaimHolder(String identity, boolean admitted) {
+			this.identity = identity;
+			this.token = AccessPolicyTestEnvironment.token(identity);
+			this.admitted = admitted;
+		}
+	}
+
+	/**
+	 * Ticket 221, criterion 2: the stub would admit the caller on what it wrote into the order, but the PDP only ever
+	 * sees the provider's offering, so the use rule stays unmet.
+	 */
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(SelfGrant.class)
+	public void aResourceSideRuleCannotBeSelfGranted(SelfGrant selfGrant) {
+		String offeringId = switch (selfGrant) {
+			case OWNER_CLAUSE -> postOrderOwnedByTheCaller();
+			case TARGET -> patchOrderWithAnOfferingTargetingIt();
+		};
+
+		assertEquals(1, pdp().requestCount(selfGrant.policyUid, IDENTITY, USE_ACTION),
+				"The resource-side rule must be asked at use.");
+		assertEquals(Set.of(offeringId), Set.copyOf(pdp().forwardedEntityIds(selfGrant.policyUid, IDENTITY)),
+				"The PDP must only see the offering, never the order.");
+	}
+
+	/** A resource-side use rule the caller tries to satisfy through the order. */
+	enum SelfGrant {
+		/** The caller names itself as the order's relatedParty. */
+		OWNER_CLAUSE(OWNER_POLICY_UID),
+		/** The use rule's {@code odrl:target} is the caller's stored order. */
+		TARGET(TARGET_POLICY_UID);
+
+		private final String policyUid;
+
+		SelfGrant(String policyUid) {
+			this.policyUid = policyUid;
+		}
+	}
+
+	/** The control for {@link #aResourceSideRuleCannotBeSelfGranted}: a target rule naming the offering admits. */
+	@Test
+	public void aResourceSideRuleMetByTheOfferingAdmits() {
+		String offeringId = storeOffering(offering -> withTopLevelPolicy(offering,
+				usePolicy(TARGET_POLICY_UID, targeting(offering.getId().toString()))));
+		pdp().permit(TARGET_POLICY_UID, IDENTITY, READ_ACTION)
+				.permitEntity(TARGET_POLICY_UID, offeringId, IDENTITY);
+		int ordersBefore = orderCount();
+
+		HttpResponse<String> response = postOrder(orderReferencing(offeringId));
+
+		assertEquals(HttpStatus.CREATED, response.getStatus(), response.body());
+		assertEquals(ordersBefore + 1, orderCount());
+		assertEquals(1, pdp().requestCount(TARGET_POLICY_UID, IDENTITY, USE_ACTION),
+				"The target rule must be asked at use.");
+	}
+
+	/** POSTs an order naming the caller as owner under an owner-clause offering; returns the offering's id. */
+	private String postOrderOwnedByTheCaller() {
+		pdp().permit(OWNER_POLICY_UID, IDENTITY, READ_ACTION)
+				.permitRelatedParty(OWNER_POLICY_UID, OWNER_ROLE, CALLER_PARTY_ID, IDENTITY);
+		String offeringId = storeOffering(offering -> withTopLevelPolicy(offering, usePolicy(OWNER_POLICY_UID,
+				constrainedBy(JsonNodeFactory.instance.objectNode().put(LEFT_OPERAND, OWNER_OPERAND)
+						.put(OPERATOR, EQ).put(RIGHT_OPERAND, CALLER_PARTY_ID)))));
+		int ordersBefore = orderCount();
+		ObjectNode order = orderReferencing(offeringId);
+		order.putArray(RELATED_PARTY).addObject().put(ID, CALLER_PARTY_ID).put(HREF, EXTERNAL_PARTY_URL)
+				.put(ROLE, OWNER_ROLE).put(REFERRED_TYPE, ORGANIZATION);
+
+		assertUseDenied(postOrder(order), offeringId, OWNER_POLICY_UID);
+		assertEquals(ordersBefore, orderCount(), "A denied order must not be written.");
+		return offeringId;
+	}
+
+	/**
+	 * Stores an order, then PATCHes in an offering whose use rule targets that order; returns the added offering's id.
+	 * The order's id is server-generated, so only a stored order can be targeted.
+	 */
+	private String patchOrderWithAnOfferingTargetingIt() {
+		contractRule(true);
+		String storedOfferingId = createOffering(false);
+		HttpResponse<String> created = postOrder(orderReferencing(storedOfferingId));
+		assertEquals(HttpStatus.CREATED, created.getStatus(), created.body());
+		String orderId = body(created).get(ID).asString();
+		String addedOfferingId = storeOffering(offering -> withTopLevelPolicy(offering,
+				usePolicy(TARGET_POLICY_UID, targeting(orderId))));
+		resetDecisions();
+		pdp().permit(CONTRACT_POLICY_UID, IDENTITY, READ_ACTION)
+				.permit(TARGET_POLICY_UID, IDENTITY, READ_ACTION)
+				.permitEntity(TARGET_POLICY_UID, orderId, IDENTITY);
+
+		HttpResponse<String> response = exchange(HttpRequest.PATCH(PRODUCT_ORDER_PATH + "/" + orderId,
+				patchAdding(storedOfferingId, addedOfferingId).toString()).bearerAuth(TOKEN));
+
+		assertUseDenied(response, addedOfferingId, TARGET_POLICY_UID);
+		HttpResponse<String> stored = exchange(HttpRequest.GET(PRODUCT_ORDER_PATH + "/" + orderId).bearerAuth(TOKEN));
+		assertEquals(STORED_ITEMS, body(stored).get(PRODUCT_ORDER_ITEM).size(), "A denied patch must not be written.");
+		return addedOfferingId;
 	}
 
 	static Stream<Arguments> containersWithoutAUsePermission() {
@@ -709,6 +869,16 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		assertEquals(ordersBefore, orderCount(), "A denied order must not be written.");
 	}
 
+	/** The PDP refused use: a 403 naming offering and policy, never as a policy that cannot be evaluated. */
+	private void assertUseDenied(HttpResponse<String> response, String offeringId, String policyUid) {
+		assertEquals(HttpStatus.FORBIDDEN, response.getStatus(), response.body());
+		String message = body(response).get(MESSAGE).asString();
+		assertTrue(message.contains(offeringId), "The 403 must name the offering: " + message);
+		assertTrue(message.contains(policyUid), "The 403 must name the policy: " + message);
+		assertTrue(message.contains(GRANTS_NO_USE), "The 403 must be the PDP's denial: " + message);
+		assertFalse(message.contains(UNEVALUABLE_FOR_USE), "The policy must not be refused before the PDP: " + message);
+	}
+
 	/**
 	 * The hidden offering's 400 must not tell it from an unknown one: {@code send} repeats the request with an unknown
 	 * id in its place, after the contract count is checked.
@@ -837,6 +1007,21 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 		return (ObjectNode) fixture().get(FIXTURE_CONTRACT_POLICY);
 	}
 
+	/** The UC-2 policy under {@code uid}, its use permission's constraint replaced by {@code useRule}. */
+	private ObjectNode usePolicy(String uid, ObjectNode useRule) {
+		ObjectNode policy = contractPolicy().deepCopy().put(ODRL_UID, uid);
+		((ArrayNode) policy.get(PERMISSION)).set(USE_PERMISSION_INDEX, useRule.put(ACTION, USE_ACTION));
+		return policy;
+	}
+
+	private static ObjectNode constrainedBy(ObjectNode constraint) {
+		return JsonNodeFactory.instance.objectNode().set(CONSTRAINT, constraint);
+	}
+
+	private static ObjectNode targeting(String entityId) {
+		return JsonNodeFactory.instance.objectNode().put(ODRL_TARGET, entityId);
+	}
+
 	/** {@code policy} under {@code uid}, every permission turned into a prohibition. */
 	private static ObjectNode denying(ObjectNode policy, String uid) {
 		ObjectNode denying = policy.deepCopy().put(ODRL_UID, uid);
@@ -954,11 +1139,16 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 
 	/** The single request the PDP recorded for the contract policy. */
 	private Map<String, Object> contractRequest() {
+		return useRequest(CONTRACT_POLICY_UID);
+	}
+
+	/** The single request the PDP recorded at use for {@code policyUid}; it is decided at read as well. */
+	private Map<String, Object> useRequest(String policyUid) {
 		List<Map<String, Object>> requests = pdp().requests().stream()
-				.filter(request -> CONTRACT_POLICY_UID.equals(map(request.get(POLICY)).get(ODRL_UID)))
+				.filter(request -> policyUid.equals(map(request.get(POLICY)).get(ODRL_UID)))
 				.filter(request -> USE_ACTION.equals(StubPolicyDecisionPoint.action(request)))
 				.toList();
-		assertEquals(1, requests.size(), "The contract policy must be decided exactly once.");
+		assertEquals(1, requests.size(), "The policy " + policyUid + " must be decided exactly once at use.");
 		return requests.getFirst();
 	}
 
@@ -968,11 +1158,6 @@ public class AccessPolicyOrderingIT extends AbstractApiIT implements TestPropert
 			ids.add(item.get(ID).asString());
 		}
 		return ids;
-	}
-
-	private static String firstItemOfferingId(JsonNode order) {
-		ArrayNode items = (ArrayNode) order.get(PRODUCT_ORDER_ITEM);
-		return items.get(0).get(PRODUCT_OFFERING).get(ID).asString();
 	}
 
 	@SuppressWarnings("unchecked")

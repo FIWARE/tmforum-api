@@ -271,8 +271,8 @@ public class Application implements Runnable {
 					+ "absent: the deployment's own copy of tmf-access-policy.json, or a schema that allOfs it.")
 			URI schemaLocation,
 			@Option(names = "--access-policy-config", description = "The API's configuration file (YAML or "
-					+ "properties); only its access-policy.resource-constraints keys and access-policy.pdp.matches-action "
-					+ "are read. Without it the flags use the defaults.") Path accessPolicyConfig,
+					+ "properties); only its access-policy.resource-constraints keys are read. Without it the flags use "
+					+ "the defaults.") Path accessPolicyConfig,
 			@Option(names = "--page-size", defaultValue = DEFAULT_PAGE_SIZE,
 					description = "Entities per request; Orion-LD caps it at 1000.") int pageSize) {
 		if (dryRun && apply) {
@@ -312,10 +312,9 @@ public class Application implements Runnable {
 				context = contexts.target();
 				store = new PostgresAccessPolicyStore(context);
 			}
-			boolean matchesAction = context.getBean(AccessPolicyProperties.class).getPdp().isMatchesAction();
 			MigrateAccessPoliciesReport report = new MigrateAccessPoliciesCommand(store, registry,
-					context.getBean(ObjectMapper.class), vocabulary(context), matchesAction, options)
-					.run(accessPolicyHeader(storage, options, accessPolicyConfig, matchesAction));
+					context.getBean(ObjectMapper.class), vocabulary(context), options)
+					.run(accessPolicyHeader(storage, options, accessPolicyConfig));
 			if (broker) {
 				recordEscaperDrift(contexts, report::error);
 			}
@@ -337,7 +336,7 @@ public class Application implements Runnable {
 	}
 
 	static List<String> accessPolicyHeader(String storage, MigrateAccessPoliciesCommand.Options options,
-			Path accessPolicyConfig, boolean matchesAction) {
+			Path accessPolicyConfig) {
 		return List.of(
 				options.apply()
 						? "Access policy migration" + (options.removeLegacy() ? " (removing legacy characteristics):" : ":")
@@ -346,8 +345,7 @@ public class Application implements Runnable {
 				accessPolicyConfig == null
 						? "vocabulary: defaults (no --access-policy-config; pass the API's configuration file to read "
 								+ "bodies as the deployed API does)"
-						: "vocabulary: access-policy.resource-constraints of " + accessPolicyConfig,
-				"pdp.matches-action: " + matchesAction);
+						: "vocabulary: access-policy.resource-constraints of " + accessPolicyConfig);
 	}
 
 	@Command(name = "replay", description = "Send recorded API requests to the broker-backed and the PostgreSQL-backed "

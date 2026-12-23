@@ -30,7 +30,8 @@ import java.util.stream.Collectors;
  * resource-constraints IRI that is not absolute http(s), which the detector would never match, on a JWKS URI that is
  * not https outside loopback, and on a missing audience, both of which let a token of another relying party through,
  * and on a {@code jwks} service endpoint, which the absolute JWKS URI would silently override.
- * Warns about an enabled {@code total-count: upstream}, which leaks the size of the hidden set.
+ * Warns about an enabled {@code total-count: upstream}, which leaks the size of the hidden set, and about the ignored
+ * {@code pdp.matches-action}.
  */
 @Slf4j
 @Context
@@ -53,6 +54,9 @@ public class AccessPolicyConfigurationGuard {
 	private static final String UPSTREAM_TOTAL_LOG = TOTAL_COUNT_KEY + " is upstream: every enforced list reports the "
 			+ "storage's unfiltered total and links to its last page, which tells any caller how many entities it "
 			+ "may not see. Use exact or omit unless that count is not confidential.";
+	private static final String MATCHES_ACTION_KEY = AccessPolicyProperties.PREFIX + ".pdp.matches-action";
+	private static final String IGNORED_MATCHES_ACTION_LOG = MATCHES_ACTION_KEY + " is ignored: the use check sends the "
+			+ "offering, so no rule is refused for its action. Remove it.";
 	private static final String LEGACY_BINDINGS_KEY = AccessPolicyProperties.PREFIX + ".legacy-bindings";
 	private static final String REQUEST_SCOPES_KEY = AccessPolicyProperties.PREFIX + ".pdp.request-scopes";
 	private static final Set<String> ACTION_VALUES = Arrays.stream(PolicyAction.values()).map(PolicyAction::value)
@@ -103,7 +107,6 @@ public class AccessPolicyConfigurationGuard {
 			typedKey("fail-open", Boolean.class),
 			typedKey("legacy-bindings", Boolean.class),
 			Map.entry(PDP_TIMEOUT_KEY, Duration.class),
-			typedKey("pdp.matches-action", Boolean.class),
 			typedKey("audit.enabled", Boolean.class),
 			typedKey("audit.list-detail", ListDetail.class),
 			typedKey("audit.queue-capacity", Integer.class),
@@ -149,6 +152,7 @@ public class AccessPolicyConfigurationGuard {
 				.ifPresent(raw -> check(environment, key, raw, type)));
 		checkResourceConstraints(environment);
 		checkRequestScopes(environment);
+		warnIgnoredMatchesAction(environment);
 		if (enabled.filter(TRUE::equals).isPresent()) {
 			checkJwt(environment);
 			checkJwksService(environment);
@@ -185,6 +189,13 @@ public class AccessPolicyConfigurationGuard {
 	private static void checkIri(String key, String iri) {
 		if (iri == null || !isAbsoluteHttpUri(iri)) {
 			throw invalid(key, iri, "must be an absolute http(s) IRI");
+		}
+	}
+
+	// nothing reads the key since the use check sends the offering; a warning, not a REMOVED_KEYS entry, keeps it booting
+	private static void warnIgnoredMatchesAction(Environment environment) {
+		if (environment.containsProperty(MATCHES_ACTION_KEY)) {
+			log.warn(IGNORED_MATCHES_ACTION_LOG);
 		}
 	}
 

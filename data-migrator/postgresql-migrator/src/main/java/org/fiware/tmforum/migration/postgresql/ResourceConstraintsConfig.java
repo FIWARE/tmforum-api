@@ -14,13 +14,11 @@ import java.util.TreeMap;
 
 /**
  * Reads {@code --access-policy-config}: the API's configuration file (YAML or properties), of which only the
- * {@code access-policy.resource-constraints.*} keys and {@code access-policy.pdp.matches-action} are kept, so the
- * file cannot switch filtering on.
+ * {@code access-policy.resource-constraints.*} keys are kept, so the file cannot switch filtering on.
  */
 final class ResourceConstraintsConfig {
 
 	static final String PREFIX = "access-policy.resource-constraints.";
-	static final String MATCHES_ACTION_KEY = "access-policy.pdp.matches-action";
 	private static final String PROPERTIES_EXTENSION = ".properties";
 
 	private ResourceConstraintsConfig() {
@@ -35,7 +33,7 @@ final class ResourceConstraintsConfig {
 		Map<String, Object> constraints = new TreeMap<>();
 		try (InputStream input = Files.newInputStream(file)) {
 			reader.read(file.toString(), input).forEach((key, value) -> {
-				if (key.startsWith(PREFIX) || MATCHES_ACTION_KEY.equals(key)) {
+				if (key.startsWith(PREFIX)) {
 					constraints.put(key, value);
 				}
 			});

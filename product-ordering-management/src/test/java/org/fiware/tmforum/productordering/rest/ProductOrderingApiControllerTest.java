@@ -79,7 +79,7 @@ class ProductOrderingApiControllerTest {
 		when(publisher.updateWithEvent(eq(ORDER_ID), any(), eq(ProductOrder.class)))
 				.thenAnswer(invocation -> Mono.just(invocation.getArgument(1)));
 		when(mapper.map(any(ProductOrder.class))).thenReturn(new ProductOrderVO());
-		when(contractCheck.contractCheckFor(any(), any(), any(), any())).thenReturn(ids -> Mono.empty());
+		when(contractCheck.contractCheckFor(any(), any(), any())).thenReturn(ids -> Mono.empty());
 	}
 
 	static Stream<Arguments> writes() {

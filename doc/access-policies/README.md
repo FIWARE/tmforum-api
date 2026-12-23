@@ -225,11 +225,13 @@ and an action. A missing one is a mapping error, not a denial.
 * **Permissions are and-ed, not or-ed.** Every permission of a policy becomes one more line in a
   single rego rule. Two permissions mean both must hold, so a `read` permission next to a `use`
   permission can never be satisfied. Write one permission.
-* **At `use` the resource is the order, not the offering.** The contract check sends the
-  `ProductOrder` or `Quote` being written as `resource`, with the offering's policy. A target or
-  constraint pinning `$.resource.type` to `product-offering` therefore denies every order of that
-  offering — it is visible and permanently unorderable. Constrain `$.protocol`, or accept all of
-  `product-offering`, `product-order` and `quote`.
+* **At `use` the resource is the offering, not the order.** The contract check sends the offering
+  that carries the policy as `resource`, rendered as the read gate renders it, never the
+  `ProductOrder` or `Quote` being written
+  ([AP-12](./DECISIONS.md#ap-12--at-use-the-pdp-judges-the-offering-not-the-order)). A constraint
+  pinning `$.resource.type` to `product-offering` therefore holds at both `read` and `use`, and a
+  path into `$.resource.entity.…` reads the offering's fields: a constraint on an order or quote
+  field (`productOrderItem`, `quoteItem`, …) is undefined and denies.
 * **An undefined operand denies the whole rule, even inside an `odrl:or`.** Rego has no null: a
   path that does not resolve makes the enclosing expression undefined, and an undefined branch
   takes the whole `or` with it. An anonymous caller carries no `$.identity`, so a policy mentioning
@@ -260,7 +262,9 @@ it.
 `vc:country`, `tmf:relatedParty`, `tmf:resource` and `odrl:spatial` are marked *new* in its
 vocabulary table: they describe what a PAP would have to implement for this project, not what the
 reference PAP does today. Until it does, a constraint on a credential claim is not available, and
-subject binding goes through `$.identity` — the DID the API resolved from the validated token.
+subject binding goes through `$.identity` — the DID the API resolved from the validated token. The
+API already forwards the verified credentials as `subject.claims` and, since AP-12, refuses no claim
+rule at `use`, so such a constraint needs only the PAP side.
 
 ## Running it
 
@@ -340,14 +344,10 @@ governs `read` and `use`. The migrator's dry run names every entity affected. Th
    and `@context`s expand as the deployed API will:
    `migrate-access-policies --storage <broker|postgresql> --dry-run --schema-location <the hosted schema>
    --access-policy-config <the API's file>`. It exits `3` while it reports `contract-policy-dropped`,
-   `governs-orders`, `unorderable` or `refused-at-use`, so a rollout pipeline can stop on it.
+   `governs-orders` or `unorderable`, so a rollout pipeline can stop on it.
 2. Act on its flags:
    * `unorderable`: add a `use` permission to the existing top-level `accessPolicy` if the entity should stay
      orderable.
-   * `refused-at-use`: the order check refuses the body without asking the PDP, because a rule may constrain the
-     resource (with `pdp.matches-action: false`, a `read` rule's owner clause or `odrl:target` counts too). Drop
-     that constraint; if only `read` rules are flagged and the PDP matches on action, set `matches-action` back to
-     `true` (the default).
    * The edits for `governs-orders` and `contract-policy-dropped` below are made now, **before deploying**. The
      previous release does not read a top-level `accessPolicy` on an offering or specification, so a policy
      written now takes effect when the new release starts and not before. Written after the deploy, it leaves a
@@ -391,10 +391,8 @@ governs `read` and `use`. The migrator's dry run names every entity affected. Th
    finding, also set `access-policy.default-decision-use: deny`: an offering without a policy is then
    unorderable instead of orderable by anyone who can see it, while `read` keeps `default-decision`. Remove it
    once every orderable offering has a policy granting `use`.
-   `access-policy.pdp.matches-action` is on by default, which asserts that the PDP answers a `use` request only
-   from `use` (or broader) rules. Turn it off for a PDP that ignores action; a policy whose `read` rule
-   constrains the resource (an owner clause) is then refused at `use`
-   ([ARCHITECTURE.md § Writes](./ARCHITECTURE.md#writes-ordering-and-quoting)).
+   The PDP must answer a `use` request only from `use` (or broader) rules; at `use` it judges the offering, never
+   the order ([ARCHITECTURE.md § Writes](./ARCHITECTURE.md#writes-ordering-and-quoting)).
 5. Finish anything step 2 left over: a `use` permission still missing, or a hand-written top-level policy not
    yet written (orders of that entity were ungated or refused since the deploy). Then run
    `migrate-access-policies --dry-run` again.
